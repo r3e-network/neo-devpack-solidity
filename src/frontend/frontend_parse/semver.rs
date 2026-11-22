@@ -8,13 +8,19 @@
 /// consumed inside this crate; `MIN_SUPPORTED_SOLIDITY_VERSION` and
 /// `MAX_EXCLUDED_SOLIDITY_VERSION` are used for the actual range checks.
 #[allow(dead_code)]
-pub const SUPPORTED_SOLIDITY_RANGE: &str = ">=0.8.19 <0.8.28";
+pub const SUPPORTED_SOLIDITY_RANGE: &str = ">=0.8.19 <0.8.39";
 
 /// Minimum supported Solidity version (inclusive).
 pub const MIN_SUPPORTED_SOLIDITY_VERSION: &str = "0.8.19";
 
 /// Maximum excluded Solidity version (exclusive).
-pub const MAX_EXCLUDED_SOLIDITY_VERSION: &str = "0.8.28";
+///
+/// Aligned to Solidity **0.8.38** (latest release, 2026-10-22). The 0.8.28+
+/// window adds no parser-visible syntax this compiler cannot handle:
+/// `transient` storage is already accepted and mapped to persistent storage
+/// with a warning, and `block.slotnum` (0.8.37, Amsterdam) is accepted as an
+/// alias of `block.number`. Versions 0.8.39+ are rejected until audited.
+pub const MAX_EXCLUDED_SOLIDITY_VERSION: &str = "0.8.39";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub(crate) struct Version {

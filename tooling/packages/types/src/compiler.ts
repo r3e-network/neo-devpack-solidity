@@ -2,13 +2,13 @@
  * Supported Solidity version range for the Neo DevPack for Solidity compiler.
  * Keep this in sync with the Rust compiler (`src/frontend/frontend_parse/semver.rs`).
  */
-export const SUPPORTED_SOLIDITY_RANGE = ">=0.8.19 <0.8.28";
+export const SUPPORTED_SOLIDITY_RANGE = ">=0.8.19 <0.8.39";
 
 /** Minimum supported Solidity version (inclusive). */
 export const MIN_SUPPORTED_SOLIDITY_VERSION = "0.8.19";
 
-/** Maximum excluded Solidity version (exclusive). */
-export const MAX_EXCLUDED_SOLIDITY_VERSION = "0.8.28";
+/** Maximum excluded Solidity version (exclusive). Aligned to Solidity 0.8.38 (latest). */
+export const MAX_EXCLUDED_SOLIDITY_VERSION = "0.8.39";
 
 /**
  * Validate that a Solidity version falls within the supported range.

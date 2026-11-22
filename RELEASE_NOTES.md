@@ -1,3 +1,29 @@
+# neo-devpack-solidity v0.31.1 — Release
+
+**Release date:** 2026-09-11
+**Compiler / CLI / workspace:** **v0.31.1**
+**Target Neo N3 node:** **v3.11.2**
+
+> Canonical change list: [`CHANGELOG.md`](./CHANGELOG.md) `[v0.31.1]`.
+
+**Highlights**
+
+- Aligned to Neo N3 **v3.11.2**: runtime target version, NuGet packages
+  (`Neo` / `Neo.SmartContract.Framework` 3.11.2, 49 csproj files), fuzz
+  dictionaries, and documentation. v3.11.2 activates no hardfork — it is
+  Huyao-hardfork groundwork (dynamic opcode pricing / RunStats, SETITEM
+  negative-Buffer semantics behind Huyao, NeoGo-aligned reference counting,
+  tightened jump target validation) plus node-side fixes, so codegen and
+  NEF/manifest output stay consensus-compatible.
+- Solidity support widened to the latest release **0.8.38**
+  (`>=0.8.19 <0.8.39`), covering 0.8.34 (transient `delete` bugfix),
+  0.8.35 (`erc7201`, experimental SSA), 0.8.36, 0.8.37 (`block.slotnum`),
+  and 0.8.38. Rust and TypeScript range constants kept in lockstep.
+- Support matrix registry grew to **152 features** (118 supported) with the
+  new `block.slotnum` entry.
+
+---
+
 # neo-devpack-solidity v0.31.0 — Release
 
 **Release date:** 2026-09-26

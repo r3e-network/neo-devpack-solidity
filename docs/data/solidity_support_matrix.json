@@ -1,9 +1,9 @@
 {
   "schemaVersion": 1,
-  "sourceDate": "2026-07-03",
+  "sourceDate": "2026-09-11",
   "compilerVersionSource": "Cargo.toml",
   "compilerRange": "0.5.x-0.8.x",
-  "target": "NeoVM (Neo N3, node v3.10.0)",
+  "target": "NeoVM (Neo N3, node v3.11.2)",
   "features": [
     {
       "id": "a_bool",
@@ -1756,6 +1756,21 @@
         "docs/SOLIDITY_SUPPORT_MATRIX.md"
       ],
       "notes": "Maps to `Ledger.CurrentIndex()`",
+      "compileStatus": "supported",
+      "runtimeStatus": "supported",
+      "strictCompileStatus": "supported"
+    },
+    {
+      "id": "h_block_slotnum",
+      "category": "H. EVM-Specific Features (with Neo Alternatives)",
+      "syntax": "`block.slotnum` (Solidity 0.8.37+, Amsterdam)",
+      "status": "supported",
+      "diagnosticCode": null,
+      "alternative": null,
+      "sourceRefs": [
+        "docs/SOLIDITY_SUPPORT_MATRIX.md"
+      ],
+      "notes": "Amsterdam alias of `block.number`; same mapping to `Ledger.CurrentIndex()`",
       "compileStatus": "supported",
       "runtimeStatus": "supported",
       "strictCompileStatus": "supported"

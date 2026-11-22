@@ -5,6 +5,45 @@ All notable changes to the Neo DevPack for Solidity will be documented in this f
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.31.1] - 2026-09-11
+
+Protocol alignment to Neo N3 **v3.11.2** and Solidity support widened to the latest release (**0.8.38**).
+
+### Changed
+
+- **Neo N3 target version v3.10.0 → v3.11.2**:
+  - `RuntimeConfig.neo_version` default and fuzz fixtures updated to `3.11.2`
+    (v3.11.2 activates no hardfork — it only lays Huyao-hardfork groundwork:
+    dynamic opcode pricing / `RunStats`, SETITEM negative-Buffer-value
+    semantics for `-128..-1`, NeoGo-aligned reference counting, tightened jump
+    target validation — plus node-side fixes for locale-independent error
+    formatting and a Buffer memory-pool leak. Opcode/syscall/gas/NEF behavior
+    stays consensus-compatible, so no codegen changes are required.)
+  - C# `Neo` / `Neo.SmartContract.Framework` NuGet references bumped
+    `3.10.0` → `3.11.2` across `Neo.Sol.Runtime` and all 47
+    `docs/standards-mirror/deployments/*/csharp/*.csproj` files.
+  - Fuzz dictionaries now seed NEF version token `3.11.2`.
+  - Support matrix / README target strings updated to `node v3.11.2`.
+- **Supported Solidity range `>=0.8.19 <0.8.28` → `>=0.8.19 <0.8.39`** (aligned
+  to Solidity 0.8.38, released 2026-10-22):
+  - Rust `SUPPORTED_SOLIDITY_RANGE` / `MAX_EXCLUDED_SOLIDITY_VERSION`
+    (`src/frontend/frontend_parse/semver.rs`) and the mirrored TypeScript
+    constants (`tooling/packages/types/src/compiler.ts`) widened in lockstep.
+  - The 0.8.28+ window adds no parser-visible syntax this compiler cannot
+    handle: `transient` storage is already accepted and mapped to persistent
+    storage with a warning, `block.slotnum` (0.8.37, Amsterdam) is accepted as
+    an alias of `block.number`. Notable upstream releases now covered:
+    0.8.34 (transient-storage `delete` bugfix), 0.8.35 (`erc7201` comptime
+    builtin, `--experimental` SSA CFG generator), 0.8.36 (SSA spilling, EOF
+    backend removed), 0.8.37 (`block.slotnum`), 0.8.38 (Yul optimizer stale
+    bookkeeping bugfix).
+  - Toolchain version-range rejection test updated to use a genuinely
+    unsupported version (`0.8.40`).
+- **Support matrix**: canonical registry grew 151 → 152 features with the new
+  `h_block_slotnum` entry (`block.slotnum` supported, same
+  `Ledger.CurrentIndex()` mapping); `docs/SOLIDITY_SUPPORT_MATRIX.md` and
+  `FEATURE_MATRIX.md` regenerated via the generator (`--check` green).
+
 ## [v0.31.0] - 2026-09-26
 
 Comprehensive test coverage and critical bug fixes for C# runtime components and NeoVM limits.

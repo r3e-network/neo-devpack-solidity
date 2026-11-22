@@ -9,7 +9,7 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <PackageReference Include="Neo.SmartContract.Framework" Version="3.10.0" />
+    <PackageReference Include="Neo.SmartContract.Framework" Version="3.11.2" />
   </ItemGroup>
 
 </Project>

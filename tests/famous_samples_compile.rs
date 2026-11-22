@@ -12,7 +12,7 @@
 //! The corpus spans DeFi / NFT / GameFi / zero-knowledge / infrastructure-DAO
 //! plus `patterns/` (minimal shapes that pinned specific fixes), and Solidity
 //! 0.5.x–0.8.x. Samples whose pragma is outside the compiler's supported range
-//! (`>=0.8.19 <0.8.28`) are recorded as skipped rather than failures.
+//! (`>=0.8.19 <0.8.39`) are recorded as skipped rather than failures.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

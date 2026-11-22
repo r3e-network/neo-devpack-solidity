@@ -228,7 +228,7 @@ pub trait SolidityVersion: Send + Sync {
 ```
 
 **Current**: Version-specific behavior is hard-coded in `frontend/frontend_parse.rs` (1037 lines).
-**Target**: Each Solidity version (0.8.19, 0.8.20, ..., 0.8.28) implements the trait. The parser dispatches to the appropriate implementation based on the pragma directive.
+**Target**: Each Solidity version (0.8.19, 0.8.20, ..., 0.8.38) implements the trait. The parser dispatches to the appropriate implementation based on the pragma directive.
 
 #### NativeContractHandler Trait
 
@@ -320,7 +320,7 @@ We use the strangler fig pattern: new structure grows alongside the old, gradual
 
 **Steps**:
 1. Define `SolidityVersion` trait — extract version-specific logic from `frontend` and `solidity`
-2. Implement trait for 0.8.19 (minimum supported) and 0.8.28 (maximum supported)
+2. Implement trait for 0.8.19 (minimum supported) and 0.8.38 (maximum supported)
 3. Define `NativeContractHandler` trait — extract handler logic from `runtime/execution/execution_impl_part2_native/`
 4. Implement trait for all 11 native contracts
 5. Create a `NativeContractRegistry` — handlers are registered, not hard-coded

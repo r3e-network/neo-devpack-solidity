@@ -200,7 +200,7 @@ describe("Integration Test Scenarios", () => {
     const invalidForge = new NeoForge(path.join(projectPath, "neo-foundry-invalid.toml"));
     expect(() =>
       (invalidForge as any).config.setProfile("default", {
-        neoSolc: { version: "0.8.34" },
+        neoSolc: { version: "0.8.40" },
       })
     ).toThrow(/Supported range is/);
   });

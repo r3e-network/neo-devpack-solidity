@@ -2,8 +2,8 @@
 
 > **Compiler**: neo-devpack-solidity v0.27.0
 > **Parser**: foundry-solang-parser 0.3.9
-> **Target**: NeoVM (Neo N3, node v3.10.0)
-> **Solidity versions**: 0.5.x–0.8.x accepted (0.8.x primary/best-supported)
+> **Target**: NeoVM (Neo N3, node v3.11.2)
+> **Solidity versions**: 0.5.x–0.8.x accepted (0.8.19–0.8.38 primary/best-supported)
 > **Audit date**: 2026-07-02
 
 Legend:
@@ -191,6 +191,7 @@ see `docs/internals/parity-and-limitations.md`.
 | `msg.sig`                               | ⚠️     | Approximated as the current function selector; internal-call propagation still differs from EVM                                     |
 | `block.timestamp`                       | ✅     | Maps to `Runtime.GetTime()` (normalized to seconds)                                                                                 |
 | `block.number`                          | ✅     | Maps to `Ledger.CurrentIndex()`                                                                                                     |
+| `block.slotnum` (0.8.37+)               | ✅     | Amsterdam alias of `block.number`; same mapping to `Ledger.CurrentIndex()`                                                          |
 | `block.chainid`                         | ✅     | Maps to Neo network magic number                                                                                                    |
 | `block.coinbase`                        | ✅     | Auto-mapped to `address(0)` with warning (dBFT has no miner)                                                                        |
 | `block.difficulty` / `block.prevrandao` | ✅     | Auto-mapped to `Runtime.getRandom()` with warning                                                                                   |
@@ -250,9 +251,9 @@ Neo N3 uses the `onNEP17Payment(address from, uint256 amount, bytes data)` callb
 
 | Status | Count |
 | --- | ---: |
-| ✅ supported | 117 |
+| ✅ supported | 118 |
 | ⚠️ approximate | 31 |
 | 🔁 manual_migration | 0 |
 | ❌ unsupported | 2 |
 | 🚫 blocked | 1 |
-| **Total** | **151** |
+| **Total** | **152** |
