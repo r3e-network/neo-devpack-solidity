@@ -7,7 +7,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 WORK_DIR="$(mktemp -d "${TMPDIR:-/tmp}/neo-devpack-solidity-nep-smoke.XXXXXX")"
-cleanup() { rm -rf "$WORK_DIR"; }
+cleanup() { rm -rf "$WORK_DIR" || true; }
 trap cleanup EXIT
 resolve_neo_solc() {
   if [ -n "${NEO_SOLC:-}" ]; then echo "$NEO_SOLC"; return; fi
@@ -80,7 +80,11 @@ jq -e '.supportedstandards | any(. == "NEP-17")' "$WRAPPER17_MANIFEST" >/dev/nul
 jq -e '.supportedstandards | any(. == "NEP-11")' "$WRAPPER11_MANIFEST" >/dev/null
 CHAIN="$WORK_DIR/chain.neo-express"
 run_neoxp create -f -o "$CHAIN" >/dev/null
-run_neoxp transfer -i "$CHAIN" 100 GAS genesis node1 >/dev/null
+# 10_000 GAS: deploying a ~56 KB framework-backed contract costs several
+# hundred GAS in system fees; a 100 GAS transfer made `contract deploy` fail
+# with "Insufficient GAS balance" — and under `-j` neoxp 3.9.1 hangs on that
+# error path instead of reporting it (observed 2026-09-11).
+run_neoxp transfer -i "$CHAIN" 10000 GAS genesis node1 >/dev/null
 NEP17_DEPLOY="$(run_neoxp contract deploy -i "$CHAIN" "$WRAPPER17_NEF" node1 -j)"
 NEP17_HASH="$(echo "$NEP17_DEPLOY" | jq -r '."contract-hash"')"
 NEP17_TX="$(echo "$NEP17_DEPLOY" | jq -r '."tx-hash"')"
@@ -109,12 +113,27 @@ echo "$NEP17_SUPPLY" | jq -e '.stack[0].value == "1000000"' >/dev/null
 # from Neo-Express rather than hard-coding an address.
 NODE1_ADDRESS="$(run_neoxp wallet list -j -i "$CHAIN" | jq -r '.node1[0]["script-hash"]')"
 test -n "$NODE1_ADDRESS"; test "$NODE1_ADDRESS" != null
+# neoxp passes plain-string invoke args through as String (no address
+# coercion) — Hash160 arguments must be encoded explicitly or storage lookups
+# keyed by address silently miss (observed: balanceOf returned 0).
 cat > nep17-balance.neo-invoke.json <<JSON
-{"contract":"$NEP17_HASH","operation":"balanceOf","args":["$NODE1_ADDRESS"]}
+{"contract":"$NEP17_HASH","operation":"balanceOf","args":[{"type":"Hash160","value":"$NODE1_ADDRESS"}]}
 JSON
 NEP17_BALANCE="$(run_neoxp contract invoke -r -j -i "$CHAIN" nep17-balance.neo-invoke.json node1)"
 test "$(echo "$NEP17_BALANCE" | jq -r '.state')" = HALT
 echo "$NEP17_BALANCE" | jq -e '.stack[0].value == "1000000"' >/dev/null
+# State-changing transfer (self-transfer keeps balances verifiable while
+# still exercising real storage writes + native NEP-17 Transfer notification).
+cat > nep17-transfer.neo-invoke.json <<JSON
+{"contract":"$NEP17_HASH","operation":"transfer","args":[{"type":"Hash160","value":"$NODE1_ADDRESS"},{"type":"Hash160","value":"$NODE1_ADDRESS"},{"type":"Integer","value":"1"},{"type":"ByteArray","value":""}]}
+JSON
+NEP17_TX2="$(run_neoxp contract invoke -j -i "$CHAIN" nep17-transfer.neo-invoke.json node1)"
+NEP17_TX2_HASH="$(echo "$NEP17_TX2" | jq -r 'if type=="object" then .["tx-hash"] else . end')"
+test -n "$NEP17_TX2_HASH"; test "$NEP17_TX2_HASH" != null
+NEP17_TX2_LOG="$(run_neoxp show transaction -i "$CHAIN" "$NEP17_TX2_HASH")"
+test "$(echo "$NEP17_TX2_LOG" | jq -r '."application-log".executions[0].vmstate')" = HALT
+NEP17_BALANCE2="$(run_neoxp contract invoke -r -j -i "$CHAIN" nep17-balance.neo-invoke.json node1)"
+echo "$NEP17_BALANCE2" | jq -e '.stack[0].value == "1000000"' >/dev/null
 NEP11_DEPLOY="$(run_neoxp contract deploy -i "$CHAIN" "$WRAPPER11_NEF" node1 -j)"
 NEP11_HASH="$(echo "$NEP11_DEPLOY" | jq -r '."contract-hash"')"
 NEP11_TX="$(echo "$NEP11_DEPLOY" | jq -r '."tx-hash"')"
@@ -132,11 +151,42 @@ cat > nep11-supply.neo-invoke.json <<JSON
 JSON
 NEP11_SUPPLY="$(run_neoxp contract invoke -r -j -i "$CHAIN" nep11-supply.neo-invoke.json node1)"
 test "$(echo "$NEP11_SUPPLY" | jq -r '.state')" = HALT
-echo "$NEP11_SUPPLY" | jq -e '.stack[0].value == "0"' >/dev/null
-cat > nep11-stats.neo-invoke.json <<JSON
-{"contract":"$NEP11_HASH","operation":"getCollectionStats","args":[]}
+echo "$NEP11_SUPPLY" | jq -e '.stack[0].value == "2"' >/dev/null
+# ownerOf(tokenId) — tokenId is the 32-byte bytes32(1) mint id, passed as a ByteArray.
+cat > nep11-owner.neo-invoke.json <<JSON
+{"contract":"$NEP11_HASH","operation":"ownerOf","args":[{"type":"ByteArray","value":"0x0000000000000000000000000000000000000000000000000000000000000001"}]}
 JSON
-NEP11_READ="$(run_neoxp contract invoke -r -j -i "$CHAIN" nep11-stats.neo-invoke.json node1)"
-test "$(echo "$NEP11_READ" | jq -r '.state')" = HALT
-echo "$NEP11_READ" | jq -e '.stack | length > 0' >/dev/null
+# ownerOf returns the stored Hash160 as a base64 ByteString in Neo's internal
+# (little-endian) byte order — the byte-reversed view of the `0x...` display
+# script-hash that `wallet list` prints. Normalize both sides before comparing.
+to_internal_hex() { python -c "import sys,base64; print(base64.b64decode(sys.stdin.read().strip()).hex())"; }
+NODE1_INTERNAL_HEX="$(python -c "print(bytes.fromhex('$NODE1_ADDRESS'.removeprefix('0x'))[::-1].hex())")"
+NEP11_OWNER="$(run_neoxp contract invoke -r -j -i "$CHAIN" nep11-owner.neo-invoke.json node1)"
+test "$(echo "$NEP11_OWNER" | jq -r '.state')" = HALT
+test "$(echo "$NEP11_OWNER" | jq -r '.stack[0].value' | to_internal_hex)" = "$NODE1_INTERNAL_HEX"
+cat > nep11-balance.neo-invoke.json <<JSON
+{"contract":"$NEP11_HASH","operation":"balanceOf","args":[{"type":"Hash160","value":"$NODE1_ADDRESS"}]}
+JSON
+NEP11_BALANCE="$(run_neoxp contract invoke -r -j -i "$CHAIN" nep11-balance.neo-invoke.json node1)"
+test "$(echo "$NEP11_BALANCE" | jq -r '.state')" = HALT
+echo "$NEP11_BALANCE" | jq -e '.stack[0].value == "2"' >/dev/null
+cat > nep11-tokens.neo-invoke.json <<JSON
+{"contract":"$NEP11_HASH","operation":"tokensOf","args":[{"type":"Hash160","value":"$NODE1_ADDRESS"}]}
+JSON
+NEP11_TOKENS="$(run_neoxp contract invoke -r -j -i "$CHAIN" nep11-tokens.neo-invoke.json node1)"
+test "$(echo "$NEP11_TOKENS" | jq -r '.state')" = HALT
+echo "$NEP11_TOKENS" | jq -e '.stack[0].type == "InteropInterface"' >/dev/null
+# State-changing NFT transfer (self-transfer; owner = node1 = the signer).
+cat > nep11-transfer.neo-invoke.json <<JSON
+{"contract":"$NEP11_HASH","operation":"transfer","args":[{"type":"Hash160","value":"$NODE1_ADDRESS"},{"type":"ByteArray","value":"0x0000000000000000000000000000000000000000000000000000000000000001"},{"type":"ByteArray","value":""}]}
+JSON
+NEP11_TX2="$(run_neoxp contract invoke -j -i "$CHAIN" nep11-transfer.neo-invoke.json node1)"
+NEP11_TX2_HASH="$(echo "$NEP11_TX2" | jq -r 'if type=="object" then .["tx-hash"] else . end')"
+test -n "$NEP11_TX2_HASH"; test "$NEP11_TX2_HASH" != null
+NEP11_TX2_LOG="$(run_neoxp show transaction -i "$CHAIN" "$NEP11_TX2_HASH")"
+test "$(echo "$NEP11_TX2_LOG" | jq -r '."application-log".executions[0].vmstate')" = HALT
+NEP11_OWNER2="$(run_neoxp contract invoke -r -j -i "$CHAIN" nep11-owner.neo-invoke.json node1)"
+test "$(echo "$NEP11_OWNER2" | jq -r '.stack[0].value' | to_internal_hex)" = "$NODE1_INTERNAL_HEX"
+NEP11_BALANCE2="$(run_neoxp contract invoke -r -j -i "$CHAIN" nep11-balance.neo-invoke.json node1)"
+echo "$NEP11_BALANCE2" | jq -e '.stack[0].value == "2"' >/dev/null
 echo "NEP standards Neo-Express smoke passed"
