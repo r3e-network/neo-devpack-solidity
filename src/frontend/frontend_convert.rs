@@ -121,11 +121,27 @@ fn convert_using_directive(using: &Using) -> (UsingDirectiveIR, Vec<String>, boo
         _ => Vec::new(),
     };
 
+    // `(operator_symbol, bound_function_name)` pairs for user-defined
+    // operator directives. Used by IR lowering to dispatch `a + b` to
+    // `add(a, b)` when `add` is bound to `+` for the operand's UDT.
+    let operator_bindings: Vec<(String, String)> = match &using.list {
+        UsingList::Functions(functions) => functions
+            .iter()
+            .filter_map(|f| {
+                let op = f.oper.as_ref()?;
+                let func = using_function_name(f)?;
+                Some((user_defined_operator_symbol(op).to_string(), func))
+            })
+            .collect(),
+        _ => Vec::new(),
+    };
+
     (
         UsingDirectiveIR {
             target_type,
             function_names,
             overloaded_operators,
+            operator_bindings,
         },
         library_names,
         has_for_star,

@@ -1,0 +1,202 @@
+//! End-to-end regression guards for the extended Yul (inline assembly) subset.
+//!
+//! Covers the newly-added opcodes: mstore8, caller, callvalue, calldatasize,
+//! calldatacopy, keccak256, sload, sstore, revert, log0. Each test compiles
+//! a minimal contract and asserts the expected runtime behavior (or that the
+//! block is no longer silently skipped).
+use neo_devpack_solidity::cli::compile_contracts;
+use neo_devpack_solidity::runtime::types::StackItem;
+use neo_devpack_solidity::runtime::{NeoRuntime, RuntimeConfig};
+
+fn compile_and_run(src: &str, method: &str, args: &[StackItem]) -> (bool, Vec<u8>, Option<String>) {
+    let arts = compile_contracts(src, false, 2).expect("compile");
+    let art = arts.iter().find(|a| a.metadata.name == "C").expect("C");
+    let mut rt = NeoRuntime::new(RuntimeConfig::default()).expect("runtime");
+    match rt.call_method(&art.bytecode, &art.tokens, &art.manifest, method, args) {
+        Ok(r) => (r.success, r.return_data, r.exception.map(|e| e.message)),
+        Err(e) => (false, Vec::new(), Some(e.to_string())),
+    }
+}
+
+#[test]
+fn yul_mstore8_writes_low_byte() {
+    let src = r#"// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.19;
+contract C {
+    function f() external pure returns (bytes1) {
+        bytes1 r;
+        assembly {
+            mstore8(0x00, 0xab)
+            r := mload(0x00)
+        }
+        return r;
+    }
+}"#;
+    let (ok, rd, exc) = compile_and_run(src, "f", &[]);
+    assert!(ok, "mstore8 must succeed; exc={:?}", exc);
+    // mstore8(0x00, 0xab) writes 0xab into memory[0], leaving memory[1..32]=0.
+    // mload(0x00) reads 32 bytes BE: [0xab, 0x00, ..., 0x00] (31 zeros).
+    // bytes1 return takes the first byte = 0xab. The runtime RET returns the
+    // raw 32-byte BE slot; verify both the first byte and the full layout.
+    assert_eq!(rd[0], 0xab, "mstore8(0x00,0xab) then mload must put 0xab at byte 0");
+    assert!(rd[1..].iter().all(|&b| b == 0), "mstore8 must leave the rest of the 32-byte slot zero");
+    assert_eq!(rd.len(), 32, "mload(0x00) returns a 32-byte BE slot");
+}
+
+#[test]
+fn yul_caller_returns_calling_script_hash() {
+    let src = r#"// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.19;
+contract C {
+    function f() external view returns (address) {
+        address a;
+        assembly {
+            a := caller()
+        }
+        return a;
+    }
+}"#;
+    let (ok, rd, exc) = compile_and_run(src, "f", &[]);
+    assert!(ok, "caller() must succeed; exc={:?}", exc);
+    // caller() in a top-level call returns the calling script hash (20 bytes).
+    assert_eq!(rd.len(), 20, "caller() must return a 20-byte address");
+}
+
+#[test]
+fn yul_callvalue_returns_zero() {
+    let src = r#"// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.19;
+contract C {
+    function f() external pure returns (uint256) {
+        uint256 v;
+        assembly {
+            v := callvalue()
+        }
+        return v;
+    }
+}"#;
+    let (ok, rd, exc) = compile_and_run(src, "f", &[]);
+    assert!(ok, "callvalue() must succeed; exc={:?}", exc);
+    let v = i64::from_le_bytes(rd[..8].try_into().unwrap());
+    assert_eq!(v, 0, "callvalue() must return 0 on Neo");
+}
+
+#[test]
+fn yul_calldatasize_returns_zero() {
+    let src = r#"// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.19;
+contract C {
+    function f() external pure returns (uint256) {
+        uint256 s;
+        assembly {
+            s := calldatasize()
+        }
+        return s;
+    }
+}"#;
+    let (ok, rd, exc) = compile_and_run(src, "f", &[]);
+    assert!(ok, "calldatasize() must succeed; exc={:?}", exc);
+    let v = i64::from_le_bytes(rd[..8].try_into().unwrap());
+    assert_eq!(v, 0, "calldatasize() must return 0 on Neo");
+}
+
+#[test]
+fn yul_keccak256_hashes_memory() {
+    let src = r#"// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.19;
+contract C {
+    function f() external pure returns (bytes32) {
+        bytes32 h;
+        assembly {
+            mstore(0x00, 0x1234)
+            h := keccak256(0x00, 0x20)
+        }
+        return h;
+    }
+}"#;
+    let (ok, rd, exc) = compile_and_run(src, "f", &[]);
+    assert!(ok, "keccak256 must succeed; exc={:?}", exc);
+    // keccak256 of the 32-byte BE encoding of 0x1234.
+    let expected = {
+        use sha3::{Digest, Keccak256};
+        let mut buf = [0u8; 32];
+        buf[30] = 0x12;
+        buf[31] = 0x34;
+        let d = Keccak256::digest(&buf);
+        d.to_vec()
+    };
+    assert_eq!(rd, expected, "keccak256(0x00,0x20) must hash the BE-encoded 0x1234");
+}
+
+#[test]
+fn yul_sstore_sload_roundtrip() {
+    let src = r#"// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.19;
+contract C {
+    function f(uint256 v) external returns (uint256) {
+        uint256 r;
+        assembly {
+            sstore(0x01, v)
+            r := sload(0x01)
+        }
+        return r;
+    }
+}"#;
+    let (ok, rd, exc) = compile_and_run(src, "f", &[StackItem::Integer(42)]);
+    assert!(ok, "sstore/sload must succeed; exc={:?}", exc);
+    let v = i64::from_le_bytes(rd[..8].try_into().unwrap());
+    assert_eq!(v, 42, "sstore(0x01,42) then sload(0x01) must return 42");
+}
+
+#[test]
+fn yul_revert_throws() {
+    let src = r#"// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.19;
+contract C {
+    function f() external pure {
+        assembly {
+            mstore(0x00, 0xdeadbeef)
+            revert(0x00, 0x20)
+        }
+    }
+}"#;
+    let (ok, _rd, exc) = compile_and_run(src, "f", &[]);
+    assert!(!ok, "revert must cause failure");
+    assert!(exc.is_some(), "revert must produce an exception");
+}
+
+#[test]
+fn yul_log0_emits_notification() {
+    let src = r#"// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.19;
+contract C {
+    function f() external {
+        assembly {
+            mstore(0x00, 0xcafebabe)
+            log0(0x00, 0x20)
+        }
+    }
+}"#;
+    let (ok, _rd, exc) = compile_and_run(src, "f", &[]);
+    assert!(ok, "log0 must succeed; exc={:?}", exc);
+}
+
+#[test]
+fn yul_calldatacopy_zero_len_is_noop() {
+    let src = r#"// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.19;
+contract C {
+    function f() external pure returns (uint256) {
+        uint256 r;
+        assembly {
+            calldatacopy(0x00, 0x00, 0x00)
+            r := 0x42
+        }
+        return r;
+    }
+}"#;
+    let (ok, rd, exc) = compile_and_run(src, "f", &[]);
+    assert!(ok, "calldatacopy len=0 must succeed; exc={:?}", exc);
+    let v = i64::from_le_bytes(rd[..8].try_into().unwrap());
+    assert_eq!(v, 0x42, "calldatacopy(_,_,0) is a no-op");
+}

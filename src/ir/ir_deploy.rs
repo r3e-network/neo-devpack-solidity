@@ -30,6 +30,7 @@ pub(crate) fn build_deploy_function_with_warnings(
     super_method_map: &HashMap<String, String>,
     library_storage_bodies: &HashMap<(String, usize), LibraryStorageBody>,
     storage_pointer_returning_fns: &HashMap<String, String>,
+    using_operator_bindings: &[(String, String, Option<String>)],
 ) -> Result<(Function, Vec<crate::solidity::Diagnostic>), Vec<IrDiagnostic>> {
     let parameters: Vec<ValueType> = metadata
         .parameters
@@ -79,6 +80,7 @@ pub(crate) fn build_deploy_function_with_warnings(
         super_method_map,
         library_storage_bodies,
         storage_pointer_returning_fns,
+        using_operator_bindings,
     );
 
     // Lower state variable initializers (non-constant) into a deploy-time prologue.

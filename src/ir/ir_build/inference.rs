@@ -202,15 +202,17 @@ pub(crate) fn infer_type_from_expression_inner(
                 .or_else(|| infer_type_from_expression(else_expr, ctx))
         }
         // A bitwise `a & b` / `a | b` / `a ^ b` has the common type of its
-        // operands. Without this arm the result inferred `None`, which for
-        // `bytesN` operands suppressed the byte-reversal in a following
-        // `uint256(a | b)` / `int256(a & b)` cast: the bitwise op leaves a
-        // byte-REVERSED word (NeoVM AND/OR/XOR read the big-endian ByteString
-        // as a little-endian integer), and the cast's reverse is what recovers
-        // the value — but only fires when the cast argument infers to `bytesN`.
-        // Prefer the left operand's type, falling back to the right (bug-hunt
-        // #14). Integer operands infer to `Integer`, so integer bitwise flows
-        // are unchanged (no reverse added).
+        // operands. For `bytesN` operands the result is now a canonical
+        // big-endian `bytesN` (the plain-binary lowering routes through a
+        // face-value round-trip, see `try_lower_bytesn_bitwise_runtime_runtime`
+        // in `src/ir/ir_expressions/dispatch/binary.rs`), so a following
+        // `uint256(a | b)` / `int256(a & b)` cast's reverse recovers the face
+        // value — the compensating reverse-at-cast (bug-hunt #14) is now
+        // redundant for the two-runtime-operand case but still required for
+        // mixed runtime/integer-backed operands (owned by
+        // `lower_bytesn_bitwise_const`, which keeps the byte-reversed word).
+        // Prefer the left operand's type, falling back to the right. Integer
+        // operands infer to `Integer`, so integer bitwise flows are unchanged.
         Expression::BitwiseAnd(_, left, right)
         | Expression::BitwiseOr(_, left, right)
         | Expression::BitwiseXor(_, left, right) => {

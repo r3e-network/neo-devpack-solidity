@@ -1,12 +1,32 @@
 use super::*;
 
+/// Lower a binary operator, first checking for a user-defined operator
+/// binding (`using {f as +} for T`, Solidity 0.8.19+). When a unique
+/// binding matches the operand's UDT target type, the operator dispatches
+/// to the bound function (`a + b` → `add(a, b)`); otherwise the raw
+/// operator lowering runs.
+fn lower_binary_expr_with_udo(
+    left: &Expression,
+    right: &Expression,
+    ctx: &mut LoweringContext,
+    instructions: &mut Vec<Instruction>,
+    operator: BinaryOperator,
+) -> bool {
+    if try_lower_user_defined_operator(left, right, ctx, instructions, operator)
+        .unwrap_or(false)
+    {
+        return true;
+    }
+    lower_binary_expr(left, right, ctx, instructions, operator)
+}
+
 pub(crate) fn try_lower_expression_binary_ops(
     expr: &Expression,
     ctx: &mut LoweringContext,
     instructions: &mut Vec<Instruction>,
 ) -> Option<bool> {
     match expr {
-        Expression::Add(_, left, right) => Some(lower_binary_expr(
+        Expression::Add(_, left, right) => Some(lower_binary_expr_with_udo(
             left,
             right,
             ctx,
@@ -30,7 +50,7 @@ pub(crate) fn try_lower_expression_binary_ops(
             {
                 return Some(lower_negate_expression(right, ctx, instructions));
             }
-            Some(lower_binary_expr(
+            Some(lower_binary_expr_with_udo(
                 left,
                 right,
                 ctx,
@@ -38,56 +58,56 @@ pub(crate) fn try_lower_expression_binary_ops(
                 BinaryOperator::Sub,
             ))
         }
-        Expression::Multiply(_, left, right) => Some(lower_binary_expr(
+        Expression::Multiply(_, left, right) => Some(lower_binary_expr_with_udo(
             left,
             right,
             ctx,
             instructions,
             BinaryOperator::Mul,
         )),
-        Expression::Divide(_, left, right) => Some(lower_binary_expr(
+        Expression::Divide(_, left, right) => Some(lower_binary_expr_with_udo(
             left,
             right,
             ctx,
             instructions,
             BinaryOperator::Div,
         )),
-        Expression::Modulo(_, left, right) => Some(lower_binary_expr(
+        Expression::Modulo(_, left, right) => Some(lower_binary_expr_with_udo(
             left,
             right,
             ctx,
             instructions,
             BinaryOperator::Mod,
         )),
-        Expression::ShiftLeft(_, left, right) => Some(lower_binary_expr(
+        Expression::ShiftLeft(_, left, right) => Some(lower_binary_expr_with_udo(
             left,
             right,
             ctx,
             instructions,
             BinaryOperator::Shl,
         )),
-        Expression::ShiftRight(_, left, right) => Some(lower_binary_expr(
+        Expression::ShiftRight(_, left, right) => Some(lower_binary_expr_with_udo(
             left,
             right,
             ctx,
             instructions,
             BinaryOperator::Shr,
         )),
-        Expression::BitwiseAnd(_, left, right) => Some(lower_binary_expr(
+        Expression::BitwiseAnd(_, left, right) => Some(lower_binary_expr_with_udo(
             left,
             right,
             ctx,
             instructions,
             BinaryOperator::BitAnd,
         )),
-        Expression::BitwiseOr(_, left, right) => Some(lower_binary_expr(
+        Expression::BitwiseOr(_, left, right) => Some(lower_binary_expr_with_udo(
             left,
             right,
             ctx,
             instructions,
             BinaryOperator::BitOr,
         )),
-        Expression::BitwiseXor(_, left, right) => Some(lower_binary_expr(
+        Expression::BitwiseXor(_, left, right) => Some(lower_binary_expr_with_udo(
             left,
             right,
             ctx,

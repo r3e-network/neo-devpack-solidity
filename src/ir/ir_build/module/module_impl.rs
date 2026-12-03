@@ -283,6 +283,22 @@ impl Module {
             }
         }
 
+        // User-defined operator bindings (`using {add as +} for T` / `for *`),
+        // flattened to (op_symbol, bound_function_name, target_signature).
+        // `target_signature` is None for `for *` wildcards. Mirroring the
+        // `using_function_list_*` tables above so IR lowering can dispatch
+        // `a + b` to `add(a, b)` for the operand's UDT target type.
+        let mut using_operator_bindings: Vec<(String, String, Option<String>)> = Vec::new();
+        for directive in &metadata.using_directives {
+            for (op, func) in &directive.operator_bindings {
+                using_operator_bindings.push((
+                    op.clone(),
+                    func.clone(),
+                    directive.target_type.clone(),
+                ));
+            }
+        }
+
         let defined_struct_types = build_defined_struct_types(
             &metadata.structs,
             &metadata.enums,
@@ -442,6 +458,7 @@ impl Module {
                 &metadata.super_method_map,
                 &library_storage_bodies,
                 &storage_pointer_returning_fns,
+                &using_operator_bindings,
             ) {
                 Ok((function, mut function_warnings)) => {
                     if matches!(function.kind, FunctionKind::Constructor) {
@@ -489,6 +506,7 @@ impl Module {
                 &metadata.super_method_map,
                 &library_storage_bodies,
                 &storage_pointer_returning_fns,
+                &using_operator_bindings,
             ) {
                 Ok((function, mut deploy_warnings)) => {
                     functions.push(function);

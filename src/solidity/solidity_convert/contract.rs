@@ -285,6 +285,7 @@ pub(crate) fn convert_contract(
                     target_type: resolved_target,
                     function_names: directive.function_names.clone(),
                     overloaded_operators: directive.overloaded_operators.clone(),
+                    operator_bindings: directive.operator_bindings.clone(),
                 }
             })
             .collect(),

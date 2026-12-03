@@ -24,3 +24,5 @@ mod variable_calls;
 pub(crate) use variable_calls::*;
 mod dispatch;
 pub(crate) use dispatch::*;
+mod user_defined_operator;
+pub(crate) use user_defined_operator::*;

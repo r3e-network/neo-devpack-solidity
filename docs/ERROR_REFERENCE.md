@@ -23,8 +23,9 @@ This document provides a comprehensive reference for error and warning codes pro
 | `MANIFEST_FULL_WILDCARD`     | Full wildcard permission                      | `{"contract":"*","methods":"*"}`  |
 | `MANIFEST_WILDCARD_CONTRACT` | Wildcard contract permission                  | `{"contract":"*",...}`            |
 | `MANIFEST_WILDCARD_METHODS`  | Wildcard method permission                    | `{...,"methods":"*"}`             |
-| `W_USER_DEFINED_OPERATOR`    | User-defined operators not dispatched         | `using {add as +} for Int global` |
+| `W_USER_DEFINED_OPERATOR`    | User-defined operator binding unresolved (falls back to raw arithmetic) | `using {add as +} for Int global` |
 | `W_TRANSIENT_PERSISTED`      | `transient` state variable persisted on NeoVM | `uint256 transient t;`            |
+| `COMPILER_WARNING` (Yul)     | Yul opcode outside the supported subset (block falls back to no-op, still compiles) | `assembly { chainid() }`          |
 
 ## Common Errors and Solutions
 

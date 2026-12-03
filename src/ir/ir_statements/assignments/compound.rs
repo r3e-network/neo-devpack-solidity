@@ -28,6 +28,151 @@ pub(crate) fn emit_compound_binary_op_for_lhs(
     emit_arith_with_overflow_ladder(lhs, lhs, ctx, instructions, op, true);
 }
 
+/// Compound-assignment on a `bytesN` l-value (`r |= x`, `r &= x`, `r ^= x`,
+/// `r <<= k`, `r >>= k`).
+///
+/// NeoVM's native `AND`/`OR`/`XOR`/`SHL`/`SHR` read a `bytesN` ByteString as a
+/// LITTLE-endian integer, but Solidity `bytesN` values are BIG-endian face
+/// values (and `bytesN(uint)` / `uintN(bytesN)` casts already canonicalize to
+/// that big-endian `ByteArray` form). A bare compound op therefore combined
+/// byte-mismatched representations and stored a byte-reversed result — the
+/// long-tracked "bytesN bitwise compound-assign stores byte-reversed" gap.
+///
+/// Fix: treat the compound as `lhs = bytesN(uintN(lhs) <op> rhs)` by routing
+/// through the SAME face-value path the plain binary `bytesN` bitwise/shift
+/// lowering uses (see `lower_binary_expr` in
+/// `src/ir/ir_expressions/dispatch/binary.rs`): reverse the big-endian
+/// `bytesN` into the little-endian integer `uintN(bytesN)` recovers, apply the
+/// operator with full uint256 semantics (so `<<`/`>>` wrap / shift-logical
+/// correctly and narrow widths truncate), then re-encode the result as an
+/// N-byte big-endian `bytesN` via the `bytesN(uint)` cast helper.
+///
+/// The operands are already on the stack as `[.., lhs_value, rhs_value]`.
+/// Returns `true` when `lhs` is a `bytesN` l-value and the compound was
+/// lowered through this face-value path, `false` otherwise.
+pub(crate) fn try_lower_bytesn_compound_assignment(
+    lhs: &Expression,
+    _rhs: &Expression,
+    ctx: &mut LoweringContext,
+    instructions: &mut Vec<Instruction>,
+    op: BinaryOperator,
+) -> bool {
+    // Only the bitwise / shift operators have the byte-order hazard; Add/Sub/
+    // Mul/Div/Mod on `bytesN` are not valid Solidity and never reach here.
+    if !matches!(
+        op,
+        BinaryOperator::BitAnd
+            | BinaryOperator::BitOr
+            | BinaryOperator::BitXor
+            | BinaryOperator::Shl
+            | BinaryOperator::Shr
+    ) {
+        return false;
+    }
+
+    let n = match infer_type_from_expression(lhs, ctx) {
+        Some(ValueType::ByteArray {
+            fixed_len: Some(n),
+        }) => n,
+        _ => return false,
+    };
+
+    // Shifts keep the face-value integer form throughout (the native SHL/SHR
+    // read a little-endian integer, so no bytes round-trip is needed). The
+    // bitwise ops below canonicalize both sides to big-endian bytes instead.
+    if matches!(op, BinaryOperator::Shl | BinaryOperator::Shr) {
+        // Stack: [.., lhs_value, rhs_value]. Stash the shift amount, recover
+        // the lhs face-value integer, then re-load the shift and run the
+        // shared ladder (it owns `emit_u256_shl_ir` /
+        // `emit_u256_logical_shr_ir`).
+        let tmp_id = ctx.next_label();
+        let rhs_local = ctx.allocate_local(format!("__bytesn_shift_rhs_{tmp_id}"), None);
+        instructions.push(Instruction::StoreLocal(rhs_local)); // [.., lhs]
+        instructions.push(Instruction::Convert {
+            target: ConvertTarget::ByteArray,
+        });
+        materialize_byte_array_buffer(&mut *ctx, instructions, true);
+        instructions.push(Instruction::Convert {
+            target: ConvertTarget::Integer,
+        });
+        if n < 32 {
+            emit_truncate_narrow_unsigned(instructions, n * 8);
+        }
+        instructions.push(Instruction::LoadLocal(rhs_local)); // [.., face:int, shift]
+        // `emit_arith_with_overflow_ladder` owns `<<`/`>>` via
+        // `emit_u256_shl_ir` / `emit_u256_logical_shr_ir` ONLY when it can
+        // prove a uint256/int256 operand; a `bytesN` lhs infers as
+        // `ByteArray`, so the ladder would fall through to a bare native
+        // SHL/SHR (which byte-reverses / faults). Call the soft-shift
+        // emitters directly — they implement the full Solidity wrap /
+        // logical semantics mod 2^256.
+        match op {
+            BinaryOperator::Shl => emit_u256_shl_ir(ctx, instructions),
+            _ => emit_u256_logical_shr_ir(ctx, instructions),
+        }
+        if n < 32 {
+            emit_truncate_narrow_unsigned(instructions, n * 8);
+        }
+        // `bytesN(uint)` re-encode.
+        instructions.push(Instruction::Convert {
+            target: ConvertTarget::ByteArray,
+        });
+        coerce_to_fixed_bytes(n as usize, true, ctx, instructions);
+        return true;
+    }
+
+    // Bitwise ops: keep the lhs as a face-value INTEGER and canonicalize the
+    // rhs to the SAME integer form, then apply the native AND/OR/XOR (which
+    // are exact on integers) and re-encode once via `bytesN(uint)`. This
+    // mirrors the plain binary `lower_bytesn_bitwise_const` strategy (operands
+    // agree on representation) without routing through the uint256 ladder
+    // (whose type gates never fire for a `ByteArray` lhs).
+    // Stack: [.., lhs_value, rhs_value]. Stash the rhs, recover the lhs
+    // face-value integer, then canonicalize the rhs to its integer face value.
+    let tmp_id = ctx.next_label();
+    let rhs_local = ctx.allocate_local(format!("__bytesn_compound_rhs_{tmp_id}"), None);
+    instructions.push(Instruction::StoreLocal(rhs_local)); // [.., lhs]
+    instructions.push(Instruction::Convert {
+        target: ConvertTarget::ByteArray,
+    });
+    materialize_byte_array_buffer(&mut *ctx, instructions, true);
+    instructions.push(Instruction::Convert {
+        target: ConvertTarget::Integer,
+    });
+    if n < 32 {
+        emit_truncate_narrow_unsigned(instructions, n * 8);
+    }
+    // Canonicalize the rhs to its integer face value. A `bytesN` rhs is
+    // ALWAYS big-endian at runtime (a `bytesN(..)` cast canonicalizes through
+    // `coerce_to_fixed_bytes`; a state load / param / local holds big-endian
+    // bytes) — including an integer-backed hex literal / `bytesN` constant,
+    // which `try_lower_bytesn_literal_canonical` already canonicalized to its
+    // big-endian `ByteArray` at the binding site. So every rhs needs the same
+    // reverse→CONVERT the lhs used to recover the integer face value.
+    instructions.push(Instruction::LoadLocal(rhs_local));
+    instructions.push(Instruction::Convert {
+        target: ConvertTarget::ByteArray,
+    });
+    materialize_byte_array_buffer(&mut *ctx, instructions, true);
+    instructions.push(Instruction::Convert {
+        target: ConvertTarget::Integer,
+    });
+    // `bytesN(uint)` rhs must also be truncated to N bytes (a narrow rhs may
+    // carry high garbage from the reverse→CONVERT).
+    if n < 32 {
+        emit_truncate_narrow_unsigned(instructions, n * 8);
+    }
+    // Stack: [.., lhs_face:int, rhs_face:int]. Native AND/OR/XOR are exact.
+    instructions.push(Instruction::BinaryOp(op));
+    // `bytesN(uint)` re-encode: little-endian integer → big-endian N-byte
+    // ByteString (REVERSE inside `coerce_to_fixed_bytes`).
+    instructions.push(Instruction::Convert {
+        target: ConvertTarget::ByteArray,
+    });
+    coerce_to_fixed_bytes(n as usize, true, ctx, instructions);
+    true
+}
+
 /// Task #118: lower the RHS of a compound assignment. Older runtime shims
 /// treated MEMCPY as returning a destination buffer and needed stack cleanup
 /// here; real NeoVM MEMCPY pushes no value, so the lowered RHS is already the
@@ -96,7 +241,12 @@ pub(crate) fn lower_compound_assignment(
             return false;
         }
 
-        emit_compound_binary_op_for_lhs(lhs, ctx, instructions, op);
+        if try_lower_bytesn_compound_assignment(lhs, rhs, ctx, instructions, op)
+        {
+            // bytesN compound handled by the face-value path.
+        } else {
+            emit_compound_binary_op_for_lhs(lhs, ctx, instructions, op);
+        }
 
         // Store result while preserving it as the expression value.
         let result_local = ctx.allocate_local(format!("__compound_value_{tmp_id}"), None);
@@ -132,7 +282,12 @@ pub(crate) fn lower_compound_assignment(
             if !lower_compound_rhs(rhs, ctx, instructions) {
                 return false;
             }
-            emit_compound_binary_op_for_lhs(lhs, ctx, instructions, op);
+            if try_lower_bytesn_compound_assignment(lhs, rhs, ctx, instructions, op)
+            {
+                // bytesN compound handled by the face-value path.
+            } else {
+                emit_compound_binary_op_for_lhs(lhs, ctx, instructions, op);
+            }
             instructions.push(Instruction::StoreLocal(result_local));
             instructions.push(Instruction::LoadLocal(result_local));
             if !emit_storage_store(&reference, ctx, instructions) {
@@ -181,7 +336,12 @@ pub(crate) fn lower_compound_assignment(
                 return false;
             }
 
-            emit_compound_binary_op_for_lhs(lhs, ctx, instructions, op);
+            if try_lower_bytesn_compound_assignment(lhs, rhs, ctx, instructions, op)
+            {
+                // bytesN compound handled by the face-value path.
+            } else {
+                emit_compound_binary_op_for_lhs(lhs, ctx, instructions, op);
+            }
 
             // Store result while preserving it as the expression value.
             let result_local = ctx.allocate_local(format!("__compound_value_{tmp_id}"), None);
@@ -227,7 +387,12 @@ pub(crate) fn lower_compound_assignment(
             return false;
         }
 
-        emit_compound_binary_op_for_lhs(lhs, ctx, instructions, op);
+        if try_lower_bytesn_compound_assignment(lhs, rhs, ctx, instructions, op)
+        {
+            // bytesN compound handled by the face-value path.
+        } else {
+            emit_compound_binary_op_for_lhs(lhs, ctx, instructions, op);
+        }
 
         // Store and return the updated value.
         let result_local = ctx.allocate_local(format!("__compound_value_{tmp_id}"), None);
@@ -286,7 +451,12 @@ pub(crate) fn lower_compound_assignment(
                         if !lower_compound_rhs(rhs, ctx, instructions) {
                             return false;
                         }
-                        emit_compound_binary_op_for_lhs(lhs, ctx, instructions, op);
+                        if try_lower_bytesn_compound_assignment(lhs, rhs, ctx, instructions, op)
+                        {
+                            // bytesN compound handled by the face-value path.
+                        } else {
+                            emit_compound_binary_op_for_lhs(lhs, ctx, instructions, op);
+                        }
                         instructions.push(Instruction::StoreLocal(result_local));
 
                         // Store updated field value back into the struct ref.
@@ -337,7 +507,12 @@ pub(crate) fn lower_compound_assignment(
             return false;
         }
 
-        emit_compound_binary_op_for_lhs(lhs, ctx, instructions, op);
+        if try_lower_bytesn_compound_assignment(lhs, rhs, ctx, instructions, op)
+        {
+            // bytesN compound handled by the face-value path.
+        } else {
+            emit_compound_binary_op_for_lhs(lhs, ctx, instructions, op);
+        }
         instructions.push(Instruction::StoreLocal(result_local));
 
         instructions.push(Instruction::LoadLocal(result_local));

@@ -5,6 +5,30 @@ All notable changes to the Neo DevPack for Solidity will be documented in this f
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.32.0] - 2026-12-03
+
+Yul inline-assembly subset expansion, user-defined operators, bytesN compound-assignment and binary fixes.
+
+### Added
+
+- **Yul environment / block / tx accessors**: `number`, `timestamp`, `gas`, `chainid`, `basefee`, `gaslimit`, `gasprice`, `origin`, `blockhash`, `selfbalance`, `balance`, `extcodesize`, `extcodehash`, `extcodecopy`, `coinbase`, `difficulty`, `prevrandao`, `stop`, `invalid`, `selfdestruct` (lowered to Neo N3 syscalls / native calls).
+- **Yul memory/state/log opcodes**: `mstore8`, `caller`, `callvalue`, `calldatasize`, `calldatacopy`, `keccak256`, `sload`, `sstore`, `revert`, `log0`–`log4`.
+- **User-defined operators**: `using {f as +} for T` dispatches `a + b` to `f(a, b)` via `CallFunction`; ambiguous symbols fall back to raw arithmetic with a warning.
+- **examples/new/YulEnvShowcase.sol**, **examples/new/YulAssemblyShowcase.sol**: showcase contracts exercising the expanded Yul subset.
+- **tests/yul_env_tests.rs** (11 tests) and **tests/yul_assembly_tests.rs** (9 tests): end-to-end guards for the new Yul opcodes.
+
+### Changed
+
+- **bytesN compound assignment** (`|= &= ^= <<= >>=`) and **plain-binary bytesN** (`| & ^`) now route two runtime `bytesN` operands through the face-value byte-reversal round-trip (fixes stack underflow / wrong values on `REVERSEITEMS`-ByteString fault).
+- Support matrix `assembly` row expanded to list the full Yul opcode subset; `ERROR_REFERENCE.md` documents the Yul no-op fallback warning.
+- Crate version bumped `0.31.1` → `0.32.0`.
+
+### Fixed
+
+- `mstore8` now materializes the integer→bytes span as a mutable Buffer and reverses it into a right-aligned 32-byte scratch before MEMCPY into yul memory (EVM big-endian byte layout).
+- Yul `log0`–`log4` stack layout rewritten to push `["LogN", data, topic1..N]` bottom-to-top matching `Runtime.Notify`'s `arg_count` semantics (fixes stack underflow).
+- clippy warnings eliminated (4 `format!`→`.to_string()` cleanups).
+
 ## [v0.31.1] - 2026-09-11
 
 Protocol alignment to Neo N3 **v3.11.2** and Solidity support widened to the latest release (**0.8.38**).

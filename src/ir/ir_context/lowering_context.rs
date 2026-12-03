@@ -226,6 +226,13 @@ pub(crate) struct LoweringContext<'a> {
     /// by `try_lower_variable_call` to emit a `CallIndirect` through `CALLA`
     /// instead of the legacy "drop args, push 0" compatibility fallback.
     pub(crate) function_pointer_bindings: HashMap<String, FunctionPointerBinding>,
+    /// User-defined operator bindings (`using {add as +} for T`, Solidity
+    /// 0.8.19+), flattened to `(operator_symbol, bound_function_name,
+    /// target_type_signature)`. `target_type_signature` is `None` for
+    /// `using {add as +} for *` (wildcard). Consumed by `lower_binary_expr`
+    /// to dispatch `a + b` to `add(a, b)` when the operand's type matches
+    /// the directive target.
+    pub(crate) using_operator_bindings: &'a [(String, String, Option<String>)],
 }
 
 impl<'a> LoweringContext<'a> {
@@ -263,6 +270,7 @@ impl<'a> LoweringContext<'a> {
         super_method_map: &'a HashMap<String, String>,
         library_storage_bodies: &'a HashMap<(String, usize), LibraryStorageBody>,
         storage_pointer_returning_fns: &'a HashMap<String, String>,
+        using_operator_bindings: &'a [(String, String, Option<String>)],
     ) -> Self {
         Self {
             function_name: function_name.to_string(),
@@ -319,6 +327,7 @@ impl<'a> LoweringContext<'a> {
             warnings: Vec::new(),
             unchecked_depth: 0,
             function_pointer_bindings: HashMap::new(),
+            using_operator_bindings,
         }
     }
 

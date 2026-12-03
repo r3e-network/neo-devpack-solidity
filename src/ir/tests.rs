@@ -57,6 +57,7 @@ fn lower_emit_pushes_event_name_before_args() {
     let super_method_map: HashMap<String, String> = HashMap::new();
     let library_storage_bodies: HashMap<(String, usize), LibraryStorageBody> = HashMap::new();
     let storage_pointer_returning_fns: HashMap<String, String> = HashMap::new();
+    let using_operator_bindings: Vec<(String, String, Option<String>)> = Vec::new();
 
     let mut ctx = LoweringContext::new(
         "test_emit",
@@ -91,6 +92,7 @@ fn lower_emit_pushes_event_name_before_args() {
         &super_method_map,
         &library_storage_bodies,
         &storage_pointer_returning_fns,
+        &using_operator_bindings,
     );
 
     let expr = Expression::FunctionCall(

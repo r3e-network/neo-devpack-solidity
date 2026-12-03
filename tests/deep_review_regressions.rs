@@ -2826,10 +2826,9 @@ contract Factory {
 
 /// Regression (latest-feature audit): a contract using Solidity 0.8.19
 /// user-defined operators (`using {add as +} for T global`) still COMPILES
-/// (neo-solc surfaces a W_USER_DEFINED_OPERATOR warning that the operators are
-/// not dispatched — verified separately — but must not fail the compile). This
-/// pins the using-directive metadata plumbing that carries the operator
-/// symbols to the validator.
+/// and dispatches `a + b` to `add(a, b)` (verified separately in
+/// `tests/user_defined_operator_tests.rs`). This pins the using-directive
+/// metadata plumbing that carries operator symbols through to IR lowering.
 #[test]
 fn user_defined_operator_directive_still_compiles() {
     let src = r#"// SPDX-License-Identifier: MIT

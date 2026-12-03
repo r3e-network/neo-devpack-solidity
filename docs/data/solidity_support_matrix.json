@@ -825,7 +825,7 @@
       "sourceRefs": [
         "docs/SOLIDITY_SUPPORT_MATRIX.md"
       ],
-      "notes": "Limited Yul subset lowering; unsupported EVM-only operations warn and emit no assembly logic for that block",
+      "notes": "Yul subset lowering: mstore/mstore8/mload/return/revert/keccak256/sload/sstore/tstore/tload/returndata* arithmetic/bitwise/compare/control-flow (if/for/switch/break/continue) plus caller/callvalue/calldatasize/calldatacopy/log0-log4 and environment/block/tx accessors (number/timestamp/gas/chainid/basefee/gaslimit/gasprice/origin/blockhash/selfbalance/balance/extcodesize/extcodehash/extcodecopy/coinbase/difficulty/prevrandao/stop/invalid/selfdestruct); unsupported EVM-only operations warn and emit no assembly logic for that block",
       "compileStatus": "approximate",
       "runtimeStatus": "approximate",
       "strictCompileStatus": "approximate"
@@ -1194,16 +1194,16 @@
       "id": "e_user_defined_operators_using_f_as_for_t",
       "category": "E. OOP Features",
       "syntax": "User-defined operators (`using {f as +} for T`)",
-      "status": "approximate",
-      "diagnosticCode": null,
+      "status": "supported",
+      "diagnosticCode": "W_USER_DEFINED_OPERATOR",
       "alternative": "See notes and migration guidance.",
       "sourceRefs": [
         "docs/SOLIDITY_SUPPORT_MATRIX.md"
       ],
-      "notes": "Solidity 0.8.19 operator binding compiles with warning `W_USER_DEFINED_OPERATOR`, but operators are NOT dispatched to the bound function — raw arithmetic runs on the underlying representation. Call the bound function explicitly",
-      "compileStatus": "approximate",
-      "runtimeStatus": "approximate",
-      "strictCompileStatus": "approximate"
+      "notes": "Solidity 0.8.19 operator binding dispatches to the bound function: `a + b` lowers to `add(a, b)` when the operand's UDT target type matches a `using {add as +} for T` binding (wildcard `for *` supported). Ambiguous or unresolvable bindings fall through to raw arithmetic with `W_USER_DEFINED_OPERATOR`",
+      "compileStatus": "supported",
+      "runtimeStatus": "supported",
+      "strictCompileStatus": "supported"
     },
     {
       "id": "e_super_keyword",

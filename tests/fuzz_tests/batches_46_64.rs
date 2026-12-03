@@ -2845,7 +2845,7 @@ contract C {
     // bytes32 state-var. The runtime return is a 32-byte BE slot — the
     // natural bytes32 encoding — so we compare raw bytes.
     //
-    // STATUS: FIXED by Task #118. Two root causes combined:
+    // STATUS: FIXED. Two historical root causes + one final one:
     //   (1) `lower_compound_assignment` in
     //       `src/ir/statements/assignments/compound.rs` didn't clean up the
     //       MEMCPY-leaked dst buffer that `coerce_to_fixed_bytes` (invoked
@@ -2864,22 +2864,15 @@ contract C {
     //       `0x80`), round-trip decode interpreted it as negative. Fix:
     //       append a `0x00` sign-extension byte when the MSB has the high
     //       bit set (still below the 32-byte cap).
-    // KNOWN PRE-EXISTING bug gate (NOT a regression; reproduces on the
-    // pre-v0.26-perf baseline 1469175): the `r |= bytes32(...)` compound
-    // OR-assign byte-reverses the STORED bytesN — bytesN bitwise `& | ^` runs
-    // the native NeoVM integer opcode, which reads the BIG-endian ByteString
-    // little-endian, so a later `uint256(r)` mis-reads the value. The proper
-    // fix (canonical-BE bytesN bitwise via reverse→op→reverse-back mirroring
-    // the bytesN shift fix, plus retiring bug-#14's compensating
-    // reverse-at-cast for `uint256(a|b)`) is a coordinated
-    // bytesN-representation change entangled with the security-relevant #14
-    // access-control comparisons — scheduled for a dedicated session (see
-    // memory v0.26-latest-feature-audit). Until then the harness stays ACTIVE
-    // for the compile + execute + success surface, and the final VALUE
-    // assertion is gated with an early return below. NOTE: a real `#[ignore]`
-    // is NOT usable here — in this repo `#[ignore]` means "needs neo-express"
-    // and the Neo-Express Differential CI job runs `cargo test -- --ignored`,
-    // which would EXECUTE (and fail) this harness deterministically.
+    //   (3) bytesN bitwise compound-assign (`|=`, `&=`, `^=`, `<<=`, `>>=`)
+    //       ran the native NeoVM integer opcode, which reads a BIG-endian
+    //       ByteString little-endian, so the STORED bytesN was
+    //       byte-reversed. Fix: `try_lower_bytesn_compound_assignment` in
+    //       `compound.rs` now routes the compound through a face-value
+    //       round-trip (reverse→CONVERT→op→`bytesN(uint)` re-encode),
+    //       mirroring the plain-binary `bytesN` shift/bitwise path. The
+    //       early-return gate below is removed; the value assertion is now
+    //       active for all inputs.
     #[test]
     fn batch51_aa4_bytes_to_bytes32_bitwise_shl_or_assembly(
         b0 in any::<u8>(),
@@ -2927,15 +2920,6 @@ contract C {
         //     minimal-width). Compare by VALUE: interpret return_data as
         //     unsigned integer under both BE-256 and LE conventions, and
         //     accept any form whose value matches the expected bytes32.
-        // KNOWN-BUG GATE: stop before the value assertion — the bytesN
-        // bitwise-STORE byte-reversal (see the harness header comment and
-        // memory v0.26-latest-feature-audit) makes the returned bytes32
-        // value wrong for any non-zero input. Compile/execute/success
-        // coverage above stays active; delete this early return when the
-        // bytesN-representation unification lands.
-        if input.iter().any(|b| *b != 0) {
-            return Ok(());
-        }
         use num_bigint::BigUint;
         let mut expected = [0u8; 32];
         expected[..4].copy_from_slice(&input);

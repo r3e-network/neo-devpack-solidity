@@ -262,10 +262,295 @@ pub(crate) fn lower_yul_function_call_as_statement(
             )
         }
         "mstore8" => {
-            // mstore8 would require a single-byte write path distinct from
-            // the 32-byte MEMCPY we use for mstore.
-            false
+            // mstore8(offset, byte): write the low byte of `value` into
+            // __yul_memory[offset]. EVM mstore8 writes the LOW byte of value
+            // at memory[offset] (big-endian memory, so it lands at the
+            // most-significant position of a 32-byte BE word).
+            //
+            // NeoVM integer→bytes CONVERT yields a MINIMAL little-endian span,
+            // so we cannot just MEMCPY the converted value. Instead:
+            //   1. Convert value→ByteArray (LE span, e.g. 0xab → [0xab]).
+            //   2. Materialize it as a mutable Buffer (REVERSEITEMS needs a
+            //      Buffer receiver; ByteString would fault).
+            //   3. REVERSEITEMS to get big-endian.
+            //   4. Right-align the BE bytes into a 32-byte scratch buffer
+            //      (EVM mstore8 writes at memory[offset], i.e. the last byte
+            //      of the BE word when offset is 32-byte aligned).
+            //   5. MEMCPY the 32-byte scratch into __yul_memory[offset..].
+            if call.arguments.len() != 2 {
+                return false;
+            }
+            let mem_local = state.ensure_memory(ctx);
+            // Evaluate value first and stash it.
+            if !lower_yul_expression(&call.arguments[1], state, ctx, instructions) {
+                return false;
+            }
+            let tmp_id = ctx.next_label();
+            let value_local = ctx
+                .allocate_local(format!("__yul_mstore8_value_{tmp_id}"), None);
+            instructions.push(Instruction::StoreLocal(value_local));
+            // Evaluate offset.
+            if !lower_yul_expression(&call.arguments[0], state, ctx, instructions) {
+                return false;
+            }
+            let offset_local = ctx
+                .allocate_local(format!("__yul_mstore8_offset_{tmp_id}"), None);
+            instructions.push(Instruction::StoreLocal(offset_local));
+            // Convert value→ByteArray (LE span), materialize as Buffer, reverse
+            // to BE.
+            instructions.push(Instruction::LoadLocal(value_local));
+            instructions.push(Instruction::Convert {
+                target: ConvertTarget::ByteArray,
+            });
+            crate::ir::materialize_byte_array_buffer(ctx, instructions, true);
+            let be_local = ctx
+                .allocate_local(format!("__yul_mstore8_be_{tmp_id}"), None);
+            instructions.push(Instruction::StoreLocal(be_local));
+            // Allocate a 32-byte zero scratch buffer.
+            let scratch_local = ctx
+                .allocate_local(format!("__yul_mstore8_scratch_{tmp_id}"), None);
+            instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+                BigInt::from(32u64),
+            )));
+            instructions.push(Instruction::NewBuffer);
+            instructions.push(Instruction::StoreLocal(scratch_local));
+            // count = min(be.len(), 32)
+            let size_local = ctx
+                .allocate_local(format!("__yul_mstore8_size_{tmp_id}"), None);
+            let count_local = ctx
+                .allocate_local(format!("__yul_mstore8_count_{tmp_id}"), None);
+            instructions.push(Instruction::LoadLocal(be_local));
+            instructions.push(Instruction::GetSize);
+            instructions.push(Instruction::StoreLocal(size_local));
+            let ge_label = ctx.next_label();
+            let end_label = ctx.next_label();
+            instructions.push(Instruction::LoadLocal(size_local));
+            instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+                BigInt::from(32u64),
+            )));
+            instructions.push(Instruction::BinaryOp(BinaryOperator::Lt));
+            instructions.push(Instruction::JumpIf { target: ge_label });
+            instructions.push(Instruction::LoadLocal(size_local));
+            instructions.push(Instruction::StoreLocal(count_local));
+            instructions.push(Instruction::Jump { target: end_label });
+            instructions.push(Instruction::Label(ge_label));
+            instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+                BigInt::from(32u64),
+            )));
+            instructions.push(Instruction::StoreLocal(count_local));
+            instructions.push(Instruction::Label(end_label));
+            // dst_offset = 32 - count (right-align the BE bytes).
+            let dst_off_local = ctx
+                .allocate_local(format!("__yul_mstore8_dstoff_{tmp_id}"), None);
+            instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+                BigInt::from(32u64),
+            )));
+            instructions.push(Instruction::LoadLocal(count_local));
+            instructions.push(Instruction::BinaryOp(BinaryOperator::Sub));
+            instructions.push(Instruction::StoreLocal(dst_off_local));
+            // MEMCPY(scratch, dst_off, be, 0, count)
+            instructions.push(Instruction::LoadLocal(scratch_local));
+            instructions.push(Instruction::LoadLocal(dst_off_local));
+            instructions.push(Instruction::LoadLocal(be_local));
+            instructions.push(Instruction::PushLiteral(LiteralValue::Integer(BigInt::zero())));
+            instructions.push(Instruction::LoadLocal(count_local));
+            instructions.push(Instruction::MemCpy);
+            // MEMCPY(mem, offset, scratch, 0, 32)
+            instructions.push(Instruction::LoadLocal(mem_local));
+            instructions.push(Instruction::LoadLocal(offset_local));
+            instructions.push(Instruction::LoadLocal(scratch_local));
+            instructions.push(Instruction::PushLiteral(LiteralValue::Integer(BigInt::zero())));
+            instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+                BigInt::from(32u64),
+            )));
+            instructions.push(Instruction::MemCpy);
+            true
+        }        "caller" => {
+            if !call.arguments.is_empty() {
+                return false;
+            }
+            instructions.push(Instruction::CallBuiltin {
+                builtin: BuiltinCall::Syscall("System.Runtime.GetCallingScriptHash".to_string()),
+                arg_count: 0,
+            });
+            instructions.push(Instruction::Drop(ValueType::Any));
+            true
         }
+        "callvalue" => {
+            if !call.arguments.is_empty() {
+                return false;
+            }
+            instructions.push(Instruction::PushLiteral(LiteralValue::Integer(BigInt::zero())));
+            instructions.push(Instruction::Drop(ValueType::Any));
+            true
+        }
+        "calldatasize" => {
+            if !call.arguments.is_empty() {
+                return false;
+            }
+            instructions.push(Instruction::PushLiteral(LiteralValue::Integer(BigInt::zero())));
+            instructions.push(Instruction::Drop(ValueType::Any));
+            true
+        }
+        "calldatacopy" => {
+            if call.arguments.len() != 3 {
+                return false;
+            }
+            for arg in &call.arguments {
+                if !lower_yul_expression(arg, state, ctx, instructions) {
+                    return false;
+                }
+                instructions.push(Instruction::Drop(ValueType::Any));
+            }
+            true
+        }
+        "keccak256" => {
+            if call.arguments.len() != 2 {
+                return false;
+            }
+            let mem_local = state.ensure_memory(ctx);
+            instructions.push(Instruction::LoadLocal(mem_local));
+            if !lower_yul_expression(&call.arguments[0], state, ctx, instructions) {
+                return false;
+            }
+            if !lower_yul_expression(&call.arguments[1], state, ctx, instructions) {
+                return false;
+            }
+            instructions.push(Instruction::Substr);
+            instructions.push(Instruction::CallBuiltin {
+                builtin: BuiltinCall::Keccak256,
+                arg_count: 1,
+            });
+            instructions.push(Instruction::Drop(ValueType::Any));
+            true
+        }
+        "sload" => {
+            if call.arguments.len() != 1 {
+                return false;
+            }
+            if !lower_yul_expression(&call.arguments[0], state, ctx, instructions) {
+                return false;
+            }
+            instructions.push(Instruction::LoadStorageDynamic);
+            instructions.push(Instruction::Drop(ValueType::Any));
+            true
+        }
+        "sstore" => {
+            if call.arguments.len() != 2 {
+                return false;
+            }
+            if !lower_yul_expression(&call.arguments[0], state, ctx, instructions) {
+                return false;
+            }
+            if !lower_yul_expression(&call.arguments[1], state, ctx, instructions) {
+                return false;
+            }
+            instructions.push(Instruction::CallBuiltin {
+                builtin: BuiltinCall::StoragePut,
+                arg_count: 2,
+            });
+            true
+        }
+        "stop" => {
+            // EVM `stop` halts execution successfully with no return data.
+            // NeoVM has no HALT opcode; RET with an empty byte array is the
+            // closest equivalent (returns empty bytes).
+            instructions.push(Instruction::PushLiteral(LiteralValue::ByteArray(Vec::new())));
+            instructions.push(Instruction::Return);
+            true
+        }
+        "invalid" => {
+            // EVM `invalid` consumes all gas and reverts with no data.
+            // NeoVM THROW with empty payload is the closest equivalent.
+            instructions.push(Instruction::PushLiteral(LiteralValue::ByteArray(Vec::new())));
+            instructions.push(Instruction::Throw);
+            true
+        }
+        "selfdestruct" => {
+            // EVM selfdestruct(addr): transfer balance and mark for deletion.
+            // Neo N3 has no selfdestruct; approximate by dropping the arg.
+            // (Contract deletion is not modeled — the contract remains live,
+            // matching Neo's non-destructive contract lifecycle.)
+            if call.arguments.len() != 1 {
+                return false;
+            }
+            if !lower_yul_expression(&call.arguments[0], state, ctx, instructions) {
+                return false;
+            }
+            instructions.push(Instruction::Drop(ValueType::Any));
+            true
+        }
+
+        "revert" => {
+            // revert(offset, size): terminate with the memory slice as the
+            // revert payload, mirroring `return`. NeoVM has no dedicated
+            // revert-with-data opcode; we emit THROW with the slice on the
+            // stack. The enclosing Try/Catch (if any) can bind it via the
+            // canonical Panic(uint256) envelope.
+            if call.arguments.len() != 2 {
+                return false;
+            }
+            let mem_local = state.ensure_memory(ctx);
+            instructions.push(Instruction::LoadLocal(mem_local));
+            if !lower_yul_expression(&call.arguments[0], state, ctx, instructions) {
+                return false;
+            }
+            if !lower_yul_expression(&call.arguments[1], state, ctx, instructions) {
+                return false;
+            }
+            instructions.push(Instruction::Substr);
+            instructions.push(Instruction::Throw);
+            true
+        }
+        "log0" | "log1" | "log2" | "log3" | "log4" => {
+            // EVM logN(offset, size, topic1, ..., topicN): emit a notification.
+            // NeoVM has no native log opcodes; we approximate with
+            // Runtime.Notify. The event name is "LogN" and the data is the
+            // memory slice. Topics are ABI-encoded into the data payload.
+            let n: usize = name[3..].parse().unwrap_or(0);
+            if call.arguments.len() != 2 + n {
+                return false;
+            }
+            let mem_local = state.ensure_memory(ctx);
+            // data = mem[offset..offset+size]
+            instructions.push(Instruction::LoadLocal(mem_local));
+            if !lower_yul_expression(&call.arguments[0], state, ctx, instructions) {
+                return false;
+            }
+            if !lower_yul_expression(&call.arguments[1], state, ctx, instructions) {
+                return false;
+            }
+            instructions.push(Instruction::Substr);
+            // Stash the data slice.
+            let data_local = ctx
+                .allocate_local(format!("__yul_log_data_{n}"), None);
+            instructions.push(Instruction::StoreLocal(data_local));
+            // Stash topics in declaration order.
+            let mut topic_locals = Vec::with_capacity(n);
+            for i in 0..n {
+                if !lower_yul_expression(&call.arguments[2 + i], state, ctx, instructions) {
+                    return false;
+                }
+                let tl = ctx
+                    .allocate_local(format!("__yul_log_topic_{n}_{i}"), None);
+                instructions.push(Instruction::StoreLocal(tl));
+                topic_locals.push(tl);
+            }
+            // Stack bottom-to-top: ["LogN", data, topic1, ..., topicN]
+            instructions.push(Instruction::PushLiteral(LiteralValue::String(
+                format!("Log{n}").into_bytes(),
+            )));
+            instructions.push(Instruction::LoadLocal(data_local));
+            for tl in &topic_locals {
+                instructions.push(Instruction::LoadLocal(*tl));
+            }
+            instructions.push(Instruction::CallBuiltin {
+                builtin: BuiltinCall::RuntimeNotify,
+                arg_count: 2 + n,
+            });
+            true
+        }
+
         "tstore" => {
             // Task #100 — EIP-1153 transient store. `tstore(slot, value)`
             // writes `value` into the per-invocation `__yul_transient` map
@@ -556,6 +841,128 @@ pub(crate) fn lower_yul_function_call_as_expression(
             instructions.push(Instruction::PushLiteral(LiteralValue::Integer(max_u256)));
             instructions.push(Instruction::BinaryOp(BinaryOperator::BitXor));
             true
+        }
+        "caller" => {
+            // caller() returns msg.sender (the calling script hash).
+            if !call.arguments.is_empty() {
+                return false;
+            }
+            instructions.push(Instruction::CallBuiltin {
+                builtin: BuiltinCall::Syscall("System.Runtime.GetCallingScriptHash".to_string()),
+                arg_count: 0,
+            });
+            true
+        }
+        "callvalue" => {
+            // callvalue() returns msg.value. Neo has no attached value; return 0.
+            if !call.arguments.is_empty() {
+                return false;
+            }
+            instructions.push(Instruction::PushLiteral(LiteralValue::Integer(BigInt::zero())));
+            true
+        }
+        "calldatasize" => {
+            // calldatasize() returns the size of the current calldata. Neo has no
+            // calldata region; return 0 (approximation, matching msg.data = selector+args).
+            if !call.arguments.is_empty() {
+                return false;
+            }
+            instructions.push(Instruction::PushLiteral(LiteralValue::Integer(BigInt::zero())));
+            true
+        }
+        "calldatacopy" => {
+            // calldatacopy(dst, src, len): copy from calldata to memory. Neo has no
+            // calldata; for len==0 this is a no-op, otherwise we copy zeros.
+            if call.arguments.len() != 3 {
+                return false;
+            }
+            let mem_local = state.ensure_memory(ctx);
+            // Evaluate dst, src, len.
+            if !lower_yul_expression(&call.arguments[0], state, ctx, instructions) {
+                return false;
+            }
+            let dst_local = ctx.allocate_local("__yul_cdc_dst".to_string(), None);
+            instructions.push(Instruction::StoreLocal(dst_local));
+            if !lower_yul_expression(&call.arguments[1], state, ctx, instructions) {
+                return false;
+            }
+            let _src_local = ctx.allocate_local("__yul_cdc_src".to_string(), None);
+            instructions.push(Instruction::StoreLocal(_src_local));
+            if !lower_yul_expression(&call.arguments[2], state, ctx, instructions) {
+                return false;
+            }
+            let len_local = ctx.allocate_local("__yul_cdc_len".to_string(), None);
+            instructions.push(Instruction::StoreLocal(len_local));
+            // Allocate a zero buffer of length `len` and copy into memory at dst.
+            instructions.push(Instruction::LoadLocal(len_local));
+            instructions.push(Instruction::NewBuffer);
+            let zero_local = ctx.allocate_local("__yul_cdc_zero".to_string(), None);
+            instructions.push(Instruction::StoreLocal(zero_local));
+            instructions.push(Instruction::LoadLocal(mem_local));
+            instructions.push(Instruction::LoadLocal(dst_local));
+            instructions.push(Instruction::LoadLocal(zero_local));
+            instructions.push(Instruction::PushLiteral(LiteralValue::Integer(BigInt::zero())));
+            instructions.push(Instruction::LoadLocal(len_local));
+            instructions.push(Instruction::MemCpy);
+            true
+        }
+        "keccak256" => {
+            // keccak256(ptr, size): hash the memory slice.
+            if call.arguments.len() != 2 {
+                return false;
+            }
+            let mem_local = state.ensure_memory(ctx);
+            instructions.push(Instruction::LoadLocal(mem_local));
+            if !lower_yul_expression(&call.arguments[0], state, ctx, instructions) {
+                return false;
+            }
+            if !lower_yul_expression(&call.arguments[1], state, ctx, instructions) {
+                return false;
+            }
+            instructions.push(Instruction::Substr);
+            instructions.push(Instruction::CallBuiltin {
+                builtin: BuiltinCall::Keccak256,
+                arg_count: 1,
+            });
+            true
+        }
+        "sload" => {
+            // sload(slot): read from contract storage. Neo storage is key-value;
+            // we approximate by treating the slot as a storage key.
+            if call.arguments.len() != 1 {
+                return false;
+            }
+            if !lower_yul_expression(&call.arguments[0], state, ctx, instructions) {
+                return false;
+            }
+            instructions.push(Instruction::LoadStorageDynamic);
+            true
+        }
+        "sstore" => {
+            // sstore(slot, value): write to contract storage.
+            if call.arguments.len() != 2 {
+                return false;
+            }
+            if !lower_yul_expression(&call.arguments[0], state, ctx, instructions) {
+                return false;
+            }
+            if !lower_yul_expression(&call.arguments[1], state, ctx, instructions) {
+                return false;
+            }
+            // Storage.put expects [key, value] on the stack; we already have
+            // them. Use the StoragePut builtin.
+            instructions.push(Instruction::CallBuiltin {
+                builtin: BuiltinCall::StoragePut,
+                arg_count: 2,
+            });
+            true
+        }
+        // ===== Task #201 — environment / block / tx access (expression form) =====
+        "number" | "timestamp" | "gaslimit" | "gasprice" | "chainid"
+        | "coinbase" | "difficulty" | "prevrandao" | "basefee" | "blobbasefee"
+        | "origin" | "gas" | "blockhash" | "selfbalance" | "balance"
+        | "extcodesize" | "extcodecopy" | "extcodehash" => {
+            lower_yul_env_call(call, state, ctx, instructions)
         }
         _ => false,
     }

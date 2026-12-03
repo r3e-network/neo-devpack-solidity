@@ -83,11 +83,15 @@ pub struct UsingDirectiveIR {
     pub function_names: Option<Vec<String>>,
     /// Operator symbols bound by a user-defined-operator directive
     /// (`using {add as +, eq as ==} for T global`, Solidity 0.8.19+). Empty for
-    /// ordinary member-style `using`. neo-solc does NOT yet dispatch operator
-    /// overloads (the operand's user-defined-value-type identity is erased to
-    /// its underlying type before operator lowering), so a diagnostic is
-    /// surfaced from these — see `validate_using_directives`.
+    /// ordinary member-style `using`. Each entry is the operator symbol
+    /// (`"+"`, `"=="`, …) bound by the directive, in declaration order.
     pub overloaded_operators: Vec<String>,
+    /// Parallel to `function_names` / `overloaded_operators`: for a
+    /// user-defined-operator directive, the bound function name for each
+    /// operator symbol. `None` for ordinary member-style `using`. Used to
+    /// lower `a + b` to `add(a, b)` when `add` is bound to `+` for the
+    /// operand's user-defined value type.
+    pub operator_bindings: Vec<(String, String)>,
 }
 
 /// Classification of contract kinds.

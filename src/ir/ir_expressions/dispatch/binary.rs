@@ -568,6 +568,116 @@ fn lower_bytesn_bitwise_const(
     None
 }
 
+/// Convert a runtime `bytesN` (big-endian ByteString) on top of the stack
+/// into its face-value integer (little-endian magnitude as NeoVM reads it):
+///   Convert→ByteArray ; materialize+REVERSE→Integer
+/// Mirrors the `uintN(bytesN)` cast idiom (Task #111). For narrow `bytesN`
+/// (N < 32) the result is truncated to N bits so high garbage cannot leak.
+///
+/// Stack: `[.., bytesN]` → `[.., face_value_int]`.
+fn bytesn_to_face_value_int(
+    ctx: &mut LoweringContext,
+    instructions: &mut Vec<Instruction>,
+    n: u16,
+) {
+    instructions.push(Instruction::Convert {
+        target: ConvertTarget::ByteArray,
+    });
+    materialize_byte_array_buffer(&mut *ctx, instructions, true);
+    instructions.push(Instruction::Convert {
+        target: ConvertTarget::Integer,
+    });
+    if n < 32 {
+        emit_truncate_narrow_unsigned(instructions, n * 8);
+    }
+}
+
+/// `&` / `|` / `^` between TWO runtime `bytesN` operands (both ByteArray-
+/// backed, big-endian). Native NeoVM AND/OR/XOR read each ByteString as a
+/// little-endian integer, so a bare op combines byte-mismatched
+/// representations and STORES a byte-reversed result — the long-tracked
+/// plain-binary `bytesN` bitwise gap (the counterpart of the compound-assign
+/// fix in `src/ir/ir_statements/assignments/compound.rs`).
+///
+/// Fix: convert both operands to their face-value integers, apply the native
+/// bitwise op (exact on integers), then re-encode via `bytesN(uint)` — the
+/// same face-value round-trip the `bytesN << k` shift path uses.
+///
+/// Stack: `[.., left_bytesN, right_bytesN]` → `[.., result_bytesN]`.
+fn try_lower_bytesn_bitwise_runtime_runtime(
+    left: &Expression,
+    right: &Expression,
+    ctx: &mut LoweringContext,
+    instructions: &mut Vec<Instruction>,
+    operator: BinaryOperator,
+) -> Option<bool> {
+    if !matches!(
+        operator,
+        BinaryOperator::BitAnd | BinaryOperator::BitOr | BinaryOperator::BitXor
+    ) {
+        return None;
+    }
+
+    // Both operands must be runtime `bytesN` of the same width, and neither
+    // integer-backed (integer-backed cases are owned by
+    // `lower_bytesn_bitwise_const`).
+    let n = match infer_type_from_expression(left, ctx) {
+        Some(ValueType::ByteArray { fixed_len: Some(n) }) => n,
+        _ => return None,
+    };
+    if !matches!(
+        infer_type_from_expression(right, ctx),
+        Some(ValueType::ByteArray { fixed_len: Some(m) }) if m == n
+    ) {
+        return None;
+    }
+    if is_integer_backed_bytesn_operand(left, ctx) || is_integer_backed_bytesn_operand(right, ctx) {
+        return None;
+    }
+
+    // Lower both operands first: `[.., left_bytesN, right_bytesN]`.
+    if !lower_expression(left, ctx, instructions) {
+        return Some(false);
+    }
+    if !lower_expression(right, ctx, instructions) {
+        return Some(false);
+    }
+
+    // Stash rhs, convert lhs to face-value integer.
+    let tmp_id = ctx.next_label();
+    let rhs_local = ctx
+        .allocate_local(format!("__bytesn_bitwise_rhs_{tmp_id}"), None);
+    instructions.push(Instruction::StoreLocal(rhs_local)); // [.., left]
+
+    // `materialize_byte_array_buffer` stores its input into a fresh local, so
+    // the receiver must be materialized (a live reference) before the call —
+    // a bare Convert→ByteArray would leave an immutable ByteString that
+    // REVERSEITEMS rejects. Materialize the lhs first (no-op copy for a
+    // Buffer/Array), then run the face-value conversion.
+    instructions.push(Instruction::Convert {
+        target: ConvertTarget::ByteArray,
+    });
+    materialize_byte_array_buffer(&mut *ctx, instructions, false); // [.., lhs_buf]
+    bytesn_to_face_value_int(ctx, instructions, n); // [.., lhs_face]
+    instructions.push(Instruction::LoadLocal(rhs_local)); // [.., lhs_face, right]
+    instructions.push(Instruction::Convert {
+        target: ConvertTarget::ByteArray,
+    });
+    materialize_byte_array_buffer(&mut *ctx, instructions, false); // [.., lhs_face, rhs_buf]
+    bytesn_to_face_value_int(ctx, instructions, n); // [.., lhs_face, rhs_face]
+
+    // Native bitwise op is exact on integers.
+    instructions.push(Instruction::BinaryOp(operator));
+
+    // Re-encode face-value integer → big-endian N-byte `bytesN` (REVERSE
+    // inside `coerce_to_fixed_bytes`).
+    instructions.push(Instruction::Convert {
+        target: ConvertTarget::ByteArray,
+    });
+    coerce_to_fixed_bytes(n as usize, true, ctx, instructions);
+    Some(true)
+}
+
 pub(crate) fn lower_binary_expr(
     left: &Expression,
     right: &Expression,
@@ -582,6 +692,14 @@ pub(crate) fn lower_binary_expr(
     }
 
     if let Some(result) = lower_bytesn_bitwise_const(left, right, ctx, instructions, operator) {
+        return result;
+    }
+
+    // Two runtime `bytesN` operands: native AND/OR/XOR would byte-reverse the
+    // stored result. Route through the face-value round-trip.
+    if let Some(result) =
+        try_lower_bytesn_bitwise_runtime_runtime(left, right, ctx, instructions, operator)
+    {
         return result;
     }
 

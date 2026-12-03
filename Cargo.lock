@@ -852,7 +852,7 @@ checksum = "9252111cf132ba0929b6f8e030cac2a24b507f3a4d6db6fb2896f27b354c714b"
 
 [[package]]
 name = "neo-devpack-solidity"
-version = "0.31.1"
+version = "0.32.0"
 dependencies = [
  "base64",
  "blake2",

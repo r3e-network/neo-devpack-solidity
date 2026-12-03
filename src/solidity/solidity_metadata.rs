@@ -78,9 +78,12 @@ pub struct UsingDirectiveMetadata {
     /// library functions are eligible.
     pub function_names: Option<Vec<String>>,
     /// Operator symbols bound by a user-defined-operator directive
-    /// (`using {add as +} for T global`, 0.8.19+); empty otherwise. neo-solc
-    /// does not dispatch these yet — `validate_using_directives` warns.
+    /// (`using {add as +} for T global`, 0.8.19+); empty otherwise.
     pub overloaded_operators: Vec<String>,
+    /// `(operator_symbol, bound_function_name)` pairs for a user-defined-
+    /// operator directive. Used to lower `a + b` to `add(a, b)` when `add`
+    /// is bound to `+` for the operand's user-defined value type.
+    pub operator_bindings: Vec<(String, String)>,
 }
 
 #[derive(Debug, Clone)]

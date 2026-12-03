@@ -30,31 +30,40 @@ pub fn validate_contract(metadata: &ContractMetadata) -> Vec<Diagnostic> {
 
 fn validate_using_directives(metadata: &ContractMetadata, diagnostics: &mut Vec<Diagnostic>) {
     // Member-style `using` (`x.f()`) is validated during IR lowering where the
-    // receiver type and overload information are available. Here we surface a
-    // frontend-only diagnostic for USER-DEFINED OPERATORS (Solidity 0.8.19+,
-    // `using {add as +, eq as ==} for T global`): these parse and compile, but
-    // neo-solc does NOT dispatch them — the operand's user-defined-value-type
-    // identity is erased to its underlying type before operator lowering, so
-    // `a + b` emits RAW arithmetic on the underlying representation instead of
-    // a call to the bound function. Warn loudly so the result is never a
-    // silent wrong value (a known gap; the alternative is a dangerous
-    // accept-but-miscompile).
+    // receiver type and overload information are available. USER-DEFINED
+    // OPERATORS (Solidity 0.8.19+, `using {add as +, eq as ==} for T global`)
+    // are now dispatched during IR lowering (`try_lower_user_defined_operator`
+    // in `src/ir/ir_expressions/calls/user_defined_operator.rs`): `a + b`
+    // lowers to `add(a, b)` when the operand's UDT target type matches a
+    // binding. A warning is emitted here ONLY when a directive binds an
+    // operator symbol that has no corresponding `(op, func)` pair — that
+    // indicates a frontend parse gap rather than an unsupported feature, and
+    // the operator will silently run raw arithmetic.
     for directive in &metadata.using_directives {
         if directive.overloaded_operators.is_empty() {
+            continue;
+        }
+        // If every declared operator symbol has a resolved (op, func)
+        // binding, dispatch is wired — no warning.
+        let all_bound = directive
+            .overloaded_operators
+            .iter()
+            .all(|op| directive.operator_bindings.iter().any(|(bop, _)| bop == op));
+        if all_bound {
             continue;
         }
         let ops = directive.overloaded_operators.join(", ");
         let target = directive.target_type.as_deref().unwrap_or("*");
         diagnostics.push(
             Diagnostic::warning(format!(
-                "user-defined operator overloading (`using {{ … as {ops} }} for {target}`) is not \
-                 dispatched on NeoVM: operators on `{target}` compile to raw arithmetic on the \
-                 underlying representation, NOT calls to the bound function(s)"
+                "user-defined operator overloading (`using {{ … as {ops} }} for {target}`) has \
+                 an operator symbol with no resolved bound function; that operator will compile \
+                 to raw arithmetic on the underlying representation"
             ))
             .with_code("W_USER_DEFINED_OPERATOR")
             .with_suggestion(
-                "call the bound function explicitly (e.g. `add(a, b)` instead of `a + b`) until \
-                 operator dispatch is supported",
+                "check the `using { f as <op> } for T` directive — the bound function name could \
+                 not be resolved; call the function explicitly (e.g. `add(a, b)`) as a fallback",
             ),
         );
     }
