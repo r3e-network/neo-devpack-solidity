@@ -1,5 +1,327 @@
 use super::*;
 
+/// Emit `exp(base, exponent)` — exponentiation mod 2^256. Uses the same
+/// square-and-multiply ladder as Solidity `**` (`lower_power_expression`),
+/// inlined here so yul `exp(...)` lowers to native NeoVM ops without
+/// depending on the high-level expression path.
+pub(crate) fn lower_yul_exp(
+    base_expr: &solang_parser::pt::YulExpression,
+    exp_expr: &solang_parser::pt::YulExpression,
+    state: &mut YulLoweringState,
+    ctx: &mut LoweringContext,
+    instructions: &mut Vec<Instruction>,
+) -> bool {
+    let tmp = ctx.next_label();
+    let base_local = ctx.allocate_local(format!("__yul_exp_base_{tmp}"), None);
+    let exp_local = ctx.allocate_local(format!("__yul_exp_exp_{tmp}"), None);
+    let result_local = ctx.allocate_local(format!("__yul_exp_result_{tmp}"), None);
+
+    if !lower_yul_expression(base_expr, state, ctx, instructions) {
+        return false;
+    }
+    instructions.push(Instruction::StoreLocal(base_local));
+    if !lower_yul_expression(exp_expr, state, ctx, instructions) {
+        return false;
+    }
+    instructions.push(Instruction::StoreLocal(exp_local));
+    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+        BigInt::one(),
+    )));
+    instructions.push(Instruction::StoreLocal(result_local));
+
+    let loop_label = ctx.next_label();
+    let end_label = ctx.next_label();
+    let skip_mul = ctx.next_label();
+    let after_square = ctx.next_label();
+
+    instructions.push(Instruction::Label(loop_label));
+    instructions.push(Instruction::LoadLocal(exp_local));
+    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+        BigInt::zero(),
+    )));
+    instructions.push(Instruction::BinaryOp(BinaryOperator::Ne));
+    instructions.push(Instruction::JumpIf { target: end_label });
+
+    // if exp & 1: result *= base (mod 2^256)
+    instructions.push(Instruction::LoadLocal(exp_local));
+    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+        BigInt::one(),
+    )));
+    instructions.push(Instruction::BinaryOp(BinaryOperator::BitAnd));
+    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+        BigInt::zero(),
+    )));
+    instructions.push(Instruction::BinaryOp(BinaryOperator::Ne));
+    instructions.push(Instruction::JumpIf {
+        target: skip_mul,
+    });
+    instructions.push(Instruction::LoadLocal(result_local));
+    instructions.push(Instruction::LoadLocal(base_local));
+    emit_u256_unchecked_mul_ir(ctx, instructions);
+    instructions.push(Instruction::StoreLocal(result_local));
+
+    instructions.push(Instruction::Label(skip_mul));
+    // if exp > 1: base = base * base (mod 2^256)
+    instructions.push(Instruction::LoadLocal(exp_local));
+    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+        BigInt::one(),
+    )));
+    instructions.push(Instruction::BinaryOp(BinaryOperator::Gt));
+    instructions.push(Instruction::JumpIf {
+        target: after_square,
+    });
+    instructions.push(Instruction::LoadLocal(base_local));
+    instructions.push(Instruction::LoadLocal(base_local));
+    emit_u256_unchecked_mul_ir(ctx, instructions);
+    instructions.push(Instruction::StoreLocal(base_local));
+
+    instructions.push(Instruction::Label(after_square));
+    // exp >>= 1 (logical; exp is non-negative so Shr == logical Shr here)
+    instructions.push(Instruction::LoadLocal(exp_local));
+    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+        BigInt::one(),
+    )));
+    instructions.push(Instruction::BinaryOp(BinaryOperator::Shr));
+    instructions.push(Instruction::StoreLocal(exp_local));
+    instructions.push(Instruction::Jump { target: loop_label });
+
+    instructions.push(Instruction::Label(end_label));
+    instructions.push(Instruction::LoadLocal(result_local));
+    let _ = state;
+    true
+}
+
+/// Emit `addmod(a, b, m)` — `(a + b) mod m` with full 257-bit intermediate.
+/// Reuses `emit_u256_addmod_ir` (the same ladder high-level Solidity `addmod`
+/// uses); the caller guarantees `m != 0` (EVM addmod by zero yields 0, so
+/// callers guard).
+pub(crate) fn lower_yul_addmod(
+    a_expr: &solang_parser::pt::YulExpression,
+    b_expr: &solang_parser::pt::YulExpression,
+    m_expr: &solang_parser::pt::YulExpression,
+    state: &mut YulLoweringState,
+    ctx: &mut LoweringContext,
+    instructions: &mut Vec<Instruction>,
+) -> bool {
+    let tmp = ctx.next_label();
+    let a_local = ctx.allocate_local(format!("__yul_addmod_a_{tmp}"), None);
+    let b_local = ctx.allocate_local(format!("__yul_addmod_b_{tmp}"), None);
+    let m_local = ctx.allocate_local(format!("__yul_addmod_m_{tmp}"), None);
+    let result_local = ctx.allocate_local(format!("__yul_addmod_r_{tmp}"), None);
+
+    if !lower_yul_expression(a_expr, state, ctx, instructions) {
+        return false;
+    }
+    instructions.push(Instruction::StoreLocal(a_local));
+    if !lower_yul_expression(b_expr, state, ctx, instructions) {
+        return false;
+    }
+    instructions.push(Instruction::StoreLocal(b_local));
+    if !lower_yul_expression(m_expr, state, ctx, instructions) {
+        return false;
+    }
+    instructions.push(Instruction::StoreLocal(m_local));
+
+    // EVM addmod(a, b, 0) == 0.
+    let nonzero = ctx.next_label();
+    let done = ctx.next_label();
+    instructions.push(Instruction::LoadLocal(m_local));
+    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+        BigInt::zero(),
+    )));
+    instructions.push(Instruction::BinaryOp(BinaryOperator::Eq));
+    instructions.push(Instruction::JumpIf { target: nonzero });
+    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+        BigInt::zero(),
+    )));
+    instructions.push(Instruction::Jump { target: done });
+
+    instructions.push(Instruction::Label(nonzero));
+    emit_u256_addmod_ir(ctx, instructions, a_local, b_local, m_local);
+    instructions.push(Instruction::StoreLocal(result_local));
+    instructions.push(Instruction::LoadLocal(result_local));
+    instructions.push(Instruction::Label(done));
+    let _ = state;
+    true
+}
+
+/// Emit `mulmod(a, b, m)` — `(a * b) mod m` with full 512-bit intermediate.
+/// Reuses `emit_u256_mulmod_512bit_ir`; the caller guarantees `m != 0`
+/// (EVM mulmod by zero yields 0, so callers guard).
+pub(crate) fn lower_yul_mulmod(
+    a_expr: &solang_parser::pt::YulExpression,
+    b_expr: &solang_parser::pt::YulExpression,
+    m_expr: &solang_parser::pt::YulExpression,
+    state: &mut YulLoweringState,
+    ctx: &mut LoweringContext,
+    instructions: &mut Vec<Instruction>,
+) -> bool {
+    let tmp = ctx.next_label();
+    let a_local = ctx.allocate_local(format!("__yul_mulmod_a_{tmp}"), None);
+    let b_local = ctx.allocate_local(format!("__yul_mulmod_b_{tmp}"), None);
+    let m_local = ctx.allocate_local(format!("__yul_mulmod_m_{tmp}"), None);
+
+    if !lower_yul_expression(a_expr, state, ctx, instructions) {
+        return false;
+    }
+    instructions.push(Instruction::StoreLocal(a_local));
+    if !lower_yul_expression(b_expr, state, ctx, instructions) {
+        return false;
+    }
+    instructions.push(Instruction::StoreLocal(b_local));
+    if !lower_yul_expression(m_expr, state, ctx, instructions) {
+        return false;
+    }
+    instructions.push(Instruction::StoreLocal(m_local));
+
+    // EVM mulmod(a, b, 0) == 0.
+    let nonzero = ctx.next_label();
+    let done = ctx.next_label();
+    instructions.push(Instruction::LoadLocal(m_local));
+    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+        BigInt::zero(),
+    )));
+    instructions.push(Instruction::BinaryOp(BinaryOperator::Eq));
+    instructions.push(Instruction::JumpIf { target: nonzero });
+    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+        BigInt::zero(),
+    )));
+    instructions.push(Instruction::Jump { target: done });
+
+    instructions.push(Instruction::Label(nonzero));
+    instructions.push(Instruction::LoadLocal(a_local));
+    instructions.push(Instruction::LoadLocal(b_local));
+    instructions.push(Instruction::LoadLocal(m_local));
+    emit_u256_mulmod_512bit_ir(ctx, instructions);
+    instructions.push(Instruction::Label(done));
+    let _ = state;
+    true
+}
+
+/// Emit `signextend(byte_index, value)` — sign-extend the low `8*(byte_index+1)`
+/// bits of `value` to 256 bits. EVM signextend(b, x) treats x as a signed
+/// integer of width `8*(b+1)` and widens to 256 bits; `b >= 31` is a no-op.
+pub(crate) fn lower_yul_signextend(
+    byte_index_expr: &solang_parser::pt::YulExpression,
+    value_expr: &solang_parser::pt::YulExpression,
+    state: &mut YulLoweringState,
+    ctx: &mut LoweringContext,
+    instructions: &mut Vec<Instruction>,
+) -> bool {
+    let tmp = ctx.next_label();
+    let b_local = ctx.allocate_local(format!("__yul_se_b_{tmp}"), None);
+    let x_local = ctx.allocate_local(format!("__yul_se_x_{tmp}"), None);
+
+    if !lower_yul_expression(byte_index_expr, state, ctx, instructions) {
+        return false;
+    }
+    instructions.push(Instruction::StoreLocal(b_local));
+    if !lower_yul_expression(value_expr, state, ctx, instructions) {
+        return false;
+    }
+    instructions.push(Instruction::StoreLocal(x_local));
+
+    // b >= 31 -> no-op (value already 256 bits).
+    let extend = ctx.next_label();
+    let done = ctx.next_label();
+    instructions.push(Instruction::LoadLocal(b_local));
+    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+        BigInt::from(31u32),
+    )));
+    instructions.push(Instruction::BinaryOp(BinaryOperator::Lt));
+    instructions.push(Instruction::JumpIf { target: extend });
+    instructions.push(Instruction::LoadLocal(x_local));
+    instructions.push(Instruction::Jump { target: done });
+
+    // bit_width = 8 * (b + 1); sign_bit = 1 << (bit_width - 1); mask = sign_bit - 1
+    // result = (x & mask) - (x & sign_bit)   (two's-complement sign extension)
+    instructions.push(Instruction::Label(extend));
+    // bit_width = 8*(b+1)
+    instructions.push(Instruction::LoadLocal(b_local));
+    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+        BigInt::one(),
+    )));
+    instructions.push(Instruction::BinaryOp(BinaryOperator::Add));
+    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+        BigInt::from(8u32),
+    )));
+    instructions.push(Instruction::BinaryOp(BinaryOperator::Mul));
+    let bw_local = ctx.allocate_local(format!("__yul_se_bw_{tmp}"), None);
+    instructions.push(Instruction::StoreLocal(bw_local));
+    // sign_bit = 1 << (bw - 1)
+    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+        BigInt::one(),
+    )));
+    instructions.push(Instruction::LoadLocal(bw_local));
+    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+        BigInt::one(),
+    )));
+    instructions.push(Instruction::BinaryOp(BinaryOperator::Sub));
+    instructions.push(Instruction::BinaryOp(BinaryOperator::Shl));
+    let sign_local = ctx.allocate_local(format!("__yul_se_sign_{tmp}"), None);
+    instructions.push(Instruction::StoreLocal(sign_local));
+    // mask = sign_bit - 1
+    instructions.push(Instruction::LoadLocal(sign_local));
+    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+        BigInt::one(),
+    )));
+    instructions.push(Instruction::BinaryOp(BinaryOperator::Sub));
+    let mask_local = ctx.allocate_local(format!("__yul_se_mask_{tmp}"), None);
+    instructions.push(Instruction::StoreLocal(mask_local));
+    // result = (x & mask) - (x & sign_bit)
+    instructions.push(Instruction::LoadLocal(x_local));
+    instructions.push(Instruction::LoadLocal(mask_local));
+    instructions.push(Instruction::BinaryOp(BinaryOperator::BitAnd));
+    instructions.push(Instruction::LoadLocal(x_local));
+    instructions.push(Instruction::LoadLocal(sign_local));
+    instructions.push(Instruction::BinaryOp(BinaryOperator::BitAnd));
+    instructions.push(Instruction::BinaryOp(BinaryOperator::Sub));
+    instructions.push(Instruction::Label(done));
+    let _ = state;
+    true
+}
+
+/// Emit `mcopy(dst, src, len)` — copy `len` bytes from `__yul_memory[src..]` to
+/// `__yul_memory[dst..]`. NeoVM MEMCPY already does exactly this with a Buffer
+/// destination; yul memory is a Buffer, so this is a direct MEMCPY.
+pub(crate) fn lower_yul_mcopy(
+    dst_expr: &solang_parser::pt::YulExpression,
+    src_expr: &solang_parser::pt::YulExpression,
+    len_expr: &solang_parser::pt::YulExpression,
+    state: &mut YulLoweringState,
+    ctx: &mut LoweringContext,
+    instructions: &mut Vec<Instruction>,
+) -> bool {
+    let mem_local = state.ensure_memory(ctx);
+    let tmp = ctx.next_label();
+    let dst_local = ctx.allocate_local(format!("__yul_mcopy_dst_{tmp}"), None);
+    let src_local = ctx.allocate_local(format!("__yul_mcopy_src_{tmp}"), None);
+    let len_local = ctx.allocate_local(format!("__yul_mcopy_len_{tmp}"), None);
+
+    if !lower_yul_expression(dst_expr, state, ctx, instructions) {
+        return false;
+    }
+    instructions.push(Instruction::StoreLocal(dst_local));
+    if !lower_yul_expression(src_expr, state, ctx, instructions) {
+        return false;
+    }
+    instructions.push(Instruction::StoreLocal(src_local));
+    if !lower_yul_expression(len_expr, state, ctx, instructions) {
+        return false;
+    }
+    instructions.push(Instruction::StoreLocal(len_local));
+
+    // MEMCPY(mem, dst, mem, src, len) — src is the same Buffer.
+    instructions.push(Instruction::LoadLocal(mem_local));
+    instructions.push(Instruction::LoadLocal(dst_local));
+    instructions.push(Instruction::LoadLocal(mem_local));
+    instructions.push(Instruction::LoadLocal(src_local));
+    instructions.push(Instruction::LoadLocal(len_local));
+    instructions.push(Instruction::MemCpy);
+    let _ = state;
+    true
+}
+
 /// Emit `mstore(offset, value)` — copy the 32 big-endian bytes of `value`
 /// into `__yul_memory[offset .. offset+32]`.
 pub(crate) fn lower_yul_mstore(

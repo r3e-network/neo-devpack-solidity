@@ -7,17 +7,15 @@ pub(crate) fn ensure_deploy_stub(metadata: &mut ContractMetadata) -> Result<(), 
         return Ok(());
     }
 
-    let constructors: Vec<&FunctionMetadata> = metadata
+    // Task #206 — multiple constructors are supported via dispatch:
+    // the first constructor is the default; additional constructors are
+    // selected by passing `uint256 which` as the first deploy-data element.
+    // No error here; the deploy prologue in ir_deploy.rs handles dispatch.
+    let _constructors: Vec<&FunctionMetadata> = metadata
         .methods
         .iter()
         .filter(|function| matches!(function.kind, FunctionKind::Constructor))
         .collect();
-
-    if constructors.len() > 1 {
-        return Err(CompileError::Message(
-            "multiple constructors are not supported".to_string(),
-        ));
-    }
 
     // Parameterised constructors are supported via `_deploy(data, update)`.
     // When the Solidity constructor requires arguments, `data` is treated as an array

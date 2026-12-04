@@ -218,6 +218,16 @@ pub(crate) fn try_lower_low_level_address_call(
                     }
 
                     instructions.push(Instruction::StoreLocal(data_local));
+                    // Task #203 — stash the callee's return bytes into the
+                    // yul returndata buffer so `returndatacopy` /
+                    // `returndatasize` inside an `assembly { }` block recovers
+                    // the real payload. No-op when no yul block in this
+                    // function references `__yul_returndata`.
+                    if let Some(rd_local) = ctx.resolve_local("__yul_returndata") {
+                        instructions.push(Instruction::LoadLocal(data_local));
+                        instructions.push(Instruction::Dup);
+                        instructions.push(Instruction::StoreLocal(rd_local));
+                    }
                     if let Some(return_type) = ctx
                         .get_function_return_type(&method_name, encode_args.len())
                         .cloned()
@@ -334,6 +344,16 @@ pub(crate) fn try_lower_low_level_address_call(
                 }
 
                 instructions.push(Instruction::StoreLocal(data_local));
+                // Task #203 — stash the callee's return bytes into the yul
+                // returndata buffer so `returndatacopy` / `returndatasize`
+                // inside an `assembly { }` block recovers the real payload.
+                // No-op when no yul block in this function references
+                // `__yul_returndata`.
+                if let Some(rd_local) = ctx.resolve_local("__yul_returndata") {
+                    instructions.push(Instruction::LoadLocal(data_local));
+                    instructions.push(Instruction::Dup);
+                    instructions.push(Instruction::StoreLocal(rd_local));
+                }
 
                 instructions.push(Instruction::LoadLocal(tuple_local));
                 instructions.push(Instruction::PushLiteral(LiteralValue::Integer(

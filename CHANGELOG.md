@@ -5,6 +5,31 @@ All notable changes to the Neo DevPack for Solidity will be documented in this f
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.32.1] - 2026-12-04
+
+Multiple-constructor dispatch, Yul math opcodes, transient storage, returndata/codesize accessors, NEP-10 devpack standard.
+
+### Added
+
+- **Multiple constructors dispatch** (Task #206): contracts may now declare more than one `constructor(...)` definition. The deploy prologue reads `data[0]` as a `uint256 which` selector (0-indexed) and dispatches to the matching constructor body; the last constructor also runs as a default fallback when no selector matched. The previous hard `Nsh2000` error is downgraded to a `W_MULTIPLE_CONSTRUCTORS` warning. See `examples/new/MultiConstructorShowcase.sol` and `tests/multi_constructor_tests.rs` (6 end-to-end tests).
+- **Yul math opcodes** (Round 5): `exp`, `addmod`, `mulmod`, `signextend`, `sar`, `slt`, `sgt`, `mcopy` lower inside `assembly { }` blocks. See `examples/new/YulMathShowcase.sol` and `tests/yul_math_tests.rs` (7 tests).
+- **EIP-1153 transient storage** (Round 6): `transient` state variables route to a per-invocation `__yul_transient` NEWMAP instead of persistent storage; `sload`/`sstore` and Yul `tstore`/`tload` share the same map. A `W_TRANSIENT_PERSISTED` warning is emitted when a `transient` variable would otherwise be persisted.
+- **`returndatacopy` / `returndatasize`** (Round 6): low-level `call`/`staticcall`/`delegatecall` stash the callee's return bytes into a function-scoped `__yul_returndata` buffer so Yul `returndatacopy`/`returndatasize` recover the real payload.
+- **`codesize` / `codecopy`** (Round 6): Yul `codesize` returns the executing contract's NEF script length via `GetContractScript`; `codecopy` MEMCOPYs from the script bytes into yul memory.
+- **NEP-10 devpack standard** (`devpack/standards/NEP10.sol`): `INEP10` interface + `NEP10Base` implementation using `Storage.put/get/remove` with a `"NEP10#"` prefix key.
+- **`examples/new/YulMathShowcase.sol`**, **`examples/new/MultiConstructorShowcase.sol`**: showcase contracts for the new features.
+- **`tests/yul_math_tests.rs`** (7 tests), **`tests/multi_constructor_tests.rs`** (6 tests): end-to-end guards.
+
+### Changed
+
+- Support matrix `Constructor` row updated to describe the multi-constructor dispatch convention; `ERROR_REFERENCE.md` documents `W_MULTIPLE_CONSTRUCTORS`.
+- Crate version bumped `0.32.0` → `0.32.1`.
+
+### Fixed
+
+- Multiple-constructor deploy no longer faults with `PICKITEM: unsupported target Null` / `Invalid operands for shift right` when `data` is a valid Array: each constructor block now terminates with `Jump { end_dispatch }` so control cannot fall through into the next constructor's argument extraction.
+- `cli_deploy.rs` unused-variable warning eliminated.
+
 ## [v0.32.0] - 2026-12-03
 
 Yul inline-assembly subset expansion, user-defined operators, bytesN compound-assignment and binary fixes.

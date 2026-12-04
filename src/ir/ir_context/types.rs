@@ -24,6 +24,11 @@ pub(crate) struct StorageReference {
     // `slots[k].balances[a]`.
     pub(crate) trailing_key_expressions: Vec<Expression>,
     pub(crate) trailing_key_types: Vec<ValueType>,
+    // Task #204 — true when the referenced state variable is declared
+    // `transient` (Solidity 0.8.28+, EIP-1153). Transient references lower to
+    // the per-invocation `__yul_transient` map instead of persistent storage,
+    // giving real EIP-1153 semantics (values cleared at end of tx).
+    pub(crate) is_transient: bool,
 }
 
 #[derive(Clone)]
@@ -46,6 +51,7 @@ impl MappingAccess<'_> {
             field_path: Vec::new(),
             trailing_key_expressions: Vec::new(),
             trailing_key_types: Vec::new(),
+            is_transient: false,
         }
     }
 }

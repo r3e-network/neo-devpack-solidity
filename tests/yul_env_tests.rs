@@ -36,7 +36,7 @@ contract C {
     }
 }"#;
     let (ok, rd, exc) = compile_and_run(src, "f", &[]);
-    assert!(ok, "number() must succeed; exc={:?}", exc);
+    assert!(ok, "number() must succeed; exc={exc:?}");
     // On a fresh runtime the block index is 0.
     assert_eq!(as_u256(&rd), 0, "number() must return the current block index");
 }
@@ -53,7 +53,7 @@ contract C {
     }
 }"#;
     let (ok, rd, exc) = compile_and_run(src, "f", &[]);
-    assert!(ok, "timestamp() must succeed; exc={:?}", exc);
+    assert!(ok, "timestamp() must succeed; exc={exc:?}");
     // Runtime.GetTime returns ms since epoch; timestamp() divides by 1000.
     // The default runtime timestamp is non-zero.
     assert!(as_u256(&rd) > 0, "timestamp() must be > 0");
@@ -71,7 +71,7 @@ contract C {
     }
 }"#;
     let (ok, rd, exc) = compile_and_run(src, "f", &[]);
-    assert!(ok, "gas() must succeed; exc={:?}", exc);
+    assert!(ok, "gas() must succeed; exc={exc:?}");
     assert!(as_u256(&rd) > 0, "gas() must return remaining gas > 0");
 }
 
@@ -87,7 +87,7 @@ contract C {
     }
 }"#;
     let (ok, rd, exc) = compile_and_run(src, "f", &[]);
-    assert!(ok, "chainid() must succeed; exc={:?}", exc);
+    assert!(ok, "chainid() must succeed; exc={exc:?}");
     // GetNetwork returns the Neo N3 network magic (non-zero).
     assert!(as_u256(&rd) > 0, "chainid() must return the Neo network magic");
 }
@@ -104,7 +104,7 @@ contract C {
     }
 }"#;
     let (ok, rd, exc) = compile_and_run(src, "f", &[]);
-    assert!(ok, "origin() must succeed; exc={:?}", exc);
+    assert!(ok, "origin() must succeed; exc={exc:?}");
     // tx.origin returns the transaction sender (20 bytes).
     assert_eq!(rd.len(), 20, "origin() must return a 20-byte address");
 }
@@ -121,7 +121,7 @@ contract C {
     }
 }"#;
     let (ok, rd, exc) = compile_and_run(src, "f", &[]);
-    assert!(ok, "blockhash() must succeed; exc={:?}", exc);
+    assert!(ok, "blockhash() must succeed; exc={exc:?}");
     // blockhash(0) maps to Ledger.getBlock(0).hash; on a fresh runtime this
     // returns the genesis block hash (non-zero) or bytes32(0) if unavailable.
     // Either way it must be a 32-byte value.
@@ -140,7 +140,7 @@ contract C {
     }
 }"#;
     let (ok, rd, exc) = compile_and_run(src, "f", &[]);
-    assert!(ok, "selfbalance() must succeed; exc={:?}", exc);
+    assert!(ok, "selfbalance() must succeed; exc={exc:?}");
     // selfbalance() returns the contract's GAS balance. On the test runtime the
     // default account is seeded with NEO total supply and GAS total supply; the
     // executing contract's balance may be non-zero depending on runtime seeds.
@@ -160,7 +160,7 @@ contract C {
     }
 }"#;
     let (ok, rd, exc) = compile_and_run(src, "f", &[]);
-    assert!(ok, "extcodesize() must succeed; exc={:?}", exc);
+    assert!(ok, "extcodesize() must succeed; exc={exc:?}");
     // Address 0x01 is not a deployed contract; isContract returns false (0).
     assert_eq!(as_u256(&rd), 0, "extcodesize() must be 0 for a non-contract address");
 }
@@ -176,7 +176,7 @@ contract C {
     }
 }"#;
     let (ok, _rd, exc) = compile_and_run(src, "f", &[]);
-    assert!(ok, "stop() must halt successfully; exc={:?}", exc);
+    assert!(ok, "stop() must halt successfully; exc={exc:?}");
 }
 
 #[test]
@@ -208,5 +208,5 @@ contract C {
         "f",
         &[StackItem::byte_array(vec![0u8; 20])],
     );
-    assert!(ok, "selfdestruct() must not fault; exc={:?}", exc);
+    assert!(ok, "selfdestruct() must not fault; exc={exc:?}");
 }

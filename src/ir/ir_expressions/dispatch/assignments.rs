@@ -187,6 +187,9 @@ pub(crate) fn lower_delete(
                         field_path: Vec::new(),
                         trailing_key_expressions: Vec::new(),
                         trailing_key_types: Vec::new(),
+                        is_transient: ctx
+                            .state_metadata(state_index)
+                            .is_some_and(|m| m.is_transient),
                     };
 
                     push_default_for_storage_value_type(&reference.value_type, ctx, instructions);

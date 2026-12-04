@@ -480,6 +480,20 @@ pub(crate) fn lower_yul_function_call_as_statement(
             instructions.push(Instruction::Drop(ValueType::Any));
             true
         }
+        // Yul `mcopy(dst, src, len)`: copy `len` bytes of memory.
+        "mcopy" => {
+            if call.arguments.len() != 3 {
+                return false;
+            }
+            lower_yul_mcopy(
+                &call.arguments[0],
+                &call.arguments[1],
+                &call.arguments[2],
+                state,
+                ctx,
+                instructions,
+            )
+        }
 
         "revert" => {
             // revert(offset, size): terminate with the memory slice as the
@@ -783,6 +797,100 @@ pub(crate) fn lower_yul_function_call_as_expression(
             }
             true
         }
+        // Yul `sar`(shift_amount, value): arithmetic right shift. NeoVM SHR is
+        // already arithmetic on BigIntegers (sign bit preserved), so reverse the
+        // EVM arg order `(shift, value)` into NeoVM's `(value, shift)` and emit
+        // native Shr directly — no short-circuit needed.
+        "sar" => {
+            if call.arguments.len() != 2 {
+                return false;
+            }
+            if !lower_yul_expression(&call.arguments[1], state, ctx, instructions) {
+                return false;
+            }
+            if !lower_yul_expression(&call.arguments[0], state, ctx, instructions) {
+                return false;
+            }
+            // Stack: [value, shift_amount] -> Shr -> value >> shift (arithmetic).
+            instructions.push(Instruction::BinaryOp(BinaryOperator::Shr));
+            true
+        }
+        // Yul `exp(base, exponent)`: exponentiation mod 2^256.
+        "exp" => {
+            if call.arguments.len() != 2 {
+                return false;
+            }
+            lower_yul_exp(
+                &call.arguments[0],
+                &call.arguments[1],
+                state,
+                ctx,
+                instructions,
+            )
+        }
+        // Yul `addmod(a, b, m)`: (a + b) mod m with 257-bit intermediate.
+        // EVM addmod/mulmod by zero yields 0; the helper handles the guard.
+        "addmod" => {
+            if call.arguments.len() != 3 {
+                return false;
+            }
+            lower_yul_addmod(
+                &call.arguments[0],
+                &call.arguments[1],
+                &call.arguments[2],
+                state,
+                ctx,
+                instructions,
+            )
+        }
+        // Yul `mulmod(a, b, m)`: (a * b) mod m with 512-bit intermediate.
+        "mulmod" => {
+            if call.arguments.len() != 3 {
+                return false;
+            }
+            lower_yul_mulmod(
+                &call.arguments[0],
+                &call.arguments[1],
+                &call.arguments[2],
+                state,
+                ctx,
+                instructions,
+            )
+        }
+        // Yul `signextend(byte_index, value)`: sign-extend low 8*(b+1) bits.
+        "signextend" => {
+            if call.arguments.len() != 2 {
+                return false;
+            }
+            lower_yul_signextend(
+                &call.arguments[0],
+                &call.arguments[1],
+                state,
+                ctx,
+                instructions,
+            )
+        }
+        // Yul `slt`/`sgt`(a, b): SIGNED 256-bit comparison; native NeoVM LT/GT
+        // are signed, so emit directly then convert bool→int.
+        "slt" | "sgt" => {
+            if call.arguments.len() != 2 {
+                return false;
+            }
+            if !lower_yul_expression(&call.arguments[0], state, ctx, instructions) {
+                return false;
+            }
+            if !lower_yul_expression(&call.arguments[1], state, ctx, instructions) {
+                return false;
+            }
+            match name {
+                "slt" => instructions.push(Instruction::BinaryOp(BinaryOperator::Lt)),
+                _ => instructions.push(Instruction::BinaryOp(BinaryOperator::Gt)),
+            }
+            instructions.push(Instruction::Convert {
+                target: ConvertTarget::Integer,
+            });
+            true
+        }
         "lt" | "gt" | "eq" => {
             if call.arguments.len() != 2 {
                 return false;
@@ -963,6 +1071,112 @@ pub(crate) fn lower_yul_function_call_as_expression(
         | "origin" | "gas" | "blockhash" | "selfbalance" | "balance"
         | "extcodesize" | "extcodecopy" | "extcodehash" => {
             lower_yul_env_call(call, state, ctx, instructions)
+        }
+        // ===== Task #205 — codesize/codecopy (expression form) =====
+        "codesize" => {
+            // codesize() returns the size of the executing contract's NEF script.
+            // GetExecutingScriptHash -> GetContractScript (returns NEF.Script bytes).
+            if !call.arguments.is_empty() {
+                return false;
+            }
+            instructions.push(Instruction::CallBuiltin {
+                builtin: BuiltinCall::Syscall(
+                    "System.Runtime.GetExecutingScriptHash".to_string(),
+                ),
+                arg_count: 0,
+            });
+            instructions.push(Instruction::CallBuiltin {
+                builtin: BuiltinCall::GetContractScript,
+                arg_count: 1,
+            });
+            instructions.push(Instruction::GetSize);
+            true
+        }
+        "codecopy" => {
+            // codecopy(dst, src, len): copy from executing contract's NEF script
+            // into yul memory. src beyond script length yields zero bytes.
+            if call.arguments.len() != 3 {
+                return false;
+            }
+            let mem_local = state.ensure_memory(ctx);
+            let tmp = ctx.next_label();
+            let dst_local = ctx.allocate_local(format!("__yul_cc_dst_{tmp}"), None);
+            let src_local = ctx.allocate_local(format!("__yul_cc_src_{tmp}"), None);
+            let len_local = ctx.allocate_local(format!("__yul_cc_len_{tmp}"), None);
+            if !lower_yul_expression(&call.arguments[0], state, ctx, instructions) {
+                return false;
+            }
+            instructions.push(Instruction::StoreLocal(dst_local));
+            if !lower_yul_expression(&call.arguments[1], state, ctx, instructions) {
+                return false;
+            }
+            instructions.push(Instruction::StoreLocal(src_local));
+            if !lower_yul_expression(&call.arguments[2], state, ctx, instructions) {
+                return false;
+            }
+            instructions.push(Instruction::StoreLocal(len_local));
+            // Fetch script bytes: GetExecutingScriptHash -> GetContractScript.
+            instructions.push(Instruction::CallBuiltin {
+                builtin: BuiltinCall::Syscall(
+                    "System.Runtime.GetExecutingScriptHash".to_string(),
+                ),
+                arg_count: 0,
+            });
+            instructions.push(Instruction::CallBuiltin {
+                builtin: BuiltinCall::GetContractScript,
+                arg_count: 1,
+            });
+            let script_local = ctx.allocate_local(format!("__yul_cc_script_{tmp}"), None);
+            instructions.push(Instruction::StoreLocal(script_local));
+            // if src >= script.len(): zero-fill len bytes.
+            let oob_label = ctx.next_label();
+            let copy_label = ctx.next_label();
+            let count_end = ctx.next_label();
+            let end_label = ctx.next_label();
+            instructions.push(Instruction::LoadLocal(src_local));
+            instructions.push(Instruction::LoadLocal(script_local));
+            instructions.push(Instruction::GetSize);
+            instructions.push(Instruction::BinaryOp(BinaryOperator::Ge));
+            instructions.push(Instruction::JumpIf { target: oob_label });
+            // in-bounds: count = min(len, script.len() - src)
+            let avail_local = ctx.allocate_local(format!("__yul_cc_avail_{tmp}"), None);
+            instructions.push(Instruction::LoadLocal(script_local));
+            instructions.push(Instruction::GetSize);
+            instructions.push(Instruction::LoadLocal(src_local));
+            instructions.push(Instruction::BinaryOp(BinaryOperator::Sub));
+            instructions.push(Instruction::StoreLocal(avail_local));
+            let count_local = ctx.allocate_local(format!("__yul_cc_count_{tmp}"), None);
+            instructions.push(Instruction::LoadLocal(len_local));
+            instructions.push(Instruction::LoadLocal(avail_local));
+            instructions.push(Instruction::BinaryOp(BinaryOperator::Lt));
+            instructions.push(Instruction::JumpIf { target: copy_label });
+            instructions.push(Instruction::LoadLocal(avail_local));
+            instructions.push(Instruction::Jump { target: count_end });
+            instructions.push(Instruction::Label(copy_label));
+            instructions.push(Instruction::LoadLocal(len_local));
+            instructions.push(Instruction::Label(count_end));
+            instructions.push(Instruction::StoreLocal(count_local));
+            instructions.push(Instruction::LoadLocal(mem_local));
+            instructions.push(Instruction::LoadLocal(dst_local));
+            instructions.push(Instruction::LoadLocal(script_local));
+            instructions.push(Instruction::LoadLocal(src_local));
+            instructions.push(Instruction::LoadLocal(count_local));
+            instructions.push(Instruction::MemCpy);
+            instructions.push(Instruction::Jump { target: end_label });
+            // oob: zero-fill
+            instructions.push(Instruction::Label(oob_label));
+            instructions.push(Instruction::LoadLocal(len_local));
+            instructions.push(Instruction::NewBuffer);
+            let zero_local = ctx.allocate_local(format!("__yul_cc_zero_{tmp}"), None);
+            instructions.push(Instruction::StoreLocal(zero_local));
+            instructions.push(Instruction::LoadLocal(mem_local));
+            instructions.push(Instruction::LoadLocal(dst_local));
+            instructions.push(Instruction::LoadLocal(zero_local));
+            instructions.push(Instruction::PushLiteral(LiteralValue::Integer(BigInt::zero())));
+            instructions.push(Instruction::LoadLocal(len_local));
+            instructions.push(Instruction::MemCpy);
+            instructions.push(Instruction::Label(end_label));
+            true
         }
         _ => false,
     }

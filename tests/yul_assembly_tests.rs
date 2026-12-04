@@ -33,7 +33,7 @@ contract C {
     }
 }"#;
     let (ok, rd, exc) = compile_and_run(src, "f", &[]);
-    assert!(ok, "mstore8 must succeed; exc={:?}", exc);
+    assert!(ok, "mstore8 must succeed; exc={exc:?}");
     // mstore8(0x00, 0xab) writes 0xab into memory[0], leaving memory[1..32]=0.
     // mload(0x00) reads 32 bytes BE: [0xab, 0x00, ..., 0x00] (31 zeros).
     // bytes1 return takes the first byte = 0xab. The runtime RET returns the
@@ -57,7 +57,7 @@ contract C {
     }
 }"#;
     let (ok, rd, exc) = compile_and_run(src, "f", &[]);
-    assert!(ok, "caller() must succeed; exc={:?}", exc);
+    assert!(ok, "caller() must succeed; exc={exc:?}");
     // caller() in a top-level call returns the calling script hash (20 bytes).
     assert_eq!(rd.len(), 20, "caller() must return a 20-byte address");
 }
@@ -76,7 +76,7 @@ contract C {
     }
 }"#;
     let (ok, rd, exc) = compile_and_run(src, "f", &[]);
-    assert!(ok, "callvalue() must succeed; exc={:?}", exc);
+    assert!(ok, "callvalue() must succeed; exc={exc:?}");
     let v = i64::from_le_bytes(rd[..8].try_into().unwrap());
     assert_eq!(v, 0, "callvalue() must return 0 on Neo");
 }
@@ -95,7 +95,7 @@ contract C {
     }
 }"#;
     let (ok, rd, exc) = compile_and_run(src, "f", &[]);
-    assert!(ok, "calldatasize() must succeed; exc={:?}", exc);
+    assert!(ok, "calldatasize() must succeed; exc={exc:?}");
     let v = i64::from_le_bytes(rd[..8].try_into().unwrap());
     assert_eq!(v, 0, "calldatasize() must return 0 on Neo");
 }
@@ -115,14 +115,14 @@ contract C {
     }
 }"#;
     let (ok, rd, exc) = compile_and_run(src, "f", &[]);
-    assert!(ok, "keccak256 must succeed; exc={:?}", exc);
+    assert!(ok, "keccak256 must succeed; exc={exc:?}");
     // keccak256 of the 32-byte BE encoding of 0x1234.
     let expected = {
         use sha3::{Digest, Keccak256};
         let mut buf = [0u8; 32];
         buf[30] = 0x12;
         buf[31] = 0x34;
-        let d = Keccak256::digest(&buf);
+        let d = Keccak256::digest(buf);
         d.to_vec()
     };
     assert_eq!(rd, expected, "keccak256(0x00,0x20) must hash the BE-encoded 0x1234");
@@ -143,7 +143,7 @@ contract C {
     }
 }"#;
     let (ok, rd, exc) = compile_and_run(src, "f", &[StackItem::Integer(42)]);
-    assert!(ok, "sstore/sload must succeed; exc={:?}", exc);
+    assert!(ok, "sstore/sload must succeed; exc={exc:?}");
     let v = i64::from_le_bytes(rd[..8].try_into().unwrap());
     assert_eq!(v, 42, "sstore(0x01,42) then sload(0x01) must return 42");
 }
@@ -178,7 +178,7 @@ contract C {
     }
 }"#;
     let (ok, _rd, exc) = compile_and_run(src, "f", &[]);
-    assert!(ok, "log0 must succeed; exc={:?}", exc);
+    assert!(ok, "log0 must succeed; exc={exc:?}");
 }
 
 #[test]
@@ -196,7 +196,7 @@ contract C {
     }
 }"#;
     let (ok, rd, exc) = compile_and_run(src, "f", &[]);
-    assert!(ok, "calldatacopy len=0 must succeed; exc={:?}", exc);
+    assert!(ok, "calldatacopy len=0 must succeed; exc={exc:?}");
     let v = i64::from_le_bytes(rd[..8].try_into().unwrap());
     assert_eq!(v, 0x42, "calldatacopy(_,_,0) is a no-op");
 }

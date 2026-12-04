@@ -222,7 +222,7 @@ fn initslot_encoding_boundary_values() {
 
     // INITSLOT opcode (0x57) followed by local_count (0xFF) and arg_count (0x00)
     assert!(
-        bytecode1.windows(3).any(|w| w == &[OpCode::INITSLOT.byte(), 0xFF, 0x00]),
+        bytecode1.windows(3).any(|w| w == [OpCode::INITSLOT.byte(), 0xFF, 0x00]),
         "expected INITSLOT with 255 locals and 0 args"
     );
 
@@ -304,7 +304,7 @@ fn initslot_encoding_boundary_values() {
 
     // INITSLOT opcode (0x57) followed by local_count (0x00) and arg_count (0xFF)
     assert!(
-        bytecode2.windows(3).any(|w| w == &[OpCode::INITSLOT.byte(), 0x00, 0xFF]),
+        bytecode2.windows(3).any(|w| w == [OpCode::INITSLOT.byte(), 0x00, 0xFF]),
         "expected INITSLOT with 0 locals and 255 args"
     );
 
@@ -379,7 +379,7 @@ fn initslot_encoding_boundary_values() {
 
     // INITSLOT opcode (0x57) followed by local_count (0x01) and arg_count (0x01)
     assert!(
-        bytecode3.windows(3).any(|w| w == &[OpCode::INITSLOT.byte(), 0x01, 0x01]),
+        bytecode3.windows(3).any(|w| w == [OpCode::INITSLOT.byte(), 0x01, 0x01]),
         "expected INITSLOT with 1 local and 1 arg"
     );
 }
@@ -560,6 +560,6 @@ fn bytecode_size_limit_enforcement() {
     );
 
     // Verify bytecode is non-empty and reasonable
-    assert!(output.script.len() > 0, "bytecode should not be empty");
+    assert!(!output.script.is_empty(), "bytecode should not be empty");
     assert!(output.script.len() < MAX_SCRIPT_SIZE / 10, "test bytecode should be much smaller than limit");
 }

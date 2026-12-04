@@ -1272,3 +1272,21 @@ fn test_require_custom_error_compiles() {
         result.err()
     );
 }
+
+// ── Round 5/7 showcases (Yul math, multi-constructor) ───────────────────
+
+#[test]
+fn test_yul_math_showcase_compiles() {
+    // YulMathShowcase.sol exercises exp/addmod/mulmod/signextend/sar/slt/sgt
+    // inside `assembly { }` blocks (Round 5).
+    assert_compiles("new/YulMathShowcase.sol");
+}
+
+#[test]
+fn test_multi_constructor_showcase_compiles() {
+    // MultiConstructorShowcase.sol has two `constructor(...)` definitions
+    // (Round 7, Task #206). The compiler emits a W_MULTIPLE_CONSTRUCTORS
+    // warning and lowers a `data[0]`-selector dispatch in the deploy
+    // prologue; the contract must still compile successfully.
+    assert_compiles("new/MultiConstructorShowcase.sol");
+}

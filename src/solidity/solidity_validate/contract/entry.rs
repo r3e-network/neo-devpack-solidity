@@ -6,12 +6,24 @@ pub fn validate_contract(metadata: &ContractMetadata) -> Vec<Diagnostic> {
     let method_name_counts = build_method_name_counts(metadata);
     let constructor_count = validate_methods(metadata, &mut diagnostics);
 
+    // Task #206 — multiple constructors are now supported via a dispatch
+    // pattern: the first constructor is the default; additional constructors
+    // are reachable by passing a `uint256 which` as the first deploy-data
+    // element. The deploy prologue inspects `data[0]` to select which
+    // constructor body to run. No hard error here; a warning is emitted
+    // when >1 constructor is present so users know the dispatch convention.
     if constructor_count > 1 {
         diagnostics.push(
-            Diagnostic::error(format!(
-                "multiple constructors defined ({constructor_count} total)"
+            Diagnostic::warning(format!(
+                "multiple constructors defined ({constructor_count} total); \
+                 the first is the default, others are selected by passing \
+                 `uint256 which` as the first deploy-data element (0-indexed)"
             ))
-            .with_code("MULTIPLE_CONSTRUCTORS"),
+            .with_code("W_MULTIPLE_CONSTRUCTORS")
+            .with_suggestion(
+                "deploy with data=[which, ...args] where `which` is the \
+                 0-based constructor index",
+            ),
         );
     }
 

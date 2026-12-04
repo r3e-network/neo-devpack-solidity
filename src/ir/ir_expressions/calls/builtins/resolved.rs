@@ -302,6 +302,17 @@ pub(crate) fn try_lower_resolved_builtin_call(
                         arg_count: args.len(),
                     });
                 }
+                // Task #203 — stash the callee's return bytes into the yul
+                // returndata buffer so a subsequent `returndatacopy` /
+                // `returndatasize` inside an `assembly { }` block recovers the
+                // real payload. The slot is function-scoped
+                // (`__yul_returndata`); if no yul block in this function uses
+                // returndata, the slot is never resolved and this is a no-op
+                // (the DUP/Drop pair keeps the stack balanced either way).
+                if let Some(rd_local) = ctx.resolve_local("__yul_returndata") {
+                    instructions.push(Instruction::Dup);
+                    instructions.push(Instruction::StoreLocal(rd_local));
+                }
             }
             BuiltinCall::AbiEncodeWithSignature => {
                 let mut selector = Vec::new();
