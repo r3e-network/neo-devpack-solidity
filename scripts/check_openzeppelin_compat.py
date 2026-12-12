@@ -92,6 +92,16 @@ def probe(compiler, modules, source, warnings, skipped):
         return None
 
 
+def skipped_delta(before, after, common):
+    """Compare named skips only where both compilers emitted valid artifacts."""
+    changes = {}
+    for entry in sorted(common & after.keys()):
+        added = sorted(set(after[entry]) - set(before.get(entry, [])))
+        if added:
+            changes[entry] = added
+    return changes
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("compiler", type=Path)
@@ -102,7 +112,11 @@ def main():
                         help="fail if any overload is compiled to a runtime trap")
     parser.add_argument("--fail-on-skipped-assembly", action="store_true",
                         help="fail if any assembly block is skipped, including in dependencies")
+    parser.add_argument("--fail-on-new-skipped-assembly", action="store_true",
+                        help="with --baseline, reject newly skipped entries or functions on shared successful inputs")
     args = parser.parse_args()
+    if args.fail_on_new_skipped_assembly and not args.baseline:
+        parser.error("--fail-on-new-skipped-assembly requires --baseline")
     if args.jobs < 1:
         parser.error("--jobs must be positive")
     modules = args.node_modules.resolve()
@@ -134,11 +148,20 @@ def main():
     report = dict(versions=versions, total=len(sources), passed=len(sources) - len(failed),
                   failed=failed, warnings=warnings, skippedAssemblyFunctions=functions)
     if args.baseline:
-        old, _, _ = sweep(args.baseline)
+        old, old_warnings, old_functions = sweep(args.baseline)
+        common = {s.relative_to(modules).as_posix() for s in sources} - old.keys() - failed.keys()
+        before = set(old_warnings["skippedAssembly"]) & common
+        after = set(warnings["skippedAssembly"]) & common
         report.update(baselinePassed=len(sources) - len(old), gained=sorted(old.keys() - failed.keys()),
-                      regressed=sorted(failed.keys() - old.keys()))
+                      regressed=sorted(failed.keys() - old.keys()),
+                      resolvedSkippedAssembly=sorted(before - after),
+                      newSkippedAssembly=sorted(after - before),
+                      resolvedSkippedAssemblyFunctions=skipped_delta(functions, old_functions, common),
+                      newSkippedAssemblyFunctions=skipped_delta(old_functions, functions, common))
     print(json.dumps(report, indent=2))
     return int(bool(report.get("regressed", failed))
+               or (args.fail_on_new_skipped_assembly and
+                   bool(report["newSkippedAssembly"] or report["newSkippedAssemblyFunctions"]))
                or (args.fail_on_runtime_trap and bool(warnings["runtimeTrap"]))
                or (args.fail_on_skipped_assembly and bool(warnings["skippedAssembly"])))
 

@@ -9,15 +9,31 @@ must have an ABI method list with offsets inside the script.
 
 | OpenZeppelin | v0.32.1 | v0.33.0 | Current | Skipped assembly in v0.33.0 | Skipped assembly now | Runtime trap now |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 5.4.0 | 240 / 291 | 291 / 291 | 291 / 291 | 101 | 20 | 0 |
-| 5.6.1 | 244 / 312 | 312 / 312 | 312 / 312 | 141 | 41 | 0 |
+| 5.4.0 | 240 / 291 | 291 / 291 | 291 / 291 | 101 | 14 | 0 |
+| 5.6.1 | 244 / 312 | 312 / 312 | 312 / 312 | 141 | 37 | 0 |
 
 Counts include libraries, interfaces, and abstract contracts. Each warning
 column counts entry files with at least one matching diagnostic anywhere in
 the compilation, including imported dependencies. The runtime trap count tracks the unresolved-overload diagnostic. A zero count does not rule out VM faults.
 Check the actual execution paths of a port before relying on its behavior.
 
+When comparing compiler versions with `--baseline`, add
+`--fail-on-new-skipped-assembly` to catch a newly skipped function even
+when the same entry already has another skipped block. The JSON fields
+`resolvedSkippedAssemblyFunctions` and `newSkippedAssemblyFunctions`
+compare only inputs that produced valid artifacts in both runs. Compile
+gains and regressions are reported separately.
+
 ## Changes since v0.33.0
+
+- A Yul assignment to a calldata struct pointer or adjacent assignments
+  to an array's `.offset` and `.length` can bind a view into a Solidity byte
+  buffer. The compiler tracks byte displacements relative to that buffer.
+  Array elements and struct fields are read on demand. Copying the array
+  into a memory declaration or passing it to `abi.encode` decodes the
+  complete value. Raw absolute EVM offsets remain unsupported.
+- Memory writes such as `items[i++].value += amount` preserve the selected
+  struct reference and evaluate the index once.
 
 - Internal helpers can take one storage argument at any parameter position.
   The compiler evaluates keys once when binding the argument. String and
@@ -266,6 +282,9 @@ operations within individual invocations on temporary Neo Express chains.
 
 | Case | Checks |
 | --- | --- |
+| WordView | Nonzero byte offsets, reversed assignment order, local Yul offsets, byte slices and independent memory copies |
+| BatchView | Unmodified `ERC7579Utils.decodeBatch`, dynamic fields, empty and truncated batches, in-place memory edits and ABI round trips |
+| AuthView | Unmodified `WebAuthn.tryDecodeAuth` on 5.6.1, valid and short input, dynamic field lengths and offsets. Signature verification is outside this test. |
 | Math and ERC1155 metadata | Average, ceiling division, maximum, initial balance and constructor URI |
 | ERC20 | Mint, transfer, burn, supply, balances and allowance spending |
 | TokenClient | Independently deployed ERC20, two transfers, force approval, increased and decreased allowance and balance read-back |
