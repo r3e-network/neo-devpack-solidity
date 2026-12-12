@@ -154,7 +154,7 @@ pub(crate) fn lower_power_expression(
             BigInt::zero(),
         )));
         instructions.push(Instruction::LoadLocal(base_local));
-        emit_u256_unchecked_sub_ir(ctx, instructions);
+        emit_u256_unchecked_sub_ir(instructions);
         instructions.push(Instruction::StoreLocal(base_local));
         instructions.push(Instruction::Label(neg_done));
         Some(neg)
@@ -289,7 +289,7 @@ pub(crate) fn lower_power_expression(
                 BigInt::zero(),
             )));
             instructions.push(Instruction::LoadLocal(result_local));
-            emit_u256_unchecked_sub_ir(ctx, instructions); // 0 - mag
+            emit_u256_unchecked_sub_ir(instructions); // 0 - mag
             instructions.push(Instruction::StoreLocal(result_local));
             instructions.push(Instruction::Label(sign_done));
         } else if matches!(bits, 8 | 16 | 32 | 64 | 128) {
@@ -356,9 +356,9 @@ fn emit_pow_mul(
 ) {
     if unsigned256 {
         if checked {
-            emit_u256_checked_arith(ctx, instructions, BinaryOperator::Mul);
+            emit_u256_arithmetic(ctx, instructions, BinaryOperator::Mul);
         } else {
-            emit_u256_unchecked_mul_ir(ctx, instructions);
+            emit_u256_unchecked_mul_ir(instructions);
         }
     } else {
         instructions.push(Instruction::BinaryOp(BinaryOperator::Mul));

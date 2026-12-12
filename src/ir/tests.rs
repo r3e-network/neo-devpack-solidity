@@ -57,7 +57,7 @@ fn lower_emit_pushes_event_name_before_args() {
     let struct_fixed_array_bounds: HashMap<(String, String), u64> = HashMap::new();
     let super_method_map: HashMap<String, String> = HashMap::new();
     let library_storage_bodies: HashMap<(String, usize), LibraryStorageBody> = HashMap::new();
-    let storage_pointer_returning_fns: HashMap<String, String> = HashMap::new();
+    let storage_pointer_returning_fns: HashMap<String, StorageProjection> = HashMap::new();
     let using_operator_bindings: Vec<(String, String, Option<String>)> = Vec::new();
 
     let mut ctx = LoweringContext::new(

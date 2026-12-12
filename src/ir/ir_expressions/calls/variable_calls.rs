@@ -234,22 +234,9 @@ pub(crate) fn try_lower_variable_call(
                         arg_count: args.len(),
                     });
                 } else {
-                    // The function name is in scope (`ctx.function_names`)
-                    // but no overload with this arity exists in the host's
-                    // function table. This typically happens for abstract
-                    // declarations imported via sibling-merge: e.g. when
-                    // VRFCoordinatorV2_5 sibling-merges VRFConsumerBaseV2's
-                    // `rawFulfillRandomWords`, the body calls
-                    // `fulfillRandomWords(uint256, uint256[])` — an abstract
-                    // declaration whose body lives in a different contract
-                    // we don't compile alongside.
-                    //
-                    // Instead of failing compilation outright (which
-                    // forbids deploying ANY part of the contract), emit a
-                    // runtime ABORTMSG so the well-formed pieces still
-                    // deploy and only the unimplemented path traps. Drop
-                    // the already-lowered args first so the stack ends up
-                    // in a sensible state for downstream consumers.
+                    // A name is in scope but the host has no callable
+                    // overload at this arity. Keep the diagnostic and abort
+                    // on execution rather than inventing a return value.
                     ctx.record_warning_with_suggestion(
                         format!(
                             "no overload of '{}' with {} argument(s) is reachable; emitting runtime trap at this call site",

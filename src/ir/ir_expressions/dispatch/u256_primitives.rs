@@ -38,12 +38,18 @@ pub(crate) fn emit_u256_limb_op(op: BinaryOperator, s: &[usize], ins: &mut Vec<I
     emit_u256_combine_limbs(ins, lo);
 }
 
-pub(crate) fn emit_u256_unchecked_add_ir(ctx: &mut LoweringContext, ins: &mut Vec<Instruction>) {
-    emit_u256_limb_op(BinaryOperator::Add, &ctx.u256_scratch_locals(3), ins);
+pub(crate) fn emit_u256_unchecked_add_ir(ins: &mut Vec<Instruction>) {
+    ins.push(Instruction::CallFunction {
+        name: "#yul_add".into(),
+        arg_count: 2,
+    });
 }
 
-pub(crate) fn emit_u256_unchecked_sub_ir(ctx: &mut LoweringContext, ins: &mut Vec<Instruction>) {
-    emit_u256_limb_op(BinaryOperator::Sub, &ctx.u256_scratch_locals(3), ins);
+pub(crate) fn emit_u256_unchecked_sub_ir(ins: &mut Vec<Instruction>) {
+    ins.push(Instruction::CallFunction {
+        name: "#yul_sub".into(),
+        arg_count: 2,
+    });
 }
 
 pub(crate) fn emit_u256_hi_limb(ins: &mut Vec<Instruction>, loc: usize) {

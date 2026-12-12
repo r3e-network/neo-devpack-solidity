@@ -30,7 +30,7 @@ pub(crate) fn build_deploy_function_with_warnings(
     externally_callable_functions: &HashSet<(String, usize)>,
     super_method_map: &HashMap<String, String>,
     library_storage_bodies: &HashMap<(String, usize), LibraryStorageBody>,
-    storage_pointer_returning_fns: &HashMap<String, String>,
+    storage_pointer_returning_fns: &HashMap<String, StorageProjection>,
     using_operator_bindings: &[(String, String, Option<String>)],
 ) -> Result<LoweredFunction, Vec<IrDiagnostic>> {
     let parameters: Vec<ValueType> = metadata
@@ -163,6 +163,19 @@ pub(crate) fn build_deploy_function_with_warnings(
             let deserialize_label = ctx.next_label();
             let deserialize_catch_label = ctx.next_label();
             let decode_done_label = ctx.next_label();
+            // A native Neo deployment may already supply an Array. StdLib
+            // expects bytes and the native argument cast can fault before
+            // TRY can catch a deserialization error.
+            instructions.extend([
+                Instruction::LoadLocal(data_local),
+                Instruction::IsType {
+                    target: ConvertTarget::Array,
+                },
+                Instruction::LogicalNot,
+                Instruction::JumpIf {
+                    target: decode_done_label,
+                },
+            ]);
             instructions.push(Instruction::Try {
                 catch_target: json_catch_label,
             });

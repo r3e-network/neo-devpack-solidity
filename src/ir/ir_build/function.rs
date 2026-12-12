@@ -33,7 +33,7 @@ impl Function {
         externally_callable_functions: &HashSet<(String, usize)>,
         super_method_map: &HashMap<String, String>,
         library_storage_bodies: &HashMap<(String, usize), LibraryStorageBody>,
-        storage_pointer_returning_fns: &HashMap<String, String>,
+        storage_pointer_returning_fns: &HashMap<String, StorageProjection>,
         using_operator_bindings: &[(String, String, Option<String>)],
     ) -> Result<LoweredFunction, Vec<IrDiagnostic>> {
         let parameters: Vec<ValueType> = metadata

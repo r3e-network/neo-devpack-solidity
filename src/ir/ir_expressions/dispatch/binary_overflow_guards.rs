@@ -331,7 +331,7 @@ pub(crate) fn emit_checked_arith_guard(
         operator,
         BinaryOperator::Add | BinaryOperator::Sub | BinaryOperator::Mul
     ) {
-        emit_u256_checked_arith(ctx, instructions, operator);
+        emit_u256_arithmetic(ctx, instructions, operator);
         return;
     }
     let tmp_id = ctx.next_label();

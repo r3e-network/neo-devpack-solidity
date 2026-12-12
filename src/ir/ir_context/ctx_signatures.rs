@@ -1,7 +1,8 @@
 use super::*;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(crate) enum SlotSource {
+    MappingElement(MappingKey),
     Keyed(usize),
     Existing,
     ArrayElement { wrapped: bool },
@@ -11,13 +12,12 @@ pub(crate) enum SlotSource {
 /// arguments retain their original positions in both parameter vectors.
 #[derive(Debug, Clone)]
 pub(crate) struct LibraryStorageBody {
-    pub(crate) storage_index: usize,
+    pub(crate) storage_indices: Vec<usize>,
     pub(crate) slot: Option<SlotSource>,
     pub(crate) param_names: Vec<String>,
     pub(crate) value_param_types: Vec<Option<ValueType>>,
     pub(crate) body: Statement,
-    pub(crate) return_type: Option<ValueType>,
-    pub(crate) return_name: Option<String>,
+    pub(crate) returns: Vec<(Option<String>, ValueType)>,
 }
 
 /// Task #186 — per-binding metadata for an internal function-pointer local or
@@ -130,9 +130,7 @@ impl<'a> LoweringContext<'a> {
         None
     }
 
-    /// Task #91 — fetch the inlinable body for a library function whose first
-    /// parameter is a storage-pointer struct. Returns `None` when the call
-    /// should go through the normal `CallFunction` path.
+    /// Get the specialization for a resolved storage helper or slot view.
     pub(crate) fn library_storage_body(
         &self,
         name: &str,
@@ -140,18 +138,6 @@ impl<'a> LoweringContext<'a> {
     ) -> Option<&LibraryStorageBody> {
         self.library_storage_bodies
             .get(&(name.to_string(), arg_count))
-    }
-
-    /// Task #196 — look up the state variable name aliased by a zero-arg
-    /// internal function returning `T storage`. Returns `None` when the
-    /// function isn't a simple storage-pointer alias. Used by the
-    /// storage-reference resolver and the `.length` fast path to unwrap
-    /// `fn()` into the backing state-var Expression so the caller can
-    /// write to the actual storage slot instead of a materialised copy.
-    pub(crate) fn storage_pointer_returning_fn(&self, name: &str) -> Option<&str> {
-        self.storage_pointer_returning_fns
-            .get(name)
-            .map(|s| s.as_str())
     }
 
     pub(crate) fn event_signature(&self, event_name: &str) -> Option<&[ManifestType]> {

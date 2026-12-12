@@ -1416,3 +1416,36 @@ fn byte_precompiles_on_neoxp() {
         assert_eq!(response["stack"][0]["value"], value, "{method} {input}");
     }
 }
+
+#[test]
+#[ignore = "requires Neo Express"]
+fn storage_books_on_neoxp() {
+    let work = tempfile::tempdir().unwrap();
+    let prefix = work.path().join("StorageBooks");
+    let src = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/solidity_compat/StorageBooks.sol");
+    let output = Command::new(resolve_neo_solc())
+        .arg(src)
+        .args(["--contract", "StorageBooks", "-O2", "-o"])
+        .arg(&prefix)
+        .output()
+        .unwrap();
+    let messages = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success()
+            && !messages.contains("compiled as no-op")
+            && !messages.contains("treated as Any"),
+        "{messages}"
+    );
+    let node = NeoxpEnv::deploy(&prefix.with_extension("nef"));
+    let cases: Vec<(String, i64, i64)> =
+        serde_json::from_str(include_str!("fixtures/solidity_compat/book_cases.json")).unwrap();
+    for (method, arg, expected) in cases {
+        let value = node.invoke_value(&method, &[arg]);
+        eprintln!("StorageBooks {method} {arg} {value}");
+        assert_eq!(value, expected.to_string());
+        if method == "applyDelta" {
+            node.submit(&method, json!([arg]));
+        }
+    }
+}

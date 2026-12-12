@@ -24,8 +24,9 @@ mod source;
 // Re-export public API
 pub use build::{build_nef, build_nef_with_tokens, parse_nef, ParsedNef};
 pub use constants::{
-    MAX_CALL_FLAGS, MAX_METHOD_TOKENS, MAX_SCRIPT_SIZE, MAX_TOKEN_METHOD_LENGTH, NEF_HEADER_SIZE,
-    NEF_MAGIC, NEF_SOURCE_MAX_BYTES,
+    nef_size_warning, MAX_CALL_FLAGS, MAX_METHOD_TOKENS, MAX_NEF_SIZE, MAX_SCRIPT_SIZE,
+    MAX_TOKEN_METHOD_LENGTH, MAX_TRANSACTION_SIZE, NEF_HEADER_SIZE, NEF_MAGIC,
+    NEF_SOURCE_MAX_BYTES,
 };
 pub use contract_hash::{compute_contract_hash, format_uint160_hex_be, parse_uint160_hex_be};
 pub use method_token::MethodToken;

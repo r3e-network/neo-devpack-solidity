@@ -35,22 +35,6 @@ pub(crate) fn perform_sibling_merge(
                 c.functions
                     .iter()
                     .filter(|f| {
-                        // Include abstract internal function declarations
-                        // (body = None) alongside concrete externals.
-                        // When sibling-merge pulls in an external body
-                        // like `rawFulfillRandomWords` whose body calls
-                        // an abstract sibling-internal function (e.g.
-                        // VRFConsumerBaseV2's `fulfillRandomWords(uint256,
-                        // uint256[])`), the host's IR-lowering pass would
-                        // otherwise fail the overload lookup with
-                        // "no overload of 'fulfillRandomWords' with 2
-                        // argument(s)". Importing the abstract declaration
-                        // satisfies the lookup; at runtime the call lands
-                        // on an empty stub (RET-only) which is acceptable
-                        // for the dead-code paths that typically include
-                        // such helpers transitively.
-                        let is_abstract_internal =
-                            matches!(f.ty, FunctionTy::Function) && f.body.is_none();
                         // Task #126 — include Fallback (and Receive) alongside
                         // ordinary external/public named functions so that a
                         // primary contract whose only entrypoint is
@@ -66,20 +50,6 @@ pub(crate) fn perform_sibling_merge(
                         // runtime's unknown-method path would silently
                         // return Null rather than propagating the fallback's
                         // revert back to the caller's catch clause.
-                        // Only merge external/public methods that have a
-                        // BODY. A bodyless external/public method is an
-                        // abstract virtual (an abstract contract's interface
-                        // surface). Merging it into a host that merely
-                        // *references* the abstract type — e.g. a
-                        // `PriceOracle oracle;` / `InterestRateModel`-typed
-                        // field (Compound v2 CToken/Comptroller) — has no
-                        // dispatch value (there is no body to route to) and
-                        // wrongly trips the host's "N unimplemented
-                        // function(s) but not declared abstract" check
-                        // (validate_abstract_contract). Calls through such a
-                        // field are real cross-contract calls, not
-                        // self-offsets dispatch. Same reasoning as the
-                        // is_abstract_internal exclusion below.
                         let is_named_external = matches!(f.ty, FunctionTy::Function)
                             && matches!(
                                 f.visibility,
@@ -88,16 +58,6 @@ pub(crate) fn perform_sibling_merge(
                             && f.body.is_some();
                         let is_fallback_like =
                             matches!(f.ty, FunctionTy::Fallback | FunctionTy::Receive);
-                        // (We deliberately do NOT include
-                        // `is_abstract_internal` here. Including abstract
-                        // internal declarations would let merged bodies
-                        // reference them, but it also fails the "all
-                        // abstract methods implemented" validation since
-                        // those functions don't have a body in the host.
-                        // We handle the missing-overload case at
-                        // IR-lowering time by emitting a runtime trap
-                        // instead of a compile error.)
-                        let _ = is_abstract_internal;
                         // Task #18/#20 — a merged PUBLIC body may CALL_L into
                         // its own contract's CONCRETE internal/private helper
                         // (e.g. `H.pub()` calls `H.helper()` which does
@@ -190,10 +150,7 @@ pub(crate) fn perform_sibling_merge(
     // `value_types.rs::compute_state_slot`), so merging Mock's `_bal`
     // into Client lets Client's compiled balanceOf read the same
     // storage slot Mock.mint wrote to.
-    let sibling_state_map: std::collections::HashMap<String, Vec<StateVariableIR>> = primary
-        .iter()
-        .map(|c| (c.name.clone(), c.state_variables.clone()))
-        .collect();
+    let mut sibling_state_map = std::collections::HashMap::<String, Vec<StateVariableIR>>::new();
     // Task #23 — parallel event-declaration map. When a sibling's external
     // body is merged into a host (above), any `emit Foo(...)` in that body
     // resolves `Foo` against the HOST contract's event table during IR
@@ -268,8 +225,14 @@ pub(crate) fn perform_sibling_merge(
         .iter()
         .map(|c| (c.name.clone(), c.clone()))
         .collect();
-    let primary_names: std::collections::HashSet<String> =
-        primary.iter().map(|c| c.name.clone()).collect();
+    // Abstract types can supply selectors and be inherited, but cannot be
+    // instantiated as a sibling. Copying their callbacks into a caller
+    // exposes unrelated methods and can introduce unbound virtual calls.
+    let primary_names: std::collections::HashSet<String> = primary
+        .iter()
+        .filter(|c| matches!(c.kind, ContractKind::Contract))
+        .map(|c| c.name.clone())
+        .collect();
 
     // Task #126 — a primary contract's `fallback()` acts as a universal
     // catch-all dispatcher: every unknown method name falls through to
@@ -320,6 +283,7 @@ pub(crate) fn perform_sibling_merge(
     let primary_method_names: std::collections::HashMap<String, std::collections::HashSet<String>> =
         primary
             .iter()
+            .filter(|c| primary_names.contains(&c.name))
             .map(|c| (c.name.clone(), public_external_method_names(c)))
             .collect();
 
@@ -647,10 +611,20 @@ pub(crate) fn perform_sibling_merge(
             .filter_map(|s| s.name.clone())
             .collect();
         for sibling_name in &sibling_names {
-            let Some(sibling_states) = sibling_state_map.get(sibling_name) else {
-                continue;
+            // Resolve inherited state only for actual siblings and reuse
+            // the result across hosts. This preserves private slot renames.
+            let sibling_states = match sibling_state_map.entry(sibling_name.clone()) {
+                std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    let Some(sibling) = pre_merge_contract_map.get(sibling_name) else {
+                        continue;
+                    };
+                    let (flat, _) =
+                        flatten_contract_inheritance(sibling.clone(), pre_merge_contract_map)?;
+                    entry.insert(flat.state_variables)
+                }
             };
-            for sibling_state in sibling_states {
+            for sibling_state in sibling_states.iter() {
                 if let Some(name) = sibling_state.name.as_ref() {
                     if existing_state_names.insert(name.clone()) {
                         contract.state_variables.push(sibling_state.clone());

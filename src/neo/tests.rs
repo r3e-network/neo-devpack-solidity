@@ -198,3 +198,12 @@ fn uint160_hex_parsing_accepts_uppercase_prefix() {
         "0x0102030405060708090a0b0c0d0e0f1011121314"
     );
 }
+
+#[test]
+fn deployment_size_boundaries() {
+    assert!(nef_size_warning(102_399).is_none());
+    for size in [102_400, 131_070] {
+        assert!(nef_size_warning(size).unwrap().contains("transaction"));
+    }
+    assert!(nef_size_warning(131_071).unwrap().contains("cannot load"));
+}

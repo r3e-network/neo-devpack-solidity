@@ -11,17 +11,22 @@ pub(super) fn try_inline_storage_call(
 ) -> Option<bool> {
     let body = ctx.library_storage_body(neo_name, args.len() + usize::from(receiver.is_some()))?;
     let arguments: Vec<_> = receiver.into_iter().chain(args).collect();
-    let pointer = *arguments.get(body.storage_index)?;
     if body.slot.is_some() {
-        let reference = slot_view(body, pointer, arguments.get(1).copied(), ctx)?;
+        let reference = slot_view(body, &arguments, ctx)?;
         return Some(emit_storage_load(&reference, ctx, instructions));
     }
-    let reference = storage_argument(pointer, ctx)?;
-    let produces_value = body.return_type.is_some();
+    // Resolve all pointers before emitting anything. If an argument is not
+    // an lvalue we must leave the caller's stack untouched for diagnostics.
+    let references = body
+        .storage_indices
+        .iter()
+        .map(|&index| Some((index, storage_argument(arguments.get(index)?, ctx)?)))
+        .collect::<Option<Vec<_>>>()?;
+    let produces_value = !body.returns.is_empty();
     let ok = inline_library_storage_call(
         neo_name,
         body.clone(),
-        reference,
+        references,
         &arguments,
         ctx,
         instructions,
@@ -29,14 +34,12 @@ pub(super) fn try_inline_storage_call(
     Some(ok && produces_value)
 }
 
-/// Inline a helper accepting a storage reference. Bind the pointer as an alias to
-/// `receiver`, the remaining params as locals populated from call-site args,
-/// then lowers the body in place. Any `return expr;` inside the body is
-/// redirected via `inline_return_stack` to the synthesised `__ret` local.
+/// Bind storage paths in the caller's evaluation order. Ordinary arguments
+/// become value locals and returns jump to the inlined body's exit.
 fn inline_library_storage_call(
     neo_name: &str,
     body_info: LibraryStorageBody,
-    mut receiver: StorageReference,
+    mut references: Vec<(usize, StorageReference)>,
     args: &[&Expression],
     ctx: &mut LoweringContext,
     instructions: &mut Vec<Instruction>,
@@ -46,14 +49,14 @@ fn inline_library_storage_call(
     let mut ok = true;
     let mut arg_temp_slots = Vec::with_capacity(args.len());
     for (index, arg) in args.iter().enumerate() {
-        if index == body_info.storage_index {
-            if !capture_storage_keys(&mut receiver, ctx, instructions) {
+        if let Some((_, reference)) = references.iter_mut().find(|(i, _)| *i == index) {
+            if !capture_storage_keys(reference, ctx, instructions) {
                 return false;
             }
             continue;
         }
         let param_type = body_info.value_param_types.get(index).cloned().flatten();
-        let tmp = ctx.allocate_local(format!("__libarg_{index}"), param_type);
+        let tmp = ctx.allocate_local(format!("#libarg:{index}"), param_type);
         if !lower_expression(arg, ctx, instructions) {
             ok = false;
         }
@@ -76,17 +79,23 @@ fn inline_library_storage_call(
     let hidden_params: Vec<(String, Option<usize>)> = body_info
         .param_names
         .iter()
-        .chain(body_info.return_name.iter())
+        .chain(
+            body_info
+                .returns
+                .iter()
+                .filter_map(|(name, _)| name.as_ref()),
+        )
         .filter(|name| !name.is_empty())
         .map(|name| (name.clone(), ctx.hide_param_binding(name)))
         .collect();
 
     ctx.enter_scope();
-    let recv_name = body_info.param_names[body_info.storage_index].clone();
     // Nested helpers often reuse the same receiver name. Restore the
     // caller's binding after the inner helper finishes.
     let outer_aliases = std::mem::take(&mut ctx.storage_aliases);
-    ctx.set_storage_alias(recv_name, receiver);
+    for (index, reference) in references {
+        ctx.set_storage_alias(body_info.param_names[index].clone(), reference);
+    }
 
     // Step 3: rebind each library value-parameter as a local in the inlined
     // scope, copying the value from its stashed temp.
@@ -106,24 +115,42 @@ fn inline_library_storage_call(
     }
 
     // Step 4: install the inline-return redirect and lower the body.
-    let ret_slot = if let Some(ty) = &body_info.return_type {
-        let name = body_info.return_name.as_deref().unwrap_or("#return");
-        let slot = ctx.allocate_local(name.to_owned(), Some(ty.clone()));
-        if body_info.return_name.is_some() {
+    let end_label = ctx.next_label();
+    let mut result_slots = Vec::new();
+    for (name, ty) in &body_info.returns {
+        let slot = ctx.allocate_local(
+            name.clone()
+                .unwrap_or_else(|| format!("#return:{}", result_slots.len())),
+            Some(ty.clone()),
+        );
+        if name.is_some() {
             push_default_for_value_type(ty, ctx, instructions);
             instructions.push(Instruction::StoreLocal(slot));
         }
-        Some(slot)
+        result_slots.push(Some(slot));
+    }
+    let tuple = result_slots.len() > 1;
+    let ret_slot = if tuple {
+        Some(ctx.allocate_local(
+            "#tuple".into(),
+            Some(ValueType::Array(Box::new(ValueType::Any))),
+        ))
     } else {
-        None
+        result_slots.first().copied().flatten()
     };
-    let end_label = ctx.next_label();
-    ctx.push_inline_return(ret_slot, end_label);
-
+    // An explicit tuple already has array shape. A bare return (or falling
+    // through) must pack the current named locals before joining that path.
+    let implicit_label = if tuple { ctx.next_label() } else { end_label };
+    ctx.push_inline_return(ret_slot, end_label, implicit_label);
     lower_statement(&body_info.body, ctx, instructions);
-
     ctx.pop_inline_return();
     ctx.active_storage_helpers.remove(neo_name);
+    if let (true, Some(slot)) = (tuple, ret_slot) {
+        instructions.push(Instruction::Label(implicit_label));
+        let types: Vec<_> = body_info.returns.iter().map(|(_, ty)| ty.clone()).collect();
+        emit_internal_tuple(&types, &result_slots, ctx, instructions);
+        instructions.push(Instruction::StoreLocal(slot));
+    }
     instructions.push(Instruction::Label(end_label));
     if let Some(slot) = ret_slot {
         instructions.push(Instruction::LoadLocal(slot));

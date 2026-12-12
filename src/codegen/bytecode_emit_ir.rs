@@ -10,6 +10,7 @@ pub(crate) fn emit_ir_function(
     module: &ir::Module,
     nominal_arg_count: usize,
     use_callt: bool,
+    optimizer_level: u8,
 ) -> EmitIrOutput {
     use std::{collections::HashMap, convert::TryFrom};
 
@@ -32,10 +33,22 @@ pub(crate) fn emit_ir_function(
     // `Null` on an empty pop.)
     let arg_count = u8::try_from(nominal_arg_count).unwrap_or(u8::MAX);
     let local_count = u8::try_from(function.local_count).unwrap_or(u8::MAX);
+    let constants = if optimizer_level >= 2 {
+        repeated_integers(function, local_count)
+    } else {
+        Default::default()
+    };
+    let local_count = local_count + constants.len() as u8;
     if local_count > 0 || arg_count > 0 {
         local.push(OpCode::INITSLOT.byte());
         local.push(local_count);
         local.push(arg_count);
+    }
+    // Initialize after INITSLOT, before the first label. Branches never
+    // bypass initialization and a loop back-edge need not repeat it.
+    for (value, slot) in &constants {
+        push_compact_integer(&mut local, value);
+        emit_store_local(&mut local, *slot);
     }
     let mut label_offsets: HashMap<usize, u32> = HashMap::new();
     let mut jump_patches: Vec<(usize, usize)> = Vec::new();
@@ -48,6 +61,15 @@ pub(crate) fn emit_ir_function(
                 ir::Instruction::Drop(_) => local.push(OpCode::DROP.byte()),
                 ir::Instruction::LoadParameter(index) => emit_load_parameter(&mut local, *index),
                 ir::Instruction::StoreParameter(index) => emit_store_parameter(&mut local, *index),
+                ir::Instruction::PushLiteral(LiteralValue::Integer(value))
+                    if optimizer_level >= 2 =>
+                {
+                    if let Some(slot) = constants.get(value) {
+                        emit_load_local(&mut local, *slot);
+                    } else {
+                        push_compact_integer(&mut local, value);
+                    }
+                }
                 ir::Instruction::PushLiteral(literal) => {
                     push_literal_value(&mut local, literal);
                 }
@@ -418,6 +440,76 @@ pub(crate) fn emit_ir_function(
     }
 
     Ok((local, call_patches, token_patches))
+}
+
+/// Emit common limb masks and powers in at most six bytes. Always shift
+/// -1 for bit 255: +1 << 255 would fault on NeoVM before INVERT executes.
+fn push_compact_integer(out: &mut Vec<u8>, value: &BigInt) {
+    let bits = value.bits();
+    if (64..=256).contains(&bits) {
+        let power = BigInt::from(1) << (bits - 1);
+        let mask = bits < 256 && value == &((&power << 1usize) - 1);
+        if mask || value == &power || value == &(-power) {
+            let negative = mask || bits == 256 || value < &BigInt::from(0);
+            out.push(
+                if negative {
+                    OpCode::PUSHM1
+                } else {
+                    OpCode::PUSH1
+                }
+                .byte(),
+            );
+            push_integer_bigint(out, &BigInt::from(if mask { bits } else { bits - 1 }));
+            out.push(OpCode::SHL.byte());
+            if mask {
+                out.push(OpCode::INVERT.byte());
+            }
+            return;
+        }
+    }
+    push_integer_bigint(out, value);
+}
+
+/// The software uint256 operations repeat large limb masks. Reserve a
+/// bounded number of spare frame slots for immutable integers only. Count
+/// after IR optimization, and break savings ties by value for reproducible
+/// scripts. Never spill an existing local or change the method's arity.
+fn repeated_integers(
+    function: &ir::Function,
+    locals: u8,
+) -> std::collections::BTreeMap<&BigInt, usize> {
+    let limit = usize::from(u8::MAX - locals).min(8);
+    if limit == 0 {
+        return Default::default();
+    }
+    let mut counts = std::collections::BTreeMap::<&BigInt, usize>::new();
+    for instruction in function.basic_blocks.iter().flat_map(|b| &b.instructions) {
+        if let ir::Instruction::PushLiteral(LiteralValue::Integer(value)) = instruction {
+            if value.bits() >= 64 {
+                *counts.entry(value).or_default() += 1;
+            }
+        }
+    }
+    let mut candidates = Vec::new();
+    for (value, count) in counts {
+        if count < 4 {
+            continue;
+        }
+        // Include both the initial push/store and generic two-byte loads.
+        let mut encoded = Vec::new();
+        push_compact_integer(&mut encoded, value);
+        let saved = (count * encoded.len()).saturating_sub(encoded.len() + 2 + 2 * count);
+        if saved >= 32 {
+            candidates.push((std::cmp::Reverse(saved), value));
+        }
+    }
+    candidates.sort_unstable();
+    candidates
+        .into_iter()
+        .take(limit)
+        .enumerate()
+        .map(|(i, (_, value))| (value, usize::from(locals) + i))
+        .collect()
 }
 
 pub(crate) fn append_default_value(bytecode: &mut Vec<u8>, value_type: &ValueType) {

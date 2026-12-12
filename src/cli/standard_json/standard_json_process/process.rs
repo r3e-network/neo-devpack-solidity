@@ -224,7 +224,7 @@ pub(crate) fn process_standard_json_content(
                             }));
                         }
 
-                        let compiled_contract = match build_compiled_contract_value(
+                        let (compiled_contract, size_warning) = match build_compiled_contract_value(
                             &target_file,
                             &artifact,
                             &abi_entries,
@@ -247,6 +247,18 @@ pub(crate) fn process_standard_json_content(
                             }
                         };
 
+                        if let Some(message) = size_warning {
+                            let message = format!("{}: {message}", artifact.metadata.name);
+                            errors.push(json!({
+                                "component": "neo-devpack-solidity",
+                                "severity": "warning",
+                                "type": "NefSizeLimit",
+                                "code": "NEF_SIZE_LIMIT",
+                                "sourceLocation": { "file": target_file },
+                                "formattedMessage": message,
+                                "message": message,
+                            }));
+                        }
                         let per_file_value = contracts_output
                             .entry(target_file.clone())
                             .or_insert_with(|| Value::Object(Map::new()));

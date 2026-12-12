@@ -58,7 +58,7 @@ pub(crate) fn lower_yul_exp(
     instructions.push(Instruction::JumpIf { target: skip_mul });
     instructions.push(Instruction::LoadLocal(result_local));
     instructions.push(Instruction::LoadLocal(base_local));
-    emit_u256_unchecked_mul_ir(ctx, instructions);
+    emit_u256_unchecked_mul_ir(instructions);
     instructions.push(Instruction::StoreLocal(result_local));
 
     instructions.push(Instruction::Label(skip_mul));
@@ -73,7 +73,7 @@ pub(crate) fn lower_yul_exp(
     });
     instructions.push(Instruction::LoadLocal(base_local));
     instructions.push(Instruction::LoadLocal(base_local));
-    emit_u256_unchecked_mul_ir(ctx, instructions);
+    emit_u256_unchecked_mul_ir(instructions);
     instructions.push(Instruction::StoreLocal(base_local));
 
     instructions.push(Instruction::Label(after_square));

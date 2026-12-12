@@ -1,0 +1,10 @@
+[
+  ["readBook",1,0],
+  ["applyDelta",7,703],
+  ["readBook",1,700],
+  ["readBook",2,3],
+  ["applyDelta",5,1206],
+  ["readBook",1,1200],
+  ["readBook",2,6],
+  ["wide",5,786]
+]

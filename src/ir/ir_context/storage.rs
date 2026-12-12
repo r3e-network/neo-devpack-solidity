@@ -53,41 +53,28 @@ pub(crate) fn resolve_storage_reference(
     }
 
     match expression {
-        // Task #196 — unwrap a zero-arg internal function that trivially
-        // forwards a state variable as `T storage`. At the IR layer the
-        // call returns `LoadState(state_index)` which, for an Array state
-        // variable, is the LENGTH integer (not the backing Array) — so
-        // `foo().length` crashes at `SIZE: unsupported type` and
-        // `foo().push(v)` silently no-ops. Resolving the call back into
-        // the underlying `Variable(state_var)` lets the existing
-        // storage-reference machinery alias the actual slot: subsequent
-        // `.push(v)`, `.length`, `[i] = v`, etc. walk through the same
-        // `emit_storage_load` / `StoreMappingElement` path that
-        // direct state-var access uses. Extends Task #117 across the
-        // function-return boundary.
-        Expression::FunctionCall(_, func, args) if args.is_empty() => {
-            if let Expression::Variable(fn_ident) = func.as_ref() {
-                if let Some(state_var_name) = ctx.storage_pointer_returning_fn(&fn_ident.name) {
-                    let state_index = *ctx.state_index_map.get(state_var_name)?;
-                    let state_type = ctx.state_type(state_index)?;
-                    if matches!(
-                        state_type,
-                        ValueType::Struct { .. } | ValueType::Array(_) | ValueType::Mapping { .. }
-                    ) {
-                        return Some(StorageReference {
-                            transparent: false,
-                            state_index,
-                            key_expressions: Vec::new(),
-                            key_types: Vec::new(),
-                            value_type: state_type.clone(),
-                            field_path: Vec::new(),
-                            trailing_key_expressions: Vec::new(),
-                            trailing_key_types: Vec::new(),
-                        });
+        Expression::FunctionCall(_, func, args) => {
+            let Expression::Variable(id) = func.as_ref() else {
+                return None;
+            };
+            let name = resolve_library_call(&id.name, None, args, ctx)?;
+            let projection = ctx.storage_pointer_returning_fns.get(&name)?;
+            // The root is resolved in the callee, even if the caller has
+            // a local with the same name. Only keys belong to the caller.
+            let state_index = *ctx.state_index_map.get(&projection.root)?;
+            let mut base =
+                StorageReference::root(state_index, ctx.state_type(state_index)?.clone());
+            let mut keys = args.iter();
+            for step in &projection.steps {
+                match step {
+                    StorageStep::Index => base.select_index(keys.next()?)?,
+                    StorageStep::Field(name) => {
+                        let field = find_struct_field(&base.value_type, name)?;
+                        base.select_field(field.key, field.ty.clone());
                     }
                 }
             }
-            None
+            Some(base)
         }
         Expression::Variable(identifier) => {
             if let Some(alias) = ctx.storage_alias(&identifier.name).cloned() {
@@ -112,16 +99,7 @@ pub(crate) fn resolve_storage_reference(
                 state_type,
                 ValueType::Struct { .. } | ValueType::Array(_) | ValueType::Mapping { .. }
             ) {
-                Some(StorageReference {
-                    transparent: false,
-                    state_index,
-                    key_expressions: Vec::new(),
-                    key_types: Vec::new(),
-                    value_type: state_type.clone(),
-                    field_path: Vec::new(),
-                    trailing_key_expressions: Vec::new(),
-                    trailing_key_types: Vec::new(),
-                })
+                Some(StorageReference::root(state_index, state_type.clone()))
             } else {
                 None
             }
@@ -275,50 +253,16 @@ pub(crate) fn emit_storage_load(
         return true;
     }
 
-    // Loading a struct value from storage requires fetching each field individually.
-    if let ValueType::Struct { fields, .. } = &reference.value_type {
-        let out_local = ctx.allocate_local(
-            format!("__storage_struct_{tmp_id}"),
-            Some(reference.value_type.clone()),
-        );
-
-        instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
-            BigInt::from(fields.len() as u64),
-        )));
-        instructions.push(Instruction::NewArray {
-            element_type: ValueType::Any,
+    // Derive the root slot once. The recursive struct emitter copies
+    // arrays by value and preserves mapping positions without touching them.
+    if matches!(reference.value_type, ValueType::Struct { .. }) {
+        push_keys_for_slot(instructions);
+        instructions.push(Instruction::LoadStructField {
+            state_index: reference.state_index,
+            key_types: reference.key_types.clone(),
+            field_keys: Vec::new(),
+            field_type: reference.value_type.clone(),
         });
-        instructions.push(Instruction::StoreLocal(out_local));
-
-        for (index, field) in fields.iter().enumerate() {
-            instructions.push(Instruction::LoadLocal(out_local));
-            instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
-                BigInt::from(index as u64),
-            )));
-            // Mapping members have no loadable storage value (their entries
-            // live at per-key derived slots) — keep the struct array at
-            // `fields.len()` entries so PICKITEM field indices stay aligned,
-            // but write a Null placeholder instead of issuing a useless
-            // `Storage.Get` against the mapping's base field slot.
-            if matches!(field.ty, ValueType::Mapping { .. }) {
-                instructions.push(Instruction::PushLiteral(LiteralValue::Null));
-                instructions.push(Instruction::ArraySet);
-                continue;
-            }
-            push_keys_for_slot(instructions);
-            instructions.push(Instruction::LoadStructField {
-                state_index: reference.state_index,
-                key_types: reference.key_types.clone(),
-                field_keys: vec![StorageFieldKey {
-                    after_keys: reference.key_types.len(),
-                    key: field.key,
-                }],
-                field_type: field.ty.clone(),
-            });
-            instructions.push(Instruction::ArraySet);
-        }
-
-        instructions.push(Instruction::LoadLocal(out_local));
         return true;
     }
 
@@ -434,42 +378,16 @@ pub(crate) fn emit_storage_store(
         return true;
     }
 
-    // Storing an entire struct value writes each field into its own derived slot.
-    if let ValueType::Struct { fields, .. } = &reference.value_type {
-        let value_local = ctx.allocate_local(
-            format!("__storage_struct_value_{tmp_id}"),
-            Some(reference.value_type.clone()),
-        );
-        instructions.push(Instruction::StoreLocal(value_local));
-
-        for (index, field) in fields.iter().enumerate() {
-            // Skip Mapping members: Solidity `delete s` / whole-struct
-            // assignment leaves mapping members untouched, and the memory
-            // representation holds Null at the mapping's field index — a
-            // bare `Storage.Put` of a Null value faults on real Neo N3
-            // (NullReferenceException in the C# core, Null.TryBytes() error
-            // in neo-go). Each loop iteration is stack-self-contained, so
-            // skipping is safe.
-            if matches!(field.ty, ValueType::Mapping { .. }) {
-                continue;
-            }
-            instructions.push(Instruction::LoadLocal(value_local));
-            instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
-                BigInt::from(index as u64),
-            )));
-            instructions.push(Instruction::ArrayGet);
-            push_keys_for_slot(instructions);
-            instructions.push(Instruction::StoreStructField {
-                state_index: reference.state_index,
-                key_types: reference.key_types.clone(),
-                field_keys: vec![StorageFieldKey {
-                    after_keys: reference.key_types.len(),
-                    key: field.key,
-                }],
-                field_type: field.ty.clone(),
-            });
-        }
-
+    // Derive the root slot once. The recursive struct emitter copies
+    // arrays by value and preserves mapping positions without touching them.
+    if matches!(reference.value_type, ValueType::Struct { .. }) {
+        push_keys_for_slot(instructions);
+        instructions.push(Instruction::StoreStructField {
+            state_index: reference.state_index,
+            key_types: reference.key_types.clone(),
+            field_keys: Vec::new(),
+            field_type: reference.value_type.clone(),
+        });
         return true;
     }
 
@@ -503,6 +421,9 @@ pub(crate) fn resolve_mapping_access<'a>(
                     return None;
                 }
 
+                if ctx.storage_alias(&identifier.name).is_some() {
+                    return None;
+                }
                 let state_index = *ctx.state_index_map.get(&identifier.name)?;
                 let mut current_type = ctx.state_type(state_index)?.clone();
                 let mut key_types = Vec::with_capacity(keys.len());

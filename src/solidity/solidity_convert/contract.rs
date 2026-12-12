@@ -186,8 +186,15 @@ pub(crate) fn convert_contract(
         })
         .collect();
 
-    let state_variables: Vec<StateVariableMetadata> = contract
-        .state_variables
+    // Source-unit constants are visible to inherited and merged library
+    // code. A declaration in contract scope takes precedence.
+    let mut variables = contract.state_variables;
+    for constant in contract.file_constants {
+        if !variables.iter().any(|v| v.name == constant.name) {
+            variables.push(constant);
+        }
+    }
+    let state_variables: Vec<StateVariableMetadata> = variables
         .into_iter()
         .map(|var| {
             convert_state_variable(

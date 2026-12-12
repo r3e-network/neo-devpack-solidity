@@ -50,7 +50,14 @@ pub(crate) fn build_selector_registry(
     let mut internal_library_functions = std::collections::HashMap::new();
     let mut library_signatures = std::collections::HashMap::new();
     let mut library_value_types = std::collections::HashSet::new();
+    let mut concrete_bases = std::collections::HashSet::new();
     for contract in contract_map.values() {
+        if matches!(contract.kind, ContractKind::Contract) {
+            if let Ok(chain) = contract_linearization_base_to_derived(&contract.name, contract_map)
+            {
+                concrete_bases.extend(chain.into_iter().filter(|name| name != &contract.name));
+            }
+        }
         if matches!(contract.kind, ContractKind::Library)
             && !is_builtin_library_name(&contract.name)
         {
@@ -205,6 +212,7 @@ pub(crate) fn build_selector_registry(
         type_method_selectors.insert(contract.name.clone(), per_type);
     }
     std::sync::Arc::new(SelectorRegistry {
+        concrete_bases,
         external_methods,
         internal_library_functions,
         library_signatures,

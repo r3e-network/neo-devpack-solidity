@@ -131,8 +131,35 @@ pub fn compile_contracts_with_options(
     // structured log channel, so this is acceptable and no mutex is added (it
     // would serialise the hot path and defeat the parallelism).
     use rayon::prelude::*;
+    // An abstract storage accessor has no slot until a subclass supplies
+    // its implementation. Keep the base in inheritance and validation, but
+    // only emit code where all such accessors can actually be specialized.
+    let needs_storage_override = |metadata: &ContractMetadata| {
+        metadata.is_abstract
+            && metadata.methods.iter().any(|method| {
+                method.body.is_none()
+                    && method
+                        .return_parameters
+                        .iter()
+                        .any(|param| param.storage.as_deref() == Some("storage"))
+            })
+    };
+    for metadata in &metadatas {
+        if needs_storage_override(metadata)
+            && !metadata
+                .selector_registry
+                .concrete_bases
+                .contains(&metadata.name)
+        {
+            return Err(CompileError::Message(format!(
+                "abstract contract '{}' requires a concrete implementation of its storage accessor before deployment",
+                metadata.name
+            )));
+        }
+    }
     metadatas
         .into_par_iter()
+        .filter(|metadata| !needs_storage_override(metadata))
         .map(|metadata| compile_metadata(metadata, verbose, options.clone()))
         .collect()
 }

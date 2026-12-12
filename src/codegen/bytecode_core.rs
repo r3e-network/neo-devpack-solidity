@@ -248,7 +248,7 @@ pub(crate) fn generate_contract_bytecode(
         }
 
         let (function_bytes, patches, token_patches) =
-            emit_ir_function(ir_function, ir_module, arity, use_callt)?;
+            emit_ir_function(ir_function, ir_module, arity, use_callt, optimizer_level)?;
         let base_position = bytecode.len();
         bytecode.extend_from_slice(&function_bytes);
 
@@ -276,6 +276,12 @@ pub(crate) fn generate_contract_bytecode(
         .into_iter()
         .chain(needed(ir::ADDMOD_HELPER).then(ir::addmod_helper))
         .chain(
+            ir::U256_ARITHMETIC
+                .into_iter()
+                .filter(|(name, _)| needed(name))
+                .map(|(name, op)| ir::u256_arithmetic_helper(name, op)),
+        )
+        .chain(
             ir::YUL_ARITHMETIC
                 .into_iter()
                 .filter(|(name, _)| needed(name))
@@ -295,8 +301,13 @@ pub(crate) fn generate_contract_bytecode(
         )
         .collect::<Vec<_>>();
     for helper in helpers {
-        let (bytes, calls, tokens) =
-            emit_ir_function(&helper, ir_module, helper.parameters.len(), use_callt)?;
+        let (bytes, calls, tokens) = emit_ir_function(
+            &helper,
+            ir_module,
+            helper.parameters.len(),
+            use_callt,
+            optimizer_level,
+        )?;
         debug_assert!(tokens.is_empty());
         let base = bytecode.len();
         call_fixups.extend(calls.into_iter().map(|mut patch| {

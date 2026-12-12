@@ -35,6 +35,19 @@ pub(crate) struct StorageReferenceField {
 }
 
 impl StorageReference {
+    pub(crate) fn root(state_index: usize, value_type: ValueType) -> Self {
+        Self {
+            transparent: false,
+            state_index,
+            key_expressions: vec![],
+            key_types: vec![],
+            value_type,
+            field_path: vec![],
+            trailing_key_expressions: vec![],
+            trailing_key_types: vec![],
+        }
+    }
+
     pub(crate) fn select_index(&mut self, index_expr: &Expression) -> Option<()> {
         let (key_type, value_type) = match &self.value_type {
             ValueType::Mapping { key, value } => ((**key).clone(), (**value).clone()),

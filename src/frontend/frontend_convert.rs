@@ -216,7 +216,7 @@ pub(crate) fn convert_contract(
             ContractPart::EventDefinition(def) => events.push(convert_event(*def)),
             ContractPart::ErrorDefinition(def) => contract_errors.push(convert_error(*def)),
             ContractPart::VariableDefinition(def) => {
-                state_variables.push(convert_state_variable(*def))
+                state_variables.push(convert_source_variable(*def))
             }
             ContractPart::StructDefinition(def) => structs.push(convert_struct(*def)),
             ContractPart::EnumDefinition(def) => enums.push(convert_enum(*def)),
@@ -291,6 +291,7 @@ pub(crate) fn convert_contract(
         functions,
         events,
         errors: contract_errors,
+        file_constants: Vec::new(),
         state_variables,
         structs,
         enums,
@@ -314,7 +315,7 @@ pub(crate) fn convert_contract(
 /// `nested` AND isn't already preceded by a `.`, swap it for the qualified
 /// form. Storage modifiers (`memory`, `calldata`, `storage`) and structural
 /// punctuation (`[]`, `mapping(...)=>`) pass through unchanged.
-fn rewrite_struct_type_references(ty: &str, owner: &str, nested: &[String]) -> String {
+pub(crate) fn rewrite_struct_type_references(ty: &str, owner: &str, nested: &[String]) -> String {
     if nested.is_empty() {
         return ty.to_string();
     }
@@ -509,7 +510,7 @@ pub(crate) fn convert_error(def: solang_parser::pt::ErrorDefinition) -> ErrorIR 
     ErrorIR { name, parameters }
 }
 
-fn convert_state_variable(def: VariableDefinition) -> StateVariableIR {
+pub(crate) fn convert_source_variable(def: VariableDefinition) -> StateVariableIR {
     let name = def.name.map(|id| id.name);
     let ty = format!("{}", def.ty);
     let initializer = def.initializer.clone();

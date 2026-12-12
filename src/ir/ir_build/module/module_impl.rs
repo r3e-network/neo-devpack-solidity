@@ -339,7 +339,15 @@ impl Module {
             .methods
             .iter()
             .filter_map(|method| {
-                let storage_index = method.storage_template_index()?;
+                method.storage_template_index()?;
+                let storage_indices = method
+                    .parameters
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, param)| {
+                        (param.storage.as_deref() == Some("storage")).then_some(i)
+                    })
+                    .collect();
                 let slot = if method.is_slot_accessor() {
                     if method.parameters[0].storage.as_deref() == Some("storage") {
                         Some(SlotSource::Existing)
@@ -349,6 +357,8 @@ impl Module {
                             &mut state_variables,
                         )?))
                     }
+                } else if let Some(key_helper) = method.mapping_element_key() {
+                    Some(SlotSource::MappingElement(key_helper))
                 } else {
                     method
                         .array_view_wrapper()
@@ -365,23 +375,20 @@ impl Module {
                     .iter()
                     .map(|p| p.neo_type.as_ref().map(ValueType::from_neotype))
                     .collect();
-                let return_type = method
+                let returns = method
                     .return_parameters
-                    .first()
-                    .and_then(|p| p.neo_type.as_ref().map(ValueType::from_neotype));
+                    .iter()
+                    .map(|p| (p.name.clone(), ValueType::from_parameter(p)))
+                    .collect();
                 Some((
                     (method.neo_name.clone(), method.parameters.len()),
                     LibraryStorageBody {
-                        storage_index,
+                        storage_indices,
                         slot,
                         param_names,
                         value_param_types,
                         body,
-                        return_type,
-                        return_name: match method.return_parameters.as_slice() {
-                            [ret] => ret.name.clone(),
-                            _ => None,
-                        },
+                        returns,
                     },
                 ))
             })
@@ -392,39 +399,14 @@ impl Module {
             .map(|state| state.ty.clone())
             .collect();
 
-        // Task #196 — collect zero-arg internal methods that trivially
-        // return a storage pointer to a state variable. The Solidity source
-        // shape is `function ref() internal view returns (T storage) {
-        // return arr; }`. At call sites, `ref().push(v)` /  `ref().length`
-        // / `ref()[i] = v` must alias `arr` directly — otherwise the return
-        // value is `LoadState(arr_state_index)` which, for an array state
-        // variable, evaluates to the LENGTH integer (see
-        // `emit_coerce_storage_value` in
-        // `src/cli/bytecode/bytecode_helpers/storage/state.rs`), and
-        // `.length` then fails with `SIZE: unsupported type` while
-        // `.push(v)` silently falls through to a compatibility no-op.
-        //
-        // This extends Task #117's alias tracking across the function-
-        // return boundary: Task #117 fixed the LOCAL-binding form
-        // (`uint[] storage a = arr;` → `a[idx] = v`), and this fix
-        // extends to FUNCTION-RETURN (`ref()` → `arr`).
-        //
-        // Eligibility constraints (keep this narrow — only simple pointer-
-        // forwarders qualify):
-        //   - zero parameters (no argument flow to trace),
-        //   - exactly one return parameter marked `storage`,
-        //   - body extracts to a single `return <var>;` where `<var>` is
-        //     a state variable name (use `extract_return_expression` so
-        //     both bare `Statement::Return` and one-statement blocks work).
-        let storage_pointer_returning_fns: HashMap<String, String> = metadata
+        // Use the resolved overload name. Two accessors with the same
+        // source-level name may point at entirely different mappings.
+        let storage_pointer_returning_fns: HashMap<String, StorageProjection> = metadata
             .methods
             .iter()
             .filter_map(|method| {
-                let state_var_name = method.storage_root_name()?;
-                if !state_index_map.contains_key(&state_var_name) {
-                    return None;
-                }
-                Some((method.name.clone(), state_var_name))
+                let path = method.storage_projection(&metadata.state_variables)?;
+                Some((method.neo_name.clone(), path))
             })
             .collect();
 

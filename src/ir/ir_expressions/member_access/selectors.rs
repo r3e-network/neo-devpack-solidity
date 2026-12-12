@@ -54,7 +54,13 @@ pub(crate) fn try_lower_selector_member_access(
     //
     // The AST shape is: `MemberAccess(MemberAccess(Variable(TypeName), method), selector)`.
     if let Expression::MemberAccess(_, target_inner, target_method) = inner {
-        if let Some(type_name) = resolve_contract_type_name(target_inner.as_ref(), ctx) {
+        // A typed instance (including an uninitialized local) carries the
+        // selector of its declared interface. No runtime receiver is needed.
+        if let Some(type_name) = ctx
+            .contract_instance(target_inner)
+            .map(str::to_owned)
+            .or_else(|| resolve_contract_type_name(target_inner.as_ref(), ctx))
+        {
             if let Some(selectors) = ctx.type_method_selectors(&type_name, &target_method.name) {
                 if selectors.len() == 1 {
                     instructions.push(Instruction::PushLiteral(LiteralValue::ByteArray(

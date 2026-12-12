@@ -220,7 +220,19 @@ fn forward(
         })
         .collect();
     if methods.is_empty() {
-        return None;
+        // For the recognised Yul CALL(target, value, bytes) frame a nonzero
+        // payment is unsupported, and no selector can match at value zero.
+        // Follow dispatch's failure path even when the table is empty. A
+        // skipped block would retain a stale success flag and returndata.
+        if !plan.methods.is_empty() || !matches!(frame.amount, Some(LoadParameter(_))) {
+            return None;
+        }
+        ctx.record_warning_with_suggestion(
+            "CALL has no declared ABI selectors and always returns false. No value is transferred.",
+            "Use an explicit Neo native token transfer or encode a supported method with abi.encodeCall.",
+        );
+        failed_call(out);
+        return Some(());
     }
     if matches!(frame.amount, Some(LoadParameter(_))) {
         ctx.record_warning_with_suggestion(
@@ -361,14 +373,18 @@ pub(super) fn dispatch(
         out.extend([Jump { target: end }, Label(next)]);
     }
 
+    out.push(Label(failed));
+    failed_call(out);
+    out.push(Label(end));
+    Some(())
+}
+
+fn failed_call(out: &mut Vec<Instruction>) {
     out.extend([
-        Label(failed),
         PushLiteral(LiteralValue::ByteArray(Vec::new())),
         Instruction::StoreReturnData,
         PushLiteral(LiteralValue::Boolean(false)),
-        Label(end),
     ]);
-    Some(())
 }
 
 /// The Neo argument array is on the stack. A void method returns Null.

@@ -44,9 +44,9 @@ pub(crate) fn lower_post_inc_dec(
         // old value of an unchecked `x++` that wrapped) does not fault on a
         // 33-byte native intermediate.
         if increment {
-            emit_u256_unchecked_sub_ir(ctx, instructions);
+            emit_u256_unchecked_sub_ir(instructions);
         } else {
-            emit_u256_unchecked_add_ir(ctx, instructions);
+            emit_u256_unchecked_add_ir(instructions);
         }
     } else {
         let recover = if increment {

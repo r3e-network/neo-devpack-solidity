@@ -28,5 +28,22 @@ pub const NEF_MAGIC: &[u8] = b"NEF3";
 /// NEF header size in bytes
 pub const NEF_HEADER_SIZE: usize = 64;
 
-/// Maximum script size in NEF (512 KB)
-pub const MAX_SCRIPT_SIZE: usize = 512 * 1024;
+/// NefFile.Deserialize bounds both the script and the complete NEF image
+/// by ExecutionEngineLimits.Default.MaxItemSize (2 * ushort.MaxValue).
+pub const MAX_NEF_SIZE: usize = 2 * u16::MAX as usize;
+/// A deployment transaction must also fit its manifest, witnesses and framing.
+pub const MAX_TRANSACTION_SIZE: usize = 102_400;
+/// The script alone cannot exceed the VM item limit. Check the image as well.
+pub const MAX_SCRIPT_SIZE: usize = MAX_NEF_SIZE;
+
+/// Report definite size failures while preserving artifacts for inspection.
+/// A smaller NEF alone does not guarantee that a deployment transaction fits.
+pub fn nef_size_warning(bytes: usize) -> Option<String> {
+    if bytes > MAX_NEF_SIZE {
+        Some(format!("NEF is {bytes} bytes and exceeds the Neo N3 item limit of {MAX_NEF_SIZE} bytes. The node cannot load this image."))
+    } else if bytes >= MAX_TRANSACTION_SIZE {
+        Some(format!("NEF is {bytes} bytes and cannot fit a direct Neo N3 deployment transaction ({MAX_TRANSACTION_SIZE} bytes including manifest and witnesses)."))
+    } else {
+        None
+    }
+}

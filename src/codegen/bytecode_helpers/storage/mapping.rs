@@ -234,6 +234,15 @@ pub(crate) fn emit_store_array_value_deep_copy(
     use_callt: bool,
     token_patches: &mut Vec<MethodTokenPatch>,
 ) {
+    emit_store_array_at_slot(bytecode, None, use_callt, token_patches);
+}
+
+pub(crate) fn emit_store_array_at_slot(
+    bytecode: &mut Vec<u8>,
+    element: Option<&ValueType>,
+    use_callt: bool,
+    token_patches: &mut Vec<MethodTokenPatch>,
+) {
     bytecode.push(OpCode::DUP.byte()); // DUP -> [..., slot, array, array]
     bytecode.push(OpCode::SIZE.byte()); // SIZE -> [..., slot, array, length]
 
@@ -277,9 +286,19 @@ pub(crate) fn emit_store_array_value_deep_copy(
     bytecode.push(OpCode::PICK.byte()); // PICK -> [..., slot, array, current, element_slot, array, current]
     bytecode.push(OpCode::PICKITEM.byte()); // PICKITEM -> [..., slot, array, current, element_slot, array[current]]
 
-    bytecode.push(OpCode::SWAP.byte()); // SWAP -> [..., slot, array, current, array[current], element_slot]
-    emit_syscall(bytecode, "System.Storage.GetContext");
-    emit_syscall(bytecode, "System.Storage.Put");
+    match element {
+        Some(ValueType::Struct { fields, .. }) => {
+            emit_store_struct_value_to_slot(bytecode, fields, use_callt, token_patches)
+        }
+        Some(ValueType::Array(inner)) => {
+            emit_store_array_at_slot(bytecode, Some(inner), use_callt, token_patches)
+        }
+        _ => {
+            bytecode.push(OpCode::SWAP.byte());
+            emit_syscall(bytecode, "System.Storage.GetContext");
+            emit_syscall(bytecode, "System.Storage.Put");
+        }
+    }
 
     let jmp_back_pos = bytecode.len();
     bytecode.push(OpCode::JMP_L.byte());

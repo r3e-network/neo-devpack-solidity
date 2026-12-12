@@ -11,8 +11,13 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 
+# NefFile.Deserialize uses ExecutionEngineLimits.Default.MaxItemSize.
+MAX_NEF_BYTES = 2 * 65535
+MAX_TRANSACTION_BYTES = 102400
+
+
 def script_size(data):
-    """Read NEF3 framing independently of the compiler and check deployment limits."""
+    """Read NEF3 framing independently of the compiler and validate structural integrity."""
     position = 0
 
     def take(size):
@@ -47,18 +52,19 @@ def script_size(data):
             raise ValueError(f"invalid method token for {method}")
     if take(2) != bytes(2):
         raise ValueError("bad reserved bytes before script")
-    size = length(512 * 1024)
+    size = length(len(data))
     if size == 0 or position + size != len(data) - 4:
         raise ValueError("empty or inconsistent script length")
     return size
 
 
-def probe(compiler, modules, source, warnings, skipped, *, includes=()):
+def probe(compiler, modules, source, warnings, skipped, *, includes=(), artifacts=None, callt=False):
     with tempfile.TemporaryDirectory(prefix="neo-oz-") as work:
         prefix = Path(work) / "contract"
         try:
             run = subprocess.run(
                 [compiler, source, "-I", modules,
+                 *(["--callt"] if callt else []),
                  *(arg for path in includes for arg in ("-I", path)), "-O2", "-o", prefix],
                 capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
             )
@@ -70,6 +76,8 @@ def probe(compiler, modules, source, warnings, skipped, *, includes=()):
         for category, message in (
             ("skippedAssembly", "inline assembly block compiled as no-op"),
             ("runtimeTrap", "emitting runtime trap"),
+            ("lowLevelTrap", "emitted a runtime trap"),
+            ("unavailableCall", "CALL has no declared ABI selectors"),
         ):
             if message in run.stderr:
                 warnings.add(category)
@@ -79,8 +87,17 @@ def probe(compiler, modules, source, warnings, skipped, *, includes=()):
             return "missing NEF"
         for nef in files:
             try:
-                size = script_size(nef.read_bytes())
+                data = nef.read_bytes()
+                size = script_size(data)
                 manifest = json.loads(nef.with_suffix(".manifest.json").read_text(encoding="utf-8"))
+                if artifacts is not None:
+                    # The NEF source header can vary between installations.
+                    # Compare executable bytes independently of the header.
+                    artifacts[manifest["name"]] = {
+                        "nefBytes": len(data),
+                        "scriptBytes": size,
+                        "scriptSha256": hashlib.sha256(data[-4 - size:-4]).hexdigest(),
+                    }
                 methods = manifest["abi"]["methods"]
                 if not isinstance(methods, list):
                     return f"invalid ABI for {nef.name}"
@@ -140,7 +157,7 @@ def main():
             failed = {s.relative_to(modules).as_posix(): err for s, err in zip(sources, results) if err}
         flagged = {
             category: [s.relative_to(modules).as_posix() for s in sources if category in warnings[s]]
-            for category in ("skippedAssembly", "runtimeTrap")
+            for category in ("skippedAssembly", "runtimeTrap", "lowLevelTrap", "unavailableCall")
         }
         functions = {s.relative_to(modules).as_posix(): sorted(skipped[s]) for s in sources if skipped[s]}
         return failed, flagged, functions

@@ -1,5 +1,7 @@
 use super::*;
 mod array_views;
+mod storage_paths;
+pub(crate) use storage_paths::*;
 
 impl FunctionMetadata {
     /// Direct storage-pointer forwarder. The caller still checks that the
@@ -102,8 +104,10 @@ impl FunctionMetadata {
             .enumerate()
             .filter(|(_, p)| p.storage.as_deref() == Some("storage"));
         let (index, p) = pointers.next()?;
-        if index == 0
-            && (matches!(p.neo_type, Some(NeoType::Struct { .. })) || self.is_array_length_writer())
+        if matches!(
+            p.neo_type,
+            Some(NeoType::Mapping { .. } | NeoType::Struct { .. })
+        ) || self.is_array_length_writer()
         {
             return Some(index);
         }
@@ -168,6 +172,8 @@ pub struct ExternalMethod {
 
 #[derive(Debug, Clone, Default)]
 pub struct SelectorRegistry {
+    /// Bases inherited by concrete contracts in this compilation unit.
+    pub concrete_bases: std::collections::HashSet<String>,
     /// Owner and selector identify the declaration. A collision within
     /// one owner has no unambiguous ABI.
     pub external_methods: std::collections::HashMap<(String, [u8; 4]), Option<ExternalMethod>>,

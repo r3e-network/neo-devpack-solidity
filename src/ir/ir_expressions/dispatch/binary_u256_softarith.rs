@@ -3,7 +3,7 @@ use super::*;
 mod word_helpers;
 pub(crate) use word_helpers::*;
 
-// ---- Inline software uint256 routines (32-byte two's-complement) -------------
+// ---- Software uint256 routines (32-byte two's-complement) -------------
 //
 // NeoVM integers are signed two's-complement capped at 32 bytes, so a `uint256`
 // value >= 2^255 is stored as its negative-looking two's-complement and a native
@@ -15,18 +15,7 @@ pub(crate) use word_helpers::*;
 // against a faithful reference VM — emitted here as IR over a shared
 // scratch-local pool.
 
-/// Run the 64-bit-limb schoolbook columns. Consumes `[a, b]`; leaves limbs
-/// `a0..a3 -> s[0..3]`, `b0..b3 -> s[4..7]`, low result limbs `r0..r3 -> s[9..12]`,
-/// and the carry into column 4 in `s[8]`. Returns the 15-slot scratch vector.
-pub(crate) fn emit_u256_mul_columns_ir(
-    ctx: &mut LoweringContext,
-    ins: &mut Vec<Instruction>,
-) -> Vec<usize> {
-    let s = ctx.u256_scratch_locals(15);
-    mul_columns(&s, ins);
-    s
-}
-
+/// Run the 64-bit-limb schoolbook columns with fifteen private scratch slots.
 fn mul_columns(s: &[usize], ins: &mut Vec<Instruction>) {
     // 0..3 a0..a3, 4..7 b0..b3, 8 acc, 9..12 r0..r3, 13 a, 14 b
     ins.push(Instruction::StoreLocal(s[14]));
@@ -100,30 +89,57 @@ pub(crate) fn emit_u256_mul_build_result_ir(ins: &mut Vec<Instruction>, s: &[usi
 }
 
 /// `[a, b] -> [a * b mod 2^256]` via 64-bit-limb schoolbook (low 256 bits).
-pub(crate) fn emit_u256_unchecked_mul_ir(ctx: &mut LoweringContext, ins: &mut Vec<Instruction>) {
-    let s = emit_u256_mul_columns_ir(ctx, ins);
-    emit_u256_mul_build_result_ir(ins, &s);
+pub(crate) fn emit_u256_unchecked_mul_ir(ins: &mut Vec<Instruction>) {
+    ins.push(Instruction::CallFunction {
+        name: "#yul_mul".into(),
+        arg_count: 2,
+    });
 }
 
-/// Conformant uint256 CHECKED `add`/`sub`/`mul` for operands `[a, b]`. Panics
-/// (0x11) on unsigned overflow/underflow. `JumpIf { target }` branches when the
-/// popped condition is FALSE, so each guard pushes the OVERFLOW predicate and
-/// jumps PAST the panic when it is false.
-pub(crate) fn emit_u256_checked_arith(
+// Keep full-width arithmetic in private routines. Each CALL_L has its own
+// scratch frame, including when evaluating a nested expression or exponent.
+pub(crate) const U256_ARITHMETIC: [(&str, BinaryOperator); 5] = [
+    ("#checked_add", BinaryOperator::Add),
+    ("#checked_sub", BinaryOperator::Sub),
+    ("#checked_mul", BinaryOperator::Mul),
+    ("#udiv", BinaryOperator::Div),
+    ("#umod", BinaryOperator::Mod),
+];
+
+pub(crate) fn emit_u256_arithmetic(
     ctx: &mut LoweringContext,
     instructions: &mut Vec<Instruction>,
     operator: BinaryOperator,
 ) {
+    if let Some(&(name, _)) = U256_ARITHMETIC.iter().find(|(_, op)| *op == operator) {
+        instructions.push(Instruction::CallFunction {
+            name: name.into(),
+            arg_count: 2,
+        });
+    } else {
+        ctx.record_error(format!(
+            "internal: unsupported uint256 operation {operator:?}"
+        ));
+    }
+}
+
+/// Checked `add`/`sub`/`mul` and unsigned division/remainder. Panics
+/// (0x11) on unsigned overflow/underflow. `JumpIf { target }` branches when the
+/// popped condition is FALSE, so each guard pushes the OVERFLOW predicate and
+/// jumps PAST the panic when it is false.
+pub(crate) fn u256_arithmetic_helper(name: &str, operator: BinaryOperator) -> Function {
+    let s = std::array::from_fn::<_, 15, _>(|i| i);
+    let mut code = vec![Instruction::LoadParameter(0), Instruction::LoadParameter(1)];
+    let instructions = &mut code;
     match operator {
         BinaryOperator::Add => {
             // result = a + b (mod 2^256); overflow iff result <u a.
-            emit_u256_unchecked_add_ir(ctx, instructions); // [result], scratch s[0]=a
-            let s = ctx.u256_scratch_locals(3);
+            emit_u256_limb_op(operator, &s, instructions); // [result], scratch s[0]=a
             instructions.push(Instruction::StoreLocal(s[2])); // res (reuse lo slot)
             instructions.push(Instruction::LoadLocal(s[2]));
             instructions.push(Instruction::LoadLocal(s[0])); // a
             emit_u256_unsigned_compare(instructions, BinaryOperator::Lt); // [res <u a]
-            let done = ctx.next_label();
+            let done = 0;
             instructions.push(Instruction::JumpIf { target: done });
             emit_panic(0x11, instructions);
             instructions.push(Instruction::Label(done));
@@ -131,23 +147,22 @@ pub(crate) fn emit_u256_checked_arith(
         }
         BinaryOperator::Sub => {
             // underflow iff a <u b; else result = a - b.
-            let s = ctx.u256_scratch_locals(3);
             instructions.push(Instruction::StoreLocal(s[1])); // b
             instructions.push(Instruction::StoreLocal(s[0])); // a
             instructions.push(Instruction::LoadLocal(s[0]));
             instructions.push(Instruction::LoadLocal(s[1]));
             emit_u256_unsigned_compare(instructions, BinaryOperator::Lt); // [a <u b]
-            let safe = ctx.next_label();
+            let safe = 0;
             instructions.push(Instruction::JumpIf { target: safe });
             emit_panic(0x11, instructions);
             instructions.push(Instruction::Label(safe));
             instructions.push(Instruction::LoadLocal(s[0]));
             instructions.push(Instruction::LoadLocal(s[1]));
-            emit_u256_unchecked_sub_ir(ctx, instructions); // [result]
+            emit_u256_limb_op(operator, &s, instructions); // [result]
         }
         BinaryOperator::Mul => {
             // overflow iff any high-column term or the column-3 carry is non-zero.
-            let s = emit_u256_mul_columns_ir(ctx, instructions);
+            mul_columns(&s, instructions);
             instructions.push(Instruction::LoadLocal(s[8])); // acc (carry into col 4)
             for (i, j) in [(1usize, 3usize), (2, 2), (3, 1), (2, 3), (3, 2), (3, 3)] {
                 instructions.push(Instruction::LoadLocal(s[i]));
@@ -156,7 +171,7 @@ pub(crate) fn emit_u256_checked_arith(
                 u256_bop(instructions, BinaryOperator::Add);
             }
             // [high]; overflow iff high != 0.
-            let no_overflow = ctx.next_label();
+            let no_overflow = 0;
             instructions.push(Instruction::JumpIf {
                 target: no_overflow,
             }); // jumps if high == 0
@@ -164,18 +179,24 @@ pub(crate) fn emit_u256_checked_arith(
             instructions.push(Instruction::Label(no_overflow));
             emit_u256_mul_build_result_ir(instructions, &s);
         }
-        _ => {
-            // Only Add/Sub/Mul are supported. The sole caller
-            // (`emit_checked_arith_guard`) filters the operator with
-            // `matches!(Add|Sub|Mul)`, so this arm is unreachable today.
-            // Under `panic = "abort"` a future caller that skipped that
-            // guard would abort the process; degrade to a diagnostic
-            // instead of crashing. The operand stack is left unchanged;
-            // the recorded error stops this compilation.
-            ctx.record_error(format!(
-                "internal: emit_u256_checked_arith only handles Add/Sub/Mul, got {operator:?}"
-            ));
-        }
+        _ => emit_u256_divmod_ir(&s, instructions, operator == BinaryOperator::Mod),
+    }
+    instructions.push(Instruction::Return);
+    let word = ValueType::Integer {
+        signed: false,
+        bits: 256,
+    };
+    Function {
+        name: name.to_owned(),
+        kind: FunctionKind::Regular,
+        parameters: vec![word.clone(); 2],
+        returns: vec![word],
+        basic_blocks: vec![BasicBlock { instructions: code }],
+        local_count: if matches!(operator, BinaryOperator::Add | BinaryOperator::Sub) {
+            3
+        } else {
+            15
+        },
     }
 }
 
@@ -389,19 +410,14 @@ pub(crate) fn emit_i256_arith_shr_ir(ctx: &mut LoweringContext, ins: &mut Vec<In
 // step. The limb-unsafe steps (`2t`, `2*rem`, `r-b`, `a-b`) reuse the inline
 // add/sub helpers (which use scratch slots `s[0..3]`), so divmod keeps its own
 // state in `s[8..15]`. Caller guarantees `b != 0` (div/mod-by-zero panics upstream).
-pub(crate) fn emit_u256_divmod_ir(
-    ctx: &mut LoweringContext,
-    ins: &mut Vec<Instruction>,
-    want_remainder: bool,
-) {
-    let s = ctx.u256_scratch_locals(15);
+fn emit_u256_divmod_ir(s: &[usize], ins: &mut Vec<Instruction>, want_remainder: bool) {
     let (a, b, q, r, m, t, rem) = (s[8], s[9], s[10], s[11], s[12], s[13], s[14]);
     let max_int256 = (BigInt::one() << 255usize) - BigInt::one();
     ins.push(Instruction::StoreLocal(b));
     ins.push(Instruction::StoreLocal(a));
 
-    let big_b = ctx.next_label();
-    let done = ctx.next_label();
+    let big_b = 0;
+    let done = 1;
     // jump to big_b when b < 0 (i.e. b >= 2^255 unsigned) == NOT (b >= 0).
     ins.push(Instruction::LoadLocal(b));
     u256_push(ins, BigInt::zero());
@@ -428,12 +444,12 @@ pub(crate) fn emit_u256_divmod_ir(
     // q = 2t
     ins.push(Instruction::LoadLocal(t));
     ins.push(Instruction::LoadLocal(t));
-    emit_u256_unchecked_add_ir(ctx, ins);
+    emit_u256_limb_op(BinaryOperator::Add, s, ins);
     ins.push(Instruction::StoreLocal(q));
     // r = 2*rem + (a & 1)
     ins.push(Instruction::LoadLocal(rem));
     ins.push(Instruction::LoadLocal(rem));
-    emit_u256_unchecked_add_ir(ctx, ins);
+    emit_u256_limb_op(BinaryOperator::Add, s, ins);
     ins.push(Instruction::LoadLocal(a));
     u256_push(ins, BigInt::one());
     u256_bop(ins, BinaryOperator::BitAnd);
@@ -443,7 +459,7 @@ pub(crate) fn emit_u256_divmod_ir(
     ins.push(Instruction::LoadLocal(r));
     ins.push(Instruction::LoadLocal(b));
     emit_u256_unsigned_compare(ins, BinaryOperator::Ge);
-    let skip_corr = ctx.next_label();
+    let skip_corr = 2;
     ins.push(Instruction::JumpIf { target: skip_corr });
     ins.push(Instruction::LoadLocal(q));
     u256_push(ins, BigInt::one());
@@ -451,7 +467,7 @@ pub(crate) fn emit_u256_divmod_ir(
     ins.push(Instruction::StoreLocal(q));
     ins.push(Instruction::LoadLocal(r));
     ins.push(Instruction::LoadLocal(b));
-    emit_u256_unchecked_sub_ir(ctx, ins);
+    emit_u256_limb_op(BinaryOperator::Sub, s, ins);
     ins.push(Instruction::StoreLocal(r));
     ins.push(Instruction::Label(skip_corr));
     ins.push(Instruction::Jump { target: done });
@@ -465,12 +481,12 @@ pub(crate) fn emit_u256_divmod_ir(
     ins.push(Instruction::StoreLocal(q));
     // r = q == 1 ? a - b : a
     ins.push(Instruction::LoadLocal(q));
-    let q_zero = ctx.next_label();
-    let big_done = ctx.next_label();
+    let q_zero = 3;
+    let big_done = 4;
     ins.push(Instruction::JumpIf { target: q_zero });
     ins.push(Instruction::LoadLocal(a));
     ins.push(Instruction::LoadLocal(b));
-    emit_u256_unchecked_sub_ir(ctx, ins);
+    emit_u256_limb_op(BinaryOperator::Sub, s, ins);
     ins.push(Instruction::StoreLocal(r));
     ins.push(Instruction::Jump { target: big_done });
     ins.push(Instruction::Label(q_zero));

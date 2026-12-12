@@ -96,6 +96,7 @@ pub(crate) fn flatten_contract_inheritance(
         }
     }
 
+    let mut inherited_structs = Vec::<(&str, Vec<String>)>::new();
     for ancestor_name in &order {
         let Some(ancestor) = contract_map.get(ancestor_name) else {
             continue;
@@ -193,7 +194,16 @@ pub(crate) fn flatten_contract_inheritance(
             cloned
         };
 
-        for func in &ancestor.functions {
+        // The frontend qualifies each struct at its declaration. A
+        // derived override may refer to the same type by its short name.
+        // Normalize against actual ancestors only, never sibling scopes.
+        for original in &ancestor.functions {
+            let mut func = rewrite_func(original);
+            for p in func.parameters.iter_mut().chain(&mut func.returns) {
+                for (owner, names) in inherited_structs.iter().rev() {
+                    p.ty = crate::frontend::rewrite_struct_type_references(&p.ty, owner, names);
+                }
+            }
             // When flattening, keep only the most-derived constructor to avoid name collisions.
             if matches!(func.ty, FunctionTy::Constructor) && ancestor.name != contract.name {
                 continue;
@@ -211,7 +221,7 @@ pub(crate) fn flatten_contract_inheritance(
                 Some((origin, _)) if origin == &ancestor.name => {
                     // Duplicate definition within the same contract; preserve it so validation can
                     // emit a proper DUPLICATE_SIGNATURE diagnostic.
-                    functions.push(rewrite_func(func));
+                    functions.push(func);
                 }
                 Some((base_origin, idx)) => {
                     let idx = *idx;
@@ -335,15 +345,24 @@ pub(crate) fn flatten_contract_inheritance(
                         function_index.insert(key, (ancestor.name.clone(), idx));
                         continue;
                     }
-                    functions[idx] = rewrite_func(func);
+                    functions[idx] = func;
                     function_index.insert(key, (ancestor.name.clone(), idx));
                 }
                 None => {
                     let idx = functions.len();
-                    functions.push(rewrite_func(func));
+                    functions.push(func);
                     function_index.insert(key, (ancestor.name.clone(), idx));
                 }
             }
+        }
+        let prefix = format!("{ancestor_name}.");
+        let names: Vec<_> = ancestor
+            .structs
+            .iter()
+            .filter_map(|s| s.name.strip_prefix(&prefix).map(str::to_owned))
+            .collect();
+        if !names.is_empty() {
+            inherited_structs.push((ancestor_name.as_str(), names));
         }
     }
 
@@ -424,6 +443,7 @@ pub(crate) fn flatten_contract_inheritance(
             name: contract.name,
             kind: contract.kind,
             bases: contract.bases,
+            file_constants: contract.file_constants,
             functions,
             events,
             errors,

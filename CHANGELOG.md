@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Resolve inherited storage accessors that return indexed state, including nested fields and mapping keys computed by a helper. Pass multiple storage references through library calls and preserve explicit and named tuple results.
+- Share checked and wrapping uint256 arithmetic, unsigned division and remainder across call sites. Emit compact masks and reuse wide integers at optimization level 2 and above.
+- Warn when a complete NEF exceeds the VM item limit or cannot fit in a direct deployment transaction. Report image sizes separately from compilation success.
+- Clear stale returndata and return failure with a warning for recognized parameterized Yul value calls without a selector table.
+- Resolve inherited struct types in overrides, file-level constants, and typed instance selectors. Keep abstract callbacks out of sibling dispatch. Rust struct literals for `ContractIR` and `SelectorRegistry` now need `file_constants` and `concrete_bases`, respectively.
+- Pass native Neo deployment arrays directly to constructors. Deep-copy dynamic arrays inside struct values and reconstruct them on whole-struct reads. Verify five upstream deployments with both JSON and native arrays in the Neo test engine.
+- Require the named entry artifact in the pinned dependency check. Compare persistent library writes on Neo Express with the same calls on EthereumJS.
+
 - Enforce the previous 256 heights for Solidity and Yul `blockhash`. Compile OpenZeppelin's EIP-2935 history requests using Neo Ledger with the 8,191-block limit.
 - Support Yul `pop` and static calls to SHA-256, RIPEMD-160, identity and modular exponentiation using scratch memory or Solidity byte buffers. Preserve overlapping input and output.
 - Return the EVM-compatible 32-byte padded result for `address(3).staticcall`. The Solidity `ripemd160` builtin still returns 20 bytes.

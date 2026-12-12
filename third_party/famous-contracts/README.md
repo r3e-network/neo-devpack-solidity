@@ -20,7 +20,7 @@ Use a new directory for the first run. Omit `--prepare` to reuse it offline.
 
 ```sh
 cargo build --release --locked --bin neo-solc
-python scripts/check_famous_dependencies.py target/release/neo-solc target/famous-cache --prepare --min-passed 85 > target/famous-check.json
+python scripts/check_famous_dependencies.py target/release/neo-solc target/famous-cache --prepare --min-passed 91 --min-nef-fit 88 --min-tx-fit 87 --fail-on-runtime-trap > target/famous-check.json
 ```
 
 The script checks the SHA-256 digests of the package tarballs listed in
@@ -32,13 +32,40 @@ directory. The checks cover NEF3 framing, checksums and ABI offsets. Add
 `--baseline /path/to/older/neo-solc` to report gained and regressed entries
 and fail on regressions. The JSON also lists skipped assembly by function.
 
+Each entry must produce a manifest with the requested contract name. The
+report records script size and SHA-256 separately from the NEF source header.
 The 0.33.0 binary passed 81 entries with this dependency tree. The current
-compiler passes 85, including all three Uniswap V2 entries and Chainlink
-AutomationRegistry2_3. Of the 85, 25 still report skipped assembly.
-The remaining failures are Aave Pool and L2Pool, Chainlink FunctionsCoordinator,
-ZKSyncFunctionsRouter and VRFCoordinatorV2_5, and Uniswap V4 PoolManager
-and ProtocolFees. The dependency check does not deploy the contracts.
+compiler passes 91, including Aave Pool and L2Pool, Uniswap V4 PoolManager
+and Chainlink FunctionsCoordinator, ZKSyncFunctionsRouter and VRFCoordinatorV2_5.
+The remaining entry, Uniswap V4 ProtocolFees, is an abstract base. Its
+storage accessor is implemented by PoolManager. Compiling an unrelated
+import such as Owned does not count as producing ProtocolFees.
+
+The dependency check does not deploy these contracts. `withinNefLimit` counts
+images up to 131,070 bytes. `belowTransactionLimit` counts images smaller
+than 102,400 bytes before manifest, arguments, framing and witnesses.
+The `--fail-on-runtime-trap` gate covers unresolved overloads. Check each
+entry for separate `lowLevelTrap`, `unavailableCall` and `skippedAssembly`
+warnings. These report unsupported call paths or assembly in the compilation
+including imported sources, even when the path is never executed.
 Keep its results separate from the vendored-only smoke test.
+
+## Neo engine smoke tests
+
+Use the same verified dependency cache, .NET 10 and a release compiler.
+The smoke project pins Neo.SmartContract.Testing 3.10.1 and compiles the
+five entry points from their original npm paths using `-O2 --callt`.
+
+```sh
+dotnet run --project scripts/FamousNeoSmoke -- target/release/neo-solc target/famous-cache
+```
+
+Each deployment runs in an isolated engine with synthetic constructor
+arguments. Both JSON and native Neo arrays must work. The checks cover
+PoolManager ownership, VRFCoordinatorV2_5's word limit, the distinct
+FunctionsCoordinator versions in v1_0_0 and v1_3_0, and the ZKSync router's
+admin fee and persisted callback gas limits. They do not test transaction
+admission, oracle connectivity, token transfers or the complete protocols.
 
 ## Broader evaluations
 

@@ -155,24 +155,13 @@ pub(crate) struct LoweringContext<'a> {
     /// the call site rather than emitting `CallFunction`, so storage writes
     /// (`d.x = v`) hit the caller's slot instead of a materialised copy.
     pub(crate) library_storage_bodies: &'a HashMap<(String, usize), LibraryStorageBody>,
-    /// Task #196 — zero-arg internal functions that trivially return a
-    /// storage pointer to a state variable (body is `return <state_var>;`
-    /// and the return parameter is declared `T storage`). When a call site
-    /// references `foo()` whose result feeds into a storage operation
-    /// (`foo().push(v)`, `foo().length`, `foo()[i] = v`), the resolver
-    /// unwraps the call into the backing `Variable(state_var)` so the
-    /// downstream storage-reference machinery can alias the actual slot
-    /// instead of the raw `LoadState` value (which for an array state
-    /// variable is the LENGTH, not the backing Array — see
-    /// `emit_coerce_storage_value` for `ValueType::Array`). Extends Task
-    /// #117's local-binding alias fix (`uint[] storage a = arr;`) across
-    /// the function-return boundary.
-    pub(crate) storage_pointer_returning_fns: &'a HashMap<String, String>,
-    /// Task #91 — stack of (inline-return slot, end-label). When set,
+    /// Internal storage accessors, keyed by resolved overload name.
+    pub(crate) storage_pointer_returning_fns: &'a HashMap<String, StorageProjection>,
+    /// Stack of (result slot, exit label, named return packing label).
     /// `lower_return_statement` redirects `return expr;` to store into
     /// `slot` and jump to `end_label` instead of emitting a raw `Return`
     /// that would exit the caller.
-    pub(crate) inline_return_stack: Vec<(Option<usize>, usize)>,
+    pub(crate) inline_return_stack: Vec<(Option<usize>, usize, usize)>,
     /// Storage helpers currently being expanded in this function.
     pub(crate) active_storage_helpers: HashSet<String>,
     /// Task #114 — modifier-epilogue return redirect. When set by
@@ -305,7 +294,7 @@ impl<'a> LoweringContext<'a> {
         externally_callable_functions: &'a HashSet<(String, usize)>,
         super_method_map: &'a HashMap<String, String>,
         library_storage_bodies: &'a HashMap<(String, usize), LibraryStorageBody>,
-        storage_pointer_returning_fns: &'a HashMap<String, String>,
+        storage_pointer_returning_fns: &'a HashMap<String, StorageProjection>,
         using_operator_bindings: &'a [(String, String, Option<String>)],
     ) -> Self {
         Self {
@@ -467,8 +456,14 @@ impl<'a> LoweringContext<'a> {
 
     /// Task #91 — push/pop an inline-return redirect; see
     /// `inline_return_stack` docs and `lower_return_statement`.
-    pub(crate) fn push_inline_return(&mut self, slot: Option<usize>, end_label: usize) {
-        self.inline_return_stack.push((slot, end_label));
+    pub(crate) fn push_inline_return(
+        &mut self,
+        slot: Option<usize>,
+        end_label: usize,
+        implicit_label: usize,
+    ) {
+        self.inline_return_stack
+            .push((slot, end_label, implicit_label));
     }
 
     pub(crate) fn pop_inline_return(&mut self) {
@@ -476,7 +471,7 @@ impl<'a> LoweringContext<'a> {
     }
 
     /// Return the current inline-return target, if any.
-    pub(crate) fn inline_return_target(&self) -> Option<(Option<usize>, usize)> {
+    pub(crate) fn inline_return_target(&self) -> Option<(Option<usize>, usize, usize)> {
         self.inline_return_stack.last().copied()
     }
 

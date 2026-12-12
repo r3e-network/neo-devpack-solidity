@@ -13,7 +13,7 @@ import subprocess
 import tarfile
 import tempfile
 
-from check_openzeppelin_compat import probe
+from check_openzeppelin_compat import MAX_NEF_BYTES, MAX_TRANSACTION_BYTES, probe
 
 ROOT = Path(__file__).resolve().parents[1]
 VENDOR = ROOT / "third_party/famous-contracts/sources"
@@ -86,7 +86,14 @@ def main():
     parser.add_argument("cache", type=Path, help="Directory containing node_modules and pinned tarballs")
     parser.add_argument("--prepare", action="store_true", help="Populate a fresh cache from npm")
     parser.add_argument("--jobs", type=int, default=2)
+    parser.add_argument("--callt", action="store_true", help="Compile using Neo method tokens")
     parser.add_argument("--min-passed", type=int, default=0)
+    parser.add_argument("--fail-on-runtime-trap", action="store_true",
+                        help="Reject entries with an unresolved overload trap")
+    parser.add_argument("--min-nef-fit", type=int, default=0,
+                        help="Minimum named artifacts within the Neo VM item size limit")
+    parser.add_argument("--min-tx-fit", type=int, default=0,
+                        help="Minimum NEFs smaller than the transaction limit, before deployment overhead")
     parser.add_argument("--baseline", type=Path, help="Fail if any passing baseline entry stops compiling")
     opts = parser.parse_args()
     if opts.prepare:
@@ -99,23 +106,34 @@ def main():
     source_count = validate(roots, entries)
 
     def check(compiler, name):
-        warnings, skipped = set(), set()
+        warnings, skipped, artifacts = set(), set(), {}
         error = probe(compiler.resolve(), modules, modules / name, warnings, skipped,
-                      includes=roots[1:])
-        return name, error, sorted(warnings), sorted(skipped)
+                      includes=roots[1:], artifacts=artifacts, callt=opts.callt)
+        # Each pinned entry declares a contract with the file stem as its
+        # name. Compiling only an imported base cannot satisfy this check.
+        target = Path(name).stem
+        if not error and target not in artifacts:
+            error = f"missing NEF and manifest for {target}"
+        return name, error, sorted(warnings), sorted(skipped), artifacts.get(target)
 
     def scan(compiler):
-        failures, diagnostics, skipped_functions = {}, {}, {}
+        failures, diagnostics, skipped_functions, artifacts = {}, {}, {}, {}
         with ThreadPoolExecutor(max_workers=opts.jobs) as pool:
-            for name, error, warnings, skipped in pool.map(lambda item: check(compiler, item), entries):
+            for name, error, warnings, skipped, artifact in pool.map(lambda item: check(compiler, item), entries):
                 if error:
                     failures[name] = error
+                else:
+                    artifacts[name] = artifact
                 if warnings:
                     diagnostics[name] = warnings
                 if skipped:
                     skipped_functions[name] = skipped
         return {"total": len(entries), "passed": len(entries) - len(failures), "sources": source_count,
-                "failed": failures, "warnings": diagnostics, "skippedAssemblyFunctions": skipped_functions}
+                "callt": opts.callt,
+                "withinNefLimit": sum(a["nefBytes"] <= MAX_NEF_BYTES for a in artifacts.values()),
+                "belowTransactionLimit": sum(a["nefBytes"] < MAX_TRANSACTION_BYTES for a in artifacts.values()),
+                "artifacts": artifacts, "failed": failures, "warnings": diagnostics,
+                "skippedAssemblyFunctions": skipped_functions}
 
     result = scan(opts.compiler)
     if opts.baseline:
@@ -125,7 +143,11 @@ def main():
         result.update(baselinePassed=baseline["passed"], gained=sorted(before - after),
                       regressed=sorted(after - before))
     print(json.dumps(result, indent=2))
-    return int(result["passed"] < opts.min_passed or bool(result.get("regressed")))
+    trap = any("runtimeTrap" in warnings for warnings in result["warnings"].values())
+    return int(result["passed"] < opts.min_passed or bool(result.get("regressed"))
+               or result["withinNefLimit"] < opts.min_nef_fit
+               or result["belowTransactionLimit"] < opts.min_tx_fit
+               or (opts.fail_on_runtime_trap and trap))
 
 
 if __name__ == "__main__":

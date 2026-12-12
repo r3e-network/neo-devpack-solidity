@@ -34,6 +34,8 @@ pub struct ContractIR {
     /// selectors from the DECLARED parameter types rather than the types
     /// inferred from `revert`-site argument expressions.
     pub errors: Vec<ErrorIR>,
+    /// Shared across the source unit, merged once after inheritance.
+    pub file_constants: Vec<StateVariableIR>,
     pub state_variables: Vec<StateVariableIR>,
     pub structs: Vec<StructIR>,
     pub enums: Vec<EnumIR>,

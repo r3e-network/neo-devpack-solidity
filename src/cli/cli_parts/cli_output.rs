@@ -112,6 +112,14 @@ pub(crate) fn write_nef_file(
     }
 
     let nef = build_nef_with_tokens(script, COMPILER_ID, clamped.as_ref(), tokens)?;
+    if let Some(message) = neo_devpack_solidity::neo::nef_size_warning(nef.len()) {
+        emit_warning(
+            &format!("{path}: {message}"),
+            None,
+            json_warnings,
+            Some("NEF_SIZE_LIMIT"),
+        );
+    }
     let checksum_offset = nef.len().saturating_sub(4);
     let checksum = if nef.len() >= 4 {
         let mut buf = [0u8; 4];
@@ -165,6 +173,14 @@ pub(crate) fn write_json_file(
     let neo_method_map = standard_json::build_neo_method_map(metadata);
 
     let nef_bytes = build_nef_with_tokens(script, COMPILER_ID, clamped.as_ref(), tokens)?;
+    if let Some(message) = neo_devpack_solidity::neo::nef_size_warning(nef_bytes.len()) {
+        emit_warning(
+            &format!("{path}: {message}"),
+            None,
+            json_warnings,
+            Some("NEF_SIZE_LIMIT"),
+        );
+    }
     let checksum = if nef_bytes.len() >= 4 {
         hex::encode(&nef_bytes[nef_bytes.len() - 4..])
     } else {

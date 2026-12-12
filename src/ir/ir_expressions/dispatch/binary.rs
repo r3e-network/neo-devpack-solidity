@@ -241,7 +241,7 @@ pub(crate) fn emit_arith_with_overflow_ladder(
         && !is_int256_operand(left, ctx)
         && !is_int256_operand(right, ctx)
     {
-        emit_u256_divmod_ir(ctx, instructions, matches!(operator, BinaryOperator::Mod));
+        emit_u256_arithmetic(ctx, instructions, operator);
         return;
     }
 
@@ -382,9 +382,9 @@ pub(crate) fn emit_arith_with_overflow_ladder(
         // intermediate) for operands >= 2^255; other operators keep the widen +
         // native-op + truncate path.
         match operator {
-            BinaryOperator::Add => emit_u256_unchecked_add_ir(ctx, instructions),
-            BinaryOperator::Sub => emit_u256_unchecked_sub_ir(ctx, instructions),
-            BinaryOperator::Mul => emit_u256_unchecked_mul_ir(ctx, instructions),
+            BinaryOperator::Add => emit_u256_unchecked_add_ir(instructions),
+            BinaryOperator::Sub => emit_u256_unchecked_sub_ir(instructions),
+            BinaryOperator::Mul => emit_u256_unchecked_mul_ir(instructions),
             _ => {
                 emit_widen_both_u256_unsigned(instructions);
                 instructions.push(Instruction::BinaryOp(operator));
@@ -398,7 +398,7 @@ pub(crate) fn emit_arith_with_overflow_ladder(
         // materializes a >32-byte intermediate), then mask to N bits — the low
         // N bits of the true product survive mod 2^256 unchanged.
         if matches!(operator, BinaryOperator::Mul) && bits >= 128 {
-            emit_u256_unchecked_mul_ir(ctx, instructions);
+            emit_u256_unchecked_mul_ir(instructions);
         } else {
             instructions.push(Instruction::BinaryOp(operator));
         }

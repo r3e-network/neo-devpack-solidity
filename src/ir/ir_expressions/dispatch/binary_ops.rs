@@ -15,7 +15,40 @@ fn lower_binary_expr_with_udo(
     if try_lower_user_defined_operator(left, right, ctx, instructions, operator).unwrap_or(false) {
         return true;
     }
+    if let Some(value) = fold_literal_arithmetic(left, right, operator) {
+        instructions.push(Instruction::PushLiteral(LiteralValue::Integer(value)));
+        return true;
+    }
     lower_binary_expr(left, right, ctx, instructions, operator)
+}
+
+/// Fold untyped integer arithmetic before the runtime uint256 limb
+/// routines are selected. Preserve diagnostics and typed overflow checks
+/// for denominations, explicit casts, and non-representable intermediates.
+fn fold_literal_arithmetic(
+    left: &Expression,
+    right: &Expression,
+    operator: BinaryOperator,
+) -> Option<BigInt> {
+    fn operand(expr: &Expression) -> Option<BigInt> {
+        match expr {
+            Expression::NumberLiteral(_, _, _, None) | Expression::HexNumberLiteral(_, _, None) => {
+                let LiteralValue::Integer(n) = literal_from_expression(expr)? else {
+                    return None;
+                };
+                (n.bits() <= 256).then_some(n)
+            }
+            _ => None,
+        }
+    }
+
+    let result = match operator {
+        BinaryOperator::Add => operand(left)? + operand(right)?,
+        BinaryOperator::Sub => operand(left)? - operand(right)?,
+        BinaryOperator::Mul => operand(left)? * operand(right)?,
+        _ => return None,
+    };
+    (result >= BigInt::zero() && result.bits() <= 256).then_some(result)
 }
 
 pub(crate) fn try_lower_expression_binary_ops(

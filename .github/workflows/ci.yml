@@ -257,7 +257,7 @@ jobs:
       - name: Check vendored entries with their pinned import trees
         if: matrix.oz == '5.6.1'
         run: |
-          python3 scripts/check_famous_dependencies.py "$NEO_SOLC" "$RUNNER_TEMP/famous" --prepare --min-passed 85
+          python3 scripts/check_famous_dependencies.py "$NEO_SOLC" "$RUNNER_TEMP/famous" --prepare --min-passed 91 --min-nef-fit 88 --min-tx-fit 87 --fail-on-runtime-trap
       - name: Verify reference results with solc and EthereumJS
         run: |
           npm install --prefix "$RUNNER_TEMP/evm" --no-save --ignore-scripts solc@0.8.30 @ethereumjs/evm@10.1.3 @ethereumjs/util@10.1.3 @ethereumjs/common@10.1.3

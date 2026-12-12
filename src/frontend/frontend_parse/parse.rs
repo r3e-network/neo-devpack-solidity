@@ -10,6 +10,7 @@ pub fn parse_source(source: &str) -> Result<Vec<ContractIR>, FrontendError> {
     let comment_map = build_comment_map(&comments, source);
 
     let mut contracts = Vec::new();
+    let mut file_constants = Vec::new();
     // Collect file-level `type X is Y` definitions so they can be injected into all contracts.
     let mut file_level_type_aliases: std::collections::HashMap<String, String> =
         std::collections::HashMap::new();
@@ -110,10 +111,17 @@ pub fn parse_source(source: &str) -> Result<Vec<ContractIR>, FrontendError> {
             SourceUnitPart::StraySemicolon(_) => {
                 // Parser artifact (a stray `;` at file scope) — drop silently.
             }
-            SourceUnitPart::EventDefinition(_)
-            | SourceUnitPart::VariableDefinition(_)
-            | SourceUnitPart::Annotation(_) => {
-                // File-level events / constants / annotations are not yet
+            SourceUnitPart::VariableDefinition(def) => {
+                let var = convert_source_variable(*def);
+                if !var.is_constant || !var.has_initializer {
+                    return Err(FrontendError::UnsupportedConstruct(
+                        "file-level variables must be initialized constants".into(),
+                    ));
+                }
+                file_constants.push(var);
+            }
+            SourceUnitPart::EventDefinition(_) | SourceUnitPart::Annotation(_) => {
+                // File-level events and annotations are not yet
                 // lowered into the IR. Listed explicitly — never via `_` —
                 // so a future solang-parser grammar addition cannot silently
                 // fall through and produce an empty contract (audit L-FE1).
@@ -257,6 +265,7 @@ pub fn parse_source(source: &str) -> Result<Vec<ContractIR>, FrontendError> {
     };
     for contract in &mut contracts {
         contract.dialect = dialect;
+        contract.file_constants.clone_from(&file_constants);
         if dialect == SolidityDialect::V05 {
             // The parser represents the pre-0.6 unnamed fallback as an
             // ordinary function with no identifier (see function_name).

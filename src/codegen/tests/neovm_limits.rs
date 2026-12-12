@@ -474,13 +474,13 @@ fn contract_with_129_method_tokens_exceeds_callt_limit() {
 
 #[test]
 fn bytecode_size_limit_enforcement() {
-    // NeoVM enforces a maximum script size of 512 KB (MAX_SCRIPT_SIZE).
+    // NeoVM enforces a maximum script size of 131070 bytes (MAX_SCRIPT_SIZE).
     // This test verifies that the MAX_SCRIPT_SIZE constant is properly defined
     // and that bytecode generation works correctly for reasonable sizes.
     use crate::neo::MAX_SCRIPT_SIZE;
 
-    // Verify the constant is correctly set to 512 KB
-    assert_eq!(MAX_SCRIPT_SIZE, 512 * 1024, "MAX_SCRIPT_SIZE should be 512 KB");
+    // Verify the constant is correctly set to 131070 bytes
+    assert_eq!(MAX_SCRIPT_SIZE, 131_070, "MAX_SCRIPT_SIZE should be 131070 bytes");
 
     // Create a function that generates moderately large bytecode (within limits)
     let mut metadata = ContractMetadata {
@@ -553,7 +553,7 @@ fn bytecode_size_limit_enforcement() {
     let result = generate_contract_bytecode(&mut metadata, &ir_module, false, 2, false);
 
     // The test verifies that MAX_SCRIPT_SIZE constant is properly defined
-    assert_eq!(MAX_SCRIPT_SIZE, 512 * 1024, "MAX_SCRIPT_SIZE should be 512 KB");
+    assert_eq!(MAX_SCRIPT_SIZE, 131_070, "MAX_SCRIPT_SIZE should be 131070 bytes");
 
     // Bytecode generation should succeed for reasonable sizes
     assert!(result.is_ok(), "bytecode generation should succeed");

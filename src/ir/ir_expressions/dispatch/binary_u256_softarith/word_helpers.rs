@@ -395,6 +395,7 @@ pub(crate) fn yul_arithmetic_helper(name: &str, op: BinaryOperator) -> Function 
         Instruction::PushLiteral(LiteralValue::Integer(limit.into())),
         BinaryOp(BinaryOperator::Shr),
         Instruction::JumpIf { target: 0 },
+        Instruction::Label(1),
         LoadParameter(0),
         LoadParameter(1),
     ];
@@ -407,14 +408,18 @@ pub(crate) fn yul_arithmetic_helper(name: &str, op: BinaryOperator) -> Function 
         emit_u256_limb_op(op, &[0, 1, 2], &mut instructions);
         3
     };
-    instructions.extend([
-        Return,
-        Instruction::Label(0),
-        LoadParameter(0),
-        LoadParameter(1),
-        BinaryOp(op),
-        Return,
-    ]);
+    instructions.extend([Return, Instruction::Label(0)]);
+    if op == BinaryOperator::Sub {
+        // A narrow negative runtime Integer serializes as eight bytes.
+        // Wrapping subtraction must instead return the full 256-bit word.
+        instructions.extend([
+            LoadParameter(0),
+            LoadParameter(1),
+            BinaryOp(BinaryOperator::Ge),
+            Instruction::JumpIf { target: 1 },
+        ]);
+    }
+    instructions.extend([LoadParameter(0), LoadParameter(1), BinaryOp(op), Return]);
     let word = ValueType::Integer {
         signed: false,
         bits: 256,

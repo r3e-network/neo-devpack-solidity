@@ -2,7 +2,8 @@
 
 use crate::solidity::{
     ContractMetadata, EnumMetadata, EventMetadata, FunctionKind as MetadataFunctionKind,
-    FunctionMetadata, ParameterMetadata, SelectorRegistry, StateVariableMetadata,
+    FunctionMetadata, MappingKey, ParameterMetadata, SelectorRegistry, StateVariableMetadata,
+    StorageProjection, StorageStep,
 };
 use crate::storage_key::compute_state_slot;
 use hex::decode as hex_decode;

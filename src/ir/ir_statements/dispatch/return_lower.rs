@@ -20,20 +20,22 @@ pub(crate) fn lower_return_statement(
     // Task #91 — inside an inlined library-storage body, redirect
     // `return expr;` into the synthesised slot + jump-to-end label instead of
     // emitting a raw `Return` that would exit the caller function.
-    if let Some((slot, end_label)) = ctx.inline_return_target() {
-        if let Some(expression) = expr {
-            if slot
-                .is_some_and(|index| try_copy_storage_array(expression, index, ctx, instructions))
-            {
-                instructions.push(Instruction::Jump { target: end_label });
-                return true;
-            }
-            if lower_expression(expression, ctx, instructions) {
-                if let Some(index) = slot {
-                    instructions.push(Instruction::StoreLocal(index));
-                } else {
-                    instructions.push(Instruction::Drop(ValueType::Any));
-                }
+    if let Some((slot, end_label, implicit_label)) = ctx.inline_return_target() {
+        let Some(expression) = expr else {
+            instructions.push(Instruction::Jump {
+                target: implicit_label,
+            });
+            return true;
+        };
+        if slot.is_some_and(|index| try_copy_storage_array(expression, index, ctx, instructions)) {
+            instructions.push(Instruction::Jump { target: end_label });
+            return true;
+        }
+        if lower_expression(expression, ctx, instructions) {
+            if let Some(index) = slot {
+                instructions.push(Instruction::StoreLocal(index));
+            } else {
+                instructions.push(Instruction::Drop(ValueType::Any));
             }
         }
         instructions.push(Instruction::Jump { target: end_label });
@@ -662,38 +664,47 @@ pub(crate) fn lower_implicit_return(
         }
 
         // Legacy Array-packed shape for internal/private multi-return.
-        let tmp_id = ctx.next_label();
-        let tuple_local = ctx.allocate_local(
-            format!("__return_tuple_{tmp_id}"),
-            Some(ValueType::Array(Box::new(ValueType::Any))),
-        );
-
-        instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
-            BigInt::from(return_types.len() as u64),
-        )));
-        instructions.push(Instruction::NewArray {
-            element_type: ValueType::Any,
-        });
-        instructions.push(Instruction::StoreLocal(tuple_local));
-
-        for (index, (slot, value_type)) in return_slots.iter().zip(return_types.iter()).enumerate()
-        {
-            instructions.push(Instruction::LoadLocal(tuple_local));
-            instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
-                BigInt::from(index as u64),
-            )));
-
-            if let Some(local_index) = slot {
-                instructions.push(Instruction::LoadLocal(*local_index));
-            } else {
-                push_default_for_value_type(value_type, ctx, instructions);
-            }
-
-            instructions.push(Instruction::ArraySet);
-        }
-
-        instructions.push(Instruction::LoadLocal(tuple_local));
+        emit_internal_tuple(return_types, return_slots, ctx, instructions);
         instructions.push(Instruction::Return);
         true
     }
+}
+
+/// Both ordinary and specialized internal calls return a NeoVM array.
+pub(crate) fn emit_internal_tuple(
+    return_types: &[ValueType],
+    return_slots: &[Option<usize>],
+    ctx: &mut LoweringContext,
+    instructions: &mut Vec<Instruction>,
+) {
+    let tmp_id = ctx.next_label();
+    let tuple_local = ctx.allocate_local(
+        format!("__return_tuple_{tmp_id}"),
+        Some(ValueType::Array(Box::new(ValueType::Any))),
+    );
+
+    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+        BigInt::from(return_types.len() as u64),
+    )));
+    instructions.push(Instruction::NewArray {
+        element_type: ValueType::Any,
+    });
+    instructions.push(Instruction::StoreLocal(tuple_local));
+
+    for (index, (slot, value_type)) in return_slots.iter().zip(return_types.iter()).enumerate() {
+        instructions.push(Instruction::LoadLocal(tuple_local));
+        instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+            BigInt::from(index as u64),
+        )));
+
+        if let Some(local_index) = slot {
+            instructions.push(Instruction::LoadLocal(*local_index));
+        } else {
+            push_default_for_value_type(value_type, ctx, instructions);
+        }
+
+        instructions.push(Instruction::ArraySet);
+    }
+
+    instructions.push(Instruction::LoadLocal(tuple_local));
 }

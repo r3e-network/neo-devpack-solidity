@@ -41,7 +41,7 @@ for (const root of roots) {
   const sources = {};
   if (hasHistory) sources["HistoryProbe.sol"] = { content: read(join(fixtures, "HistoryProbe.sol")) };
   const assets = [["DecimalsAsset", 6n], ["FallbackAsset", 18n]];
-  for (const name of [...names, ...viewNames, "P256Probe", "ByteCalls", "SignatureClient", "TokenClient", "VaultCheck", ...assets.map(([name]) => name)]) {
+  for (const name of [...names, ...viewNames, "P256Probe", "ByteCalls", "StorageBooks", "SignatureClient", "TokenClient", "VaultCheck", ...assets.map(([name]) => name)]) {
     const file = name + ".sol";
     sources[file] = { content: read(join(fixtures, file)) };
   }
@@ -61,6 +61,20 @@ for (const root of roots) {
   }));
   for (const msg of output.errors ?? []) {
     if (msg.severity === "error") throw new Error(msg.formattedMessage);
+  }
+
+  {
+    const artifact = output.contracts["StorageBooks.sol"].StorageBooks.evm;
+    const evm = await createEVM();
+    await evm.stateManager.putAccount(address, new Account());
+    const code = Buffer.from(artifact.deployedBytecode.object, "hex");
+    for (const [method, arg, expected] of JSON.parse(read(join(fixtures, "book_cases.json")))) {
+      const data = Buffer.from(artifact.methodIdentifiers[method + "(uint256)"] + word(arg), "hex");
+      const result = await evm.runCode({ to: address, code, data, gasLimit: 100_000_000n });
+      assert.ifError(result.exceptionError);
+      assert.equal(Buffer.from(result.returnValue).toString("hex"), word(expected), method);
+      console.log(version, "StorageBooks", method, arg, expected);
+    }
   }
 
   {

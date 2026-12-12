@@ -50,16 +50,7 @@ pub(crate) fn storage_argument(
             .state_metadata(index)
             .is_some_and(|s| !s.is_constant && !s.is_transient)
         {
-            return Some(StorageReference {
-                transparent: false,
-                state_index: index,
-                key_expressions: vec![],
-                key_types: vec![],
-                value_type: ty.clone(),
-                field_path: vec![],
-                trailing_key_expressions: vec![],
-                trailing_key_types: vec![],
-            });
+            return Some(StorageReference::root(index, ty.clone()));
         }
     }
     resolve_storage_reference(expr, ctx)
@@ -67,15 +58,29 @@ pub(crate) fn storage_argument(
 
 pub(crate) fn slot_view(
     body: &LibraryStorageBody,
-    arg: &Expression,
-    index: Option<&Expression>,
+    args: &[&Expression],
     ctx: &LoweringContext,
 ) -> Option<StorageReference> {
-    let ty = body.return_type.clone()?;
-    match body.slot? {
+    let ty = body.returns.first()?.1.clone();
+    let (arg, rest) = args.split_first()?;
+    let arg = *arg;
+    match body.slot.as_ref()? {
+        SlotSource::MappingElement(key_helper) => {
+            let mut reference = storage_argument(arg, ctx)?;
+            let key = match key_helper {
+                MappingKey::Helper(helper) => Expression::FunctionCall(
+                    helper.loc,
+                    Box::new(Expression::Variable(helper.clone())),
+                    rest.iter().copied().cloned().collect(),
+                ),
+                MappingKey::Argument => (*rest.first()?).clone(),
+            };
+            reference.select_index(&key)?;
+            (reference.value_type == ty).then_some(reference)
+        }
         SlotSource::Keyed(state_index) => Some(StorageReference {
             transparent: true,
-            state_index,
+            state_index: *state_index,
             key_expressions: vec![arg.clone()],
             key_types: vec![ValueType::ByteArray {
                 fixed_len: Some(32),
@@ -90,9 +95,9 @@ pub(crate) fn slot_view(
             if body.value_param_types.first()?.as_ref()? != &reference.value_type {
                 return None;
             }
-            reference.select_index(index?)?;
+            reference.select_index(rest.first()?)?;
             reference.value_type = ty;
-            reference.transparent = wrapped;
+            reference.transparent = *wrapped;
             Some(reference)
         }
         SlotSource::Existing => {
@@ -112,9 +117,6 @@ pub(super) fn resolve_slot_call(
     args: &[Expression],
     ctx: &LoweringContext,
 ) -> Option<StorageReference> {
-    if args.len() > 2 {
-        return None;
-    }
     let (name, receiver, owner) = match func {
         Expression::Variable(id) => (&id.name, None, None),
         Expression::MemberAccess(_, base, id) => {
@@ -157,13 +159,8 @@ pub(super) fn resolve_slot_call(
         .and_then(|owner| ctx.qualified_library_method(owner, name, arity))
         .map(str::to_owned)
         .or_else(|| resolve_library_call(name, receiver, args, ctx))?;
-    let mut actual = receiver.into_iter().chain(args);
-    slot_view(
-        ctx.library_storage_body(&neo_name, arity)?,
-        actual.next()?,
-        actual.next(),
-        ctx,
-    )
+    let actual: Vec<_> = receiver.into_iter().chain(args).collect();
+    slot_view(ctx.library_storage_body(&neo_name, arity)?, &actual, ctx)
 }
 
 impl StorageReference {

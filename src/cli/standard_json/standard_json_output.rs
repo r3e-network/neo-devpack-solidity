@@ -7,7 +7,7 @@ pub(crate) fn build_compiled_contract_value(
     settings: &Value,
     source_keccak: Option<&str>,
     nef_source: Option<&str>,
-) -> Result<Value, String> {
+) -> Result<(Value, Option<String>), String> {
     let raw_source = nef_source.unwrap_or(file_name);
     let (source_field, _) = clamp_nef_source_with_flag(raw_source);
     let script_hex = hex::encode(&artifact.bytecode);
@@ -51,45 +51,49 @@ pub(crate) fn build_compiled_contract_value(
     } else {
         "00000000".to_string()
     };
+    let size_warning = neo_devpack_solidity::neo::nef_size_warning(nef_bytes.len());
     let nef_image = hex::encode(nef_bytes);
 
-    Ok(json!({
-        "abi": abi_entries,
-        "metadata": metadata_blob,
-        "evm": {
-            "bytecode": {
-                "object": bytecode_object,
-                "opcodes": "",
-                "sourceMap": "",
-                "linkReferences": {}
+    Ok((
+        json!({
+            "abi": abi_entries,
+            "metadata": metadata_blob,
+            "evm": {
+                "bytecode": {
+                    "object": bytecode_object,
+                    "opcodes": "",
+                    "sourceMap": "",
+                    "linkReferences": {}
+                },
+                "deployedBytecode": {
+                    "object": bytecode_object,
+                    "opcodes": "",
+                    "sourceMap": "",
+                    "linkReferences": {}
+                },
+                "methodIdentifiers": method_identifiers,
             },
-            "deployedBytecode": {
-                "object": bytecode_object,
-                "opcodes": "",
-                "sourceMap": "",
-                "linkReferences": {}
-            },
-            "methodIdentifiers": method_identifiers,
-        },
-        "neo": {
-            "nef": {
-                "magic": "NEF3",
-                "compiler": COMPILER_ID,
-                "source": source_field.as_ref(),
-                "tokens": tokens_json,
-                "script": script_hex,
-                "image": nef_image,
-                "checksum": checksum,
-            },
-            "manifest": manifest,
-            "methodMap": neo_method_map,
-            "storageMap": storage_map,
-            "gasEstimates": {
-                "creation": zero_gas_estimate_value(),
-                "functions": Value::Object(Map::new())
+            "neo": {
+                "nef": {
+                    "magic": "NEF3",
+                    "compiler": COMPILER_ID,
+                    "source": source_field.as_ref(),
+                    "tokens": tokens_json,
+                    "script": script_hex,
+                    "image": nef_image,
+                    "checksum": checksum,
+                },
+                "manifest": manifest,
+                "methodMap": neo_method_map,
+                "storageMap": storage_map,
+                "gasEstimates": {
+                    "creation": zero_gas_estimate_value(),
+                    "functions": Value::Object(Map::new())
+                }
             }
-        }
-    }))
+        }),
+        size_warning,
+    ))
 }
 
 pub(crate) fn build_metadata_blob(

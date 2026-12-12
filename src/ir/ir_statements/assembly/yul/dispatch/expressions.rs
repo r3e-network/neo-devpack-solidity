@@ -298,7 +298,15 @@ pub(crate) fn lower_yul_function_call_as_expression(
             // EVM div/mod are UNSIGNED; native NeoVM DIV/MOD are signed and
             // wrong for operands >= 2^255. Route through the software unsigned
             // divmod (the divisor is provably non-zero here).
-            emit_u256_divmod_ir(ctx, instructions, name == "mod");
+            emit_u256_arithmetic(
+                ctx,
+                instructions,
+                if name == "mod" {
+                    BinaryOperator::Mod
+                } else {
+                    BinaryOperator::Div
+                },
+            );
             instructions.push(Instruction::Label(done));
             true
         }
