@@ -32,7 +32,7 @@ pub(crate) fn build_deploy_function_with_warnings(
     library_storage_bodies: &HashMap<(String, usize), LibraryStorageBody>,
     storage_pointer_returning_fns: &HashMap<String, String>,
     using_operator_bindings: &[(String, String, Option<String>)],
-) -> Result<(Function, Vec<crate::solidity::Diagnostic>), Vec<IrDiagnostic>> {
+) -> Result<LoweredFunction, Vec<IrDiagnostic>> {
     let parameters: Vec<ValueType> = metadata
         .parameters
         .iter()
@@ -86,6 +86,7 @@ pub(crate) fn build_deploy_function_with_warnings(
     );
 
     ctx.dialect = contract.dialect;
+    ctx.yul_namespace = format!("{}:{}", metadata.neo_name, parameters.len());
     // Lower state variable initializers (non-constant) into a deploy-time prologue.
     let mut init_instructions = Vec::new();
     for (index, state) in state_variables.iter().enumerate() {
@@ -309,6 +310,7 @@ pub(crate) fn build_deploy_function_with_warnings(
     }
 
     let warnings = std::mem::take(&mut ctx.warnings);
+    let helpers = std::mem::take(&mut ctx.yul_helpers);
     drop(ctx);
 
     Ok((
@@ -320,6 +322,7 @@ pub(crate) fn build_deploy_function_with_warnings(
             basic_blocks: vec![BasicBlock { instructions }],
             local_count: local_count as u16,
         },
+        helpers,
         warnings,
     ))
 }

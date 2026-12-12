@@ -24,73 +24,10 @@ pub(crate) fn lower_yul_statement(
     }
     let ok = match stmt {
         YulStatement::VariableDeclaration(_, idents, init) => {
-            if idents.len() != 1 {
-                // Multi-return yul locals (`let a, b := f()`) are out of
-                // scope for Task #99.
-                return false;
-            }
-            let ident = &idents[0];
-            let name = ident.id.name.clone();
-            let slot = ctx.allocate_local(format!("__yul_var_{name}"), None);
-            state.yul_locals.insert(name, slot);
-            if let Some(expr) = init {
-                if !lower_yul_expression(expr, state, ctx, instructions) {
-                    return false;
-                }
-                instructions.push(Instruction::StoreLocal(slot));
-            } else {
-                // yul default-inits decls to 0.
-                instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
-                    BigInt::zero(),
-                )));
-                instructions.push(Instruction::StoreLocal(slot));
-            }
-            slots::bind(&ident.id.name, init.as_ref(), state, ctx);
-            true
+            functions::declare(idents, init.as_ref(), state, ctx, instructions)
         }
         YulStatement::Assign(_, targets, value) => {
-            if targets.len() != 1 {
-                return false;
-            }
-            let solang_parser::pt::YulExpression::Variable(ident) = &targets[0] else {
-                return false;
-            };
-            // Task #100 — resolution order matches yul's reference semantics:
-            // (1) yul-local `let x` bindings in this block; (2) outer Solidity
-            // locals the assembly block has visibility on (e.g. `uint v; assembly { v := tload(0) }`).
-            // Task #183 — also (3) outer Solidity parameters (`function f(uint v) { assembly { v := tload(0) }}`).
-            // Parameters live in `param_index_map` and are written via
-            // `StoreParameter` / NeoVM STARG. Mirror Task #156's tuple-assign
-            // fix (TupleTarget::ExistingParameter) on the yul write side.
-            enum YulAssignTarget {
-                Local(usize),
-                Parameter(usize),
-            }
-            let target = if let Some(&slot) = state.yul_locals.get(&ident.name) {
-                YulAssignTarget::Local(slot)
-            } else if let Some(&param_index) = ctx.param_index_map.get(&ident.name) {
-                YulAssignTarget::Parameter(param_index)
-            } else if let Some(slot) = ctx.resolve_local(&ident.name) {
-                YulAssignTarget::Local(slot)
-            } else {
-                // Assigning to an un-declared yul identifier: out of scope.
-                return false;
-            };
-            if !buffers::read_word(&ident.name, value, state, ctx, instructions)
-                .unwrap_or_else(|| lower_yul_expression(value, state, ctx, instructions))
-            {
-                return false;
-            }
-            slots::bind(&ident.name, Some(value), state, ctx);
-            match target {
-                YulAssignTarget::Local(slot) => {
-                    instructions.push(Instruction::StoreLocal(slot));
-                }
-                YulAssignTarget::Parameter(param_index) => {
-                    instructions.push(Instruction::StoreParameter(param_index));
-                }
-            }
-            true
+            functions::assign(targets, value, state, ctx, instructions)
         }
         YulStatement::FunctionCall(call) => {
             lower_yul_function_call_as_statement(call, state, ctx, instructions)
@@ -128,47 +65,53 @@ pub(crate) fn lower_yul_statement(
         // Solidity `for` lowering in
         // src/ir/statements/dispatch/control_flow.rs::lower_for_statement.
         YulStatement::For(for_stmt) => {
-            // Init statements are lowered in the enclosing scope so any
-            // yul-locals they declare (via `let i := 0`) remain visible
-            // to the condition / post / body — which matches yul semantics
-            // (`for { let i := 0 } lt(i, n) { i := add(i, 1) } { ... }`).
-            if !lower_yul_block_stmts(&for_stmt.init_block.statements, state, ctx, instructions) {
-                return false;
-            }
-
-            let loop_start = ctx.next_label();
-            let post_label = ctx.next_label();
-            let loop_end = ctx.next_label();
-
-            instructions.push(Instruction::Label(loop_start));
-            if !lower_yul_expression(&for_stmt.condition, state, ctx, instructions) {
-                return false;
-            }
-            instructions.push(Instruction::JumpIf { target: loop_end });
-
-            // Register break/continue targets so yul `break` / `continue`
-            // (if/when we lower them) and — for symmetry with the Solidity
-            // control-flow lowering — land on the right labels. `continue`
-            // jumps to `post_label` (run post, then re-check cond).
-            ctx.push_loop(post_label, loop_end);
-            let body_ok = lower_yul_block_stmts(
-                &for_stmt.execution_block.statements,
+            // Init bindings are visible across all four parts of the loop.
+            functions::scope(
+                &for_stmt.init_block.statements,
                 state,
                 ctx,
                 instructions,
-            );
-            ctx.pop_loop();
-            if !body_ok {
-                return false;
-            }
+                |state, ctx, instructions| {
+                    let loop_start = ctx.next_label();
+                    let post_label = ctx.next_label();
+                    let loop_end = ctx.next_label();
 
-            instructions.push(Instruction::Label(post_label));
-            if !lower_yul_block_stmts(&for_stmt.post_block.statements, state, ctx, instructions) {
-                return false;
-            }
-            instructions.push(Instruction::Jump { target: loop_start });
-            instructions.push(Instruction::Label(loop_end));
-            true
+                    instructions.push(Instruction::Label(loop_start));
+                    if !lower_yul_expression(&for_stmt.condition, state, ctx, instructions) {
+                        return false;
+                    }
+                    instructions.push(Instruction::JumpIf { target: loop_end });
+
+                    // Register break/continue targets so yul `break` / `continue`
+                    // (if/when we lower them) and — for symmetry with the Solidity
+                    // control-flow lowering — land on the right labels. `continue`
+                    // jumps to `post_label` (run post, then re-check cond).
+                    ctx.push_loop(post_label, loop_end);
+                    let body_ok = lower_yul_block_stmts(
+                        &for_stmt.execution_block.statements,
+                        state,
+                        ctx,
+                        instructions,
+                    );
+                    ctx.pop_loop();
+                    if !body_ok {
+                        return false;
+                    }
+
+                    instructions.push(Instruction::Label(post_label));
+                    if !lower_yul_block_stmts(
+                        &for_stmt.post_block.statements,
+                        state,
+                        ctx,
+                        instructions,
+                    ) {
+                        return false;
+                    }
+                    instructions.push(Instruction::Jump { target: loop_start });
+                    instructions.push(Instruction::Label(loop_end));
+                    true
+                },
+            )
         }
         // Task #200 — yul `switch <expr> case v1 { ... } ... default { ... }`.
         // Evaluate the discriminant once into a fresh local, then emit a
@@ -252,7 +195,15 @@ pub(crate) fn lower_yul_statement(
                 false
             }
         }
-        // Out of scope: leave/FunctionDefinition.
+        YulStatement::Leave(_) => {
+            let Some(target) = state.leave_target else {
+                return false;
+            };
+            instructions.push(Instruction::Jump { target });
+            true
+        }
+        // Declarations are hoisted by functions::scope.
+        YulStatement::FunctionDefinition(_) => true,
         _ => false,
     };
     if join {
@@ -270,6 +221,13 @@ pub(crate) fn lower_yul_function_call_as_statement(
     ctx: &mut LoweringContext,
     instructions: &mut Vec<Instruction>,
 ) -> bool {
+    if let Some(ok) = functions::call(call, 0, state, ctx, instructions) {
+        return ok;
+    }
+    let Some(ordered) = functions::ordered(call, state, ctx, instructions) else {
+        return false;
+    };
+    let call = ordered.as_ref();
     let name = call.id.name.as_str();
     match name {
         "sstore"

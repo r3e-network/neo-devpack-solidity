@@ -38,6 +38,8 @@ pub(crate) struct ForwardingPlan {
 pub(crate) struct LoweringContext<'a> {
     pub(crate) forwarding: Option<&'a mut ForwardingPlan>,
     pub(crate) function_name: String,
+    pub(crate) yul_namespace: String,
+    pub(crate) yul_helpers: Vec<crate::ir::Function>,
     /// Name of the contract that owns this lowering context.
     ///
     /// Used by member-access selector resolution to look up `this.method.selector`
@@ -305,6 +307,8 @@ impl<'a> LoweringContext<'a> {
     ) -> Self {
         Self {
             function_name: function_name.to_string(),
+            yul_namespace: String::new(),
+            yul_helpers: Vec::new(),
             current_contract_name: current_contract_name.to_string(),
             current_function_selector,
             is_safe,

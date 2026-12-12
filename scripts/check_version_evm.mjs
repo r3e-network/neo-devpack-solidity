@@ -1,4 +1,4 @@
-// Check the version-sensitive fixtures using the original Solidity compilers.
+// Check arithmetic and assembly fixtures using the original Solidity compilers.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -16,12 +16,15 @@ const cases = JSON.parse(read("version_cases.json"));
 const source = read("VersionMath.sol");
 const packages = { "0.5.16": "solc516", "0.5.17": "solc5", "0.6.12": "solc6", "0.7.6": "solc7", "0.8.12": "solc812" };
 
-for (const [version, methods] of Object.entries(cases)) {
+const fixtures = Object.entries(cases).map(([version, methods]) =>
+  [version, methods, "VersionMath", `pragma solidity ${version};\n${source}`]);
+fixtures.push(["0.8.30", JSON.parse(read("yul_cases.json")), "YulFunctions", read("YulFunctions.sol")]);
+for (const [version, methods, contract, content] of fixtures) {
   const solc = version === "0.8.30" ? requireTool("solc") : requireSolc(packages[version]);
   assert.equal(solc.version().split("+")[0], version);
   const input = {
     language: "Solidity",
-    sources: { "VersionMath.sol": { content: `pragma solidity ${version};\n${source}` } },
+    sources: { [contract + ".sol"]: { content } },
     settings: {
       outputSelection: { "*": { "*": ["evm.deployedBytecode.object", "evm.methodIdentifiers"] } },
     },
@@ -30,7 +33,7 @@ for (const [version, methods] of Object.entries(cases)) {
   for (const error of result.errors ?? []) {
     if (error.severity === "error") throw new Error(error.formattedMessage);
   }
-  const artifact = result.contracts["VersionMath.sol"].VersionMath.evm;
+  const artifact = result.contracts[contract + ".sol"][contract].evm;
   const code = Buffer.from(artifact.deployedBytecode.object, "hex");
   const evm = await createEVM();
   for (const [name, expected] of Object.entries(methods)) {

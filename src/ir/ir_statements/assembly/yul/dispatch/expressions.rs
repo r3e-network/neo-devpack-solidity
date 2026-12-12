@@ -139,6 +139,13 @@ pub(crate) fn lower_yul_function_call_as_expression(
     ctx: &mut LoweringContext,
     instructions: &mut Vec<Instruction>,
 ) -> bool {
+    if let Some(ok) = functions::call(call, 1, state, ctx, instructions) {
+        return ok;
+    }
+    let Some(ordered) = functions::ordered(call, state, ctx, instructions) else {
+        return false;
+    };
+    let call = ordered.as_ref();
     let name = call.id.name.as_str();
     match name {
         "call" => word_call::encoded(&call.arguments, state, ctx, instructions)

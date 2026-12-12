@@ -1146,3 +1146,30 @@ fn assembly_logs_on_neoxp() {
         }
     }
 }
+
+#[test]
+#[ignore = "requires neo-solc and neoxp"]
+fn yul_functions_on_neoxp() {
+    let cases: std::collections::BTreeMap<String, u64> =
+        serde_json::from_str(include_str!("fixtures/solidity_compat/yul_cases.json")).unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let prefix = work.path().join("YulFunctions");
+    let status = Command::new(resolve_neo_solc())
+        .arg(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/solidity_compat/YulFunctions.sol"),
+        )
+        .args(["-O2", "-o"])
+        .arg(&prefix)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let node = NeoxpEnv::deploy(&prefix.with_extension("nef"));
+    for (name, expected) in cases {
+        assert_eq!(
+            node.invoke_value(&name, &[]),
+            expected.to_string(),
+            "{name}"
+        );
+    }
+}

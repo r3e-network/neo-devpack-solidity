@@ -429,6 +429,7 @@ impl Module {
             .collect();
 
         let mut functions = Vec::new();
+        let mut yul_helpers = Vec::new();
         let mut constructor_indices = Vec::new();
         let mut deploy_metadata: Option<&FunctionMetadata> = None;
         let mut errors = Vec::new();
@@ -492,7 +493,8 @@ impl Module {
         plan.ready = true;
         for (method, first_pass) in pending {
             match first_pass.unwrap_or_else(|| lower(method, &mut plan)) {
-                Ok((function, mut function_warnings)) => {
+                Ok((function, mut helpers, mut function_warnings)) => {
+                    yul_helpers.append(&mut helpers);
                     if matches!(function.kind, FunctionKind::Constructor) {
                         constructor_indices.push(functions.len());
                     }
@@ -541,13 +543,18 @@ impl Module {
                 &storage_pointer_returning_fns,
                 &using_operator_bindings,
             ) {
-                Ok((function, mut deploy_warnings)) => {
+                Ok((function, mut helpers, mut deploy_warnings)) => {
+                    yul_helpers.append(&mut helpers);
                     functions.push(function);
                     warnings.append(&mut deploy_warnings);
                 }
                 Err(mut errs) => errors.append(&mut errs),
             }
         }
+
+        // Keep metadata and constructor indices stable. Helpers participate
+        // in reachability analysis but never enter the public manifest.
+        functions.extend(yul_helpers);
 
         // Never leave an unresolved template call or function pointer in
         // the emitted module. This also checks constructor/deploy bodies.

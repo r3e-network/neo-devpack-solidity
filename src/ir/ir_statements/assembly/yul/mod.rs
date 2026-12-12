@@ -31,7 +31,24 @@ pub(crate) fn lower_yul_block(
     ctx: &mut LoweringContext,
     instructions: &mut Vec<Instruction>,
 ) -> bool {
-    // Snapshot the instruction stream length so we can roll back on failure.
+    let snapshot = instructions.len();
+    let helpers = ctx.yul_helpers.len();
+    let loops = std::mem::take(&mut ctx.loop_stack);
+    let ok = lower_block(block, ctx, instructions)
+        && exits::propagate(ctx, helpers, instructions, snapshot);
+    ctx.loop_stack = loops;
+    if !ok {
+        instructions.truncate(snapshot);
+        ctx.yul_helpers.truncate(helpers);
+    }
+    ok
+}
+
+fn lower_block(
+    block: &solang_parser::pt::YulBlock,
+    ctx: &mut LoweringContext,
+    instructions: &mut Vec<Instruction>,
+) -> bool {
     let snapshot = instructions.len();
     if forwarded::returned_bytes(block, ctx, instructions).is_some() {
         return true;
@@ -72,23 +89,32 @@ pub(crate) fn lower_yul_block(
     } else if let Some(rest) = static_call::prefix(body, &mut state, ctx, instructions) {
         body = rest;
     }
-    for stmt in body {
-        if !lower_yul_statement(stmt, &mut state, ctx, instructions) {
-            // Roll back any partial IR so the enclosing caller can emit the
-            // legacy no-op warning without leaving orphan instructions.
-            instructions.truncate(snapshot);
-            return false;
-        }
+    if !lower_yul_block_stmts(body, &mut state, ctx, instructions) {
+        return false;
     }
 
     // Memory is block-local. Transient storage lives in the invocation's
     // static slots, so branches and internal calls need no map prelude.
     if let Some(mem_local) = state.memory_local {
+        if !state.uses_memory {
+            for op in &mut instructions[snapshot..] {
+                if *op == Instruction::LoadLocal(mem_local) {
+                    *op = Instruction::PushLiteral(LiteralValue::Null);
+                }
+            }
+            return true;
+        }
         instructions.splice(
             snapshot..snapshot,
             [
                 Instruction::PushLiteral(LiteralValue::Integer(BigInt::from(YUL_MEMORY_BYTES))),
                 Instruction::NewBuffer,
+                // Solidity initializes the 32-byte free memory word at
+                // 0x40 to 0x80. The scratch buffer starts zero-filled.
+                Instruction::Dup,
+                Instruction::PushLiteral(LiteralValue::int(0x5f)),
+                Instruction::PushLiteral(LiteralValue::int(0x80)),
+                Instruction::ArraySet,
                 Instruction::StoreLocal(mem_local),
             ],
         );
@@ -106,8 +132,11 @@ pub(crate) const YUL_MEMORY_BYTES: u64 = 256;
 /// memory buffer (lazily allocated on first mstore/mload) and a map of yul
 /// variable names to NeoVM local slots.
 pub(crate) struct YulLoweringState {
+    function_scopes: Vec<std::rc::Rc<functions::Scope>>,
+    leave_target: Option<usize>,
     linear: bool,
     memory_local: Option<usize>,
+    uses_memory: bool,
     yul_locals: std::collections::HashMap<String, usize>,
     /// Local variables holding an address field's slot on a straight-line path.
     address_slots: std::collections::HashSet<String>,
@@ -116,8 +145,11 @@ pub(crate) struct YulLoweringState {
 impl YulLoweringState {
     pub(crate) fn new() -> Self {
         Self {
+            function_scopes: Vec::new(),
+            leave_target: None,
             linear: false,
             memory_local: None,
+            uses_memory: false,
             yul_locals: std::collections::HashMap::new(),
             address_slots: std::collections::HashSet::new(),
         }
@@ -128,6 +160,13 @@ impl YulLoweringState {
     /// in `lower_yul_block` after the whole body has been lowered so the
     /// allocation always sits before the first use.
     pub(crate) fn ensure_memory(&mut self, ctx: &mut LoweringContext) -> usize {
+        self.uses_memory = true;
+        self.memory_handle(ctx)
+    }
+
+    // The hidden argument is shared by all reachable helpers. Delay
+    // allocating a buffer until we see an actual memory instruction.
+    fn memory_handle(&mut self, ctx: &mut LoweringContext) -> usize {
         if let Some(slot) = self.memory_local {
             return slot;
         }
@@ -137,24 +176,13 @@ impl YulLoweringState {
     }
 }
 
-/// Lower a slice of yul statements with the standard "stop on first
-/// failure" semantics. Used by the `Block`, `If`, `For` (init / body /
-/// post), and `Switch` (case body, default body) arms of
-/// `lower_yul_statement` — six sites that previously inlined the same
-/// `for s in stmts { if !lower_yul_statement(s, …) { return false; } }`
-/// loop. Returns `true` iff every statement lowered successfully.
 fn lower_yul_block_stmts(
     stmts: &[solang_parser::pt::YulStatement],
     state: &mut YulLoweringState,
     ctx: &mut LoweringContext,
     instructions: &mut Vec<Instruction>,
 ) -> bool {
-    for s in stmts {
-        if !lower_yul_statement(s, state, ctx, instructions) {
-            return false;
-        }
-    }
-    true
+    functions::scope(stmts, state, ctx, instructions, |_, _, _| true)
 }
 
 /// Lower a yul 2-arg arithmetic / bitwise call (`add`/`sub`/`mul` and
@@ -187,8 +215,10 @@ mod arrays;
 mod buffers;
 mod dispatch;
 pub(crate) use dispatch::*;
+mod exits;
 mod forwarded;
 mod forwarded_dynamic;
+mod functions;
 pub(crate) use forwarded::forward_solidity;
 mod linear;
 mod logs;

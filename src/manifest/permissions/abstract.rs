@@ -21,8 +21,8 @@ pub(crate) fn apply_instruction(
 ) -> Result<(), ()> {
     use ir::Instruction::{
         Abort, AbortMsg, ArrayGet, ArraySet, BinaryOp, BitwiseNot, CallBuiltin, CallFunction,
-        CallIndirect, Convert, Drop, Dup, EmitEvent, EmitEventByName, EndTry, GetSize, HasKey,
-        IsType, Jump, JumpIf, Label, LoadLocal, LoadMappingElement, LoadParameter,
+        CallIndirect, Convert, Depth, Drop, Dup, EmitEvent, EmitEventByName, EndTry, GetSize,
+        HasKey, IsType, Jump, JumpIf, Label, LoadLocal, LoadMappingElement, LoadParameter,
         LoadRuntimeValue, LoadState, LoadStorageDynamic, LoadStructArrayElement, LoadStructField,
         LoadStructFieldMappingElement, LoadTransientMap, LogicalNot, MemCpy, NewArray, NewBuffer,
         PushFunctionOffset, PushLiteral, Return, ReturnDefault, ReturnVoid, ReverseItems,
@@ -230,6 +230,7 @@ pub(crate) fn apply_instruction(
         JumpIf { .. } => {
             pop_value(&mut state.stack)?;
         }
+        Depth => state.stack.push(AbstractValue::Unknown),
         Dup => {
             let value = state
                 .stack

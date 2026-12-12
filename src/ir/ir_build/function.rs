@@ -35,7 +35,7 @@ impl Function {
         library_storage_bodies: &HashMap<(String, usize), LibraryStorageBody>,
         storage_pointer_returning_fns: &HashMap<String, String>,
         using_operator_bindings: &[(String, String, Option<String>)],
-    ) -> Result<(Self, Vec<crate::solidity::Diagnostic>), Vec<IrDiagnostic>> {
+    ) -> Result<LoweredFunction, Vec<IrDiagnostic>> {
         let parameters: Vec<ValueType> = metadata
             .parameters
             .iter()
@@ -96,6 +96,7 @@ impl Function {
         );
 
         ctx.dialect = contract.dialect;
+        ctx.yul_namespace = format!("{}:{}", metadata.neo_name, parameters.len());
         ctx.forwarding = Some(forwarding);
         ctx.using_libraries = using_libraries;
         for (index, param) in metadata.parameters.iter().enumerate() {
@@ -353,6 +354,7 @@ impl Function {
 
         let local_count = ctx.local_count;
         let warnings = std::mem::take(&mut ctx.warnings);
+        let helpers = std::mem::take(&mut ctx.yul_helpers);
         drop(ctx);
 
         Ok((
@@ -367,6 +369,7 @@ impl Function {
                 basic_blocks: vec![BasicBlock { instructions }],
                 local_count,
             },
+            helpers,
             warnings,
         ))
     }

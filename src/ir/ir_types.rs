@@ -50,6 +50,9 @@ pub struct Function {
     pub local_count: u16,
 }
 
+/// A Solidity method, private Yul routines reachable from its body, and diagnostics.
+pub(crate) type LoweredFunction = (Function, Vec<Function>, Vec<crate::solidity::Diagnostic>);
+
 impl Function {
     /// Check if this is a constructor
     pub fn is_constructor(&self) -> bool {
@@ -167,6 +170,8 @@ pub enum RuntimeValue {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Instruction {
     Drop(ValueType),
+    /// NeoVM DEPTH - current size of the evaluation stack.
+    Depth,
     /// NeoVM DUP - duplicate the top stack item
     Dup,
     /// NeoVM SWAP - swap the top two stack items

@@ -379,6 +379,7 @@ pub(crate) fn emit_ir_function(
                 ir::Instruction::Throw => {
                     local.push(OpCode::THROW.byte());
                 }
+                ir::Instruction::Depth => local.push(OpCode::DEPTH.byte()),
                 ir::Instruction::Dup => {
                     local.push(OpCode::DUP.byte());
                 }

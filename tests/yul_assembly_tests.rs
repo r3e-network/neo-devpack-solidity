@@ -303,3 +303,94 @@ fn yul_address_slot_preserves_high_bit_and_hash160_width() {
     assert!(ok, "{exc:?}");
     assert_eq!(rd.first(), Some(&42));
 }
+
+#[test]
+fn yul_functions_match_solc() {
+    let cases: std::collections::BTreeMap<String, u64> =
+        serde_json::from_str(include_str!("fixtures/solidity_compat/yul_cases.json")).unwrap();
+    let src = include_str!("fixtures/solidity_compat/YulFunctions.sol");
+    let mut failures = Vec::new();
+    for level in [0, 2] {
+        let art = &compile_contracts(src, false, level).unwrap()[0];
+        assert!(
+            !art.warnings
+                .iter()
+                .any(|w| w.message.contains("compiled as no-op")),
+            "{:?}",
+            art.warnings
+        );
+        assert!(!art.manifest.to_string().contains("#yul:"));
+        for (name, expected) in &cases {
+            let mut rt = NeoRuntime::new(RuntimeConfig::default()).unwrap();
+            let r = rt
+                .call_method(&art.bytecode, &art.tokens, &art.manifest, name, &[])
+                .unwrap();
+            let value = num_bigint::BigUint::from_bytes_le(&r.return_data);
+            if !r.success || value != (*expected).into() {
+                failures.push(format!(
+                    "{name} -O{level}: got {value}, expected {expected}, fault {:?}",
+                    r.exception
+                ));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn unsupported_yul_helper_rolls_back_only_its_own_block() {
+    let src = r#"pragma solidity ^0.8.24;
+        contract C {
+            function f() external pure returns (uint n) {
+                assembly {
+                    function increment(x) -> y { y := add(x, 1) }
+                    n := increment(4)
+                }
+                assembly {
+                    function overwrite() -> y { y := 33 }
+                    function unknown() -> y { y := create2(0, 0, 0, 0) }
+                    n := overwrite()
+                    n := unknown()
+                }
+                assembly {
+                    function unused() -> y { y := create2(0, 0, 0, 0) }
+                    function increment(x) -> y { y := add(x, 2) }
+                    n := increment(n)
+                }
+            }
+        }"#;
+    let art = &compile_contracts(src, false, 2).unwrap()[0];
+    assert_eq!(
+        art.warnings
+            .iter()
+            .filter(|w| w.message.contains("compiled as no-op"))
+            .count(),
+        1
+    );
+    let (ok, data, exc) = compile_and_run(src, "f", &[]);
+    assert!(ok, "{exc:?}");
+    assert_eq!(num_bigint::BigUint::from_bytes_le(&data), 7u32.into());
+}
+
+#[test]
+fn helper_variables_and_loop_targets_stay_in_their_own_frames() {
+    for bad in [
+        "function f() -> y { y := outside } n := f()",
+        "function f() -> y { y := n } n := f()",
+        "let v := 4 function f() -> y { y := v } n := f()",
+        "function f() { break } for {} 1 {} { f() }",
+        "{ function f() -> y { y := 2 } } n := f()",
+        "function f() -> y { y := 4 } let a, b := f()",
+        "function f(x) -> y { y := x } n := f()",
+        "for { let i := 0 } lt(i, 3) { i := add(i, 1) } {} n := i",
+    ] {
+        let src = format!("pragma solidity ^0.8.24; contract C {{function run(uint outside) external pure returns(uint n) {{ assembly {{ {bad} }} }} }}");
+        let art = &compile_contracts(&src, false, 2).unwrap()[0];
+        assert!(
+            art.warnings
+                .iter()
+                .any(|w| w.message.contains("compiled as no-op")),
+            "{bad}"
+        );
+    }
+}

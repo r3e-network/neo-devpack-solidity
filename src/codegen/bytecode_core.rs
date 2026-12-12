@@ -176,20 +176,30 @@ pub(crate) fn generate_contract_bytecode(
         VisibilityKind::Internal | VisibilityKind::Private => 1,
     });
 
-    for method in metadata.methods.iter_mut() {
-        // Constructors without bodies are not emitted as standalone NeoVM methods.
-        // They are only relevant when called from an injected `_deploy`.
-        if matches!(method.kind, FunctionKind::Constructor) && method.body.is_none() {
-            continue;
-        }
-
-        let method_name = method.neo_name.clone();
-        let ir_function = function_map
-            .get(method_name.as_str())
-            .copied()
-            .ok_or_else(|| {
-                format!("internal compiler error: missing IR for method '{method_name}'")
+    // Private Yul functions have no Solidity metadata or manifest entry.
+    // Emit them through the same checked path, including all nested fixups.
+    let methods = metadata
+        .methods
+        .iter_mut()
+        .filter(|m| !matches!(m.kind, FunctionKind::Constructor) || m.body.is_some())
+        .map(|m| {
+            let name = m.neo_name.as_str();
+            let function = function_map.get(name).copied().ok_or_else(|| {
+                format!("internal compiler error: missing IR for method '{name}'")
             })?;
+            Ok((function, Some(m)))
+        });
+    let helpers = ir_module
+        .functions
+        .iter()
+        .filter(|f| f.name.starts_with("#yul:"))
+        .map(|f| Ok::<_, String>((f, None)));
+    for item in methods.chain(helpers) {
+        let (ir_function, method) = item?;
+        let method_name = &ir_function.name;
+        let arity = method
+            .as_ref()
+            .map_or(ir_function.parameters.len(), |m| m.parameters.len());
 
         // NeoVM's `INITSLOT` encodes the local-slot count as a single byte, and
         // LDLOC/STLOC index the same 0..=255 range. A function with more than 255
@@ -206,10 +216,9 @@ pub(crate) fn generate_contract_bytecode(
         // INITSLOT's `args` operand and LDARG/STARG indices share the same
         // 0..=255 byte range, so >255 parameters would silently truncate the
         // operand (as local_count above) and miscompile — fail loudly instead.
-        if method.parameters.len() > u8::MAX as usize {
+        if arity > u8::MAX as usize {
             return Err(format!(
-                "function '{method_name}' has {} parameters, exceeding NeoVM's 255-argument limit",
-                method.parameters.len()
+                "function '{method_name}' has {arity} parameters, exceeding NeoVM's 255-argument limit"
             ));
         }
 
@@ -220,13 +229,15 @@ pub(crate) fn generate_contract_bytecode(
             .sum();
 
         let offset = bytecode.len() as u32;
-        method.offset = offset;
-        if matches!(
-            method.visibility,
-            VisibilityKind::Public | VisibilityKind::External
-        ) || method.name == "_deploy"
-        {
-            bytecode.extend_from_slice(&prelude);
+        if let Some(method) = method {
+            method.offset = offset;
+            if matches!(
+                method.visibility,
+                VisibilityKind::Public | VisibilityKind::External
+            ) || method.name == "_deploy"
+            {
+                bytecode.extend_from_slice(&prelude);
+            }
         }
         offset_map.insert(method_name.clone(), bytecode.len() as u32);
 
@@ -237,7 +248,7 @@ pub(crate) fn generate_contract_bytecode(
         }
 
         let (function_bytes, patches, token_patches) =
-            emit_ir_function(ir_function, ir_module, method.parameters.len(), use_callt)?;
+            emit_ir_function(ir_function, ir_module, arity, use_callt)?;
         let base_position = bytecode.len();
         bytecode.extend_from_slice(&function_bytes);
 

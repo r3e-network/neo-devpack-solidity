@@ -1,0 +1,14 @@
+{
+  "factorial": 720,
+  "mutual": 11,
+  "tuples": 72,
+  "nested": 14,
+  "memoryOrder": 4243,
+  "scopes": 13,
+  "exitChain": 132,
+  "exitZero": 0,
+  "resumeAfterLeave": 85,
+  "exitFromExpression": 37,
+  "ordinaryTuple": 1,
+  "transientWord": 92
+}
