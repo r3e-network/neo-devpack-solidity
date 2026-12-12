@@ -182,6 +182,10 @@ pub(crate) fn lower_yul_function_call_as_expression(
             if let Some(ok) = arrays::struct_word(&call.arguments[0], state, ctx, instructions) {
                 return ok;
             }
+            if let Some(array) = arrays::header(&call.arguments[0], state, ctx) {
+                instructions.extend([array, Instruction::GetSize]);
+                return true;
+            }
             if state.memory_local.is_none() && ctx.yul_input_words > 0 {
                 if let Some(i) = arrays::input_index(&call.arguments[0], ctx.yul_input_words) {
                     instructions.extend([

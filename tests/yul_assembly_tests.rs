@@ -898,3 +898,34 @@ contract C {
     assert!(ok, "{exc:?}");
     assert_eq!(i64::from_le_bytes(rd[..8].try_into().unwrap()), 42);
 }
+
+#[test]
+fn yul_memory_array_length_shrinks_aliases_and_rejects_growth() {
+    let src = r#"pragma solidity ^0.8.24;
+contract C {
+    function trim(uint[] memory values, uint used) internal pure returns (uint afterSize) {
+        assembly {
+            mstore(values, used)
+            afterSize := mload(values)
+        }
+    }
+    function run(uint used) external pure returns (uint) {
+        uint[] memory values = new uint[](4);
+        values[0] = 9;
+        uint[] memory other = values;
+        uint beforeSize;
+        assembly { beforeSize := mload(other) }
+        uint current = trim(values, used);
+        uint first = used == 0 ? 0 : other[0];
+        return beforeSize * 1000 + current * 100 + other.length * 10 + first;
+    }
+}"#;
+    for (n, expect) in [(4, 4449u64), (2, 4229), (0, 4000)] {
+        let (ok, bytes, err) = compile_and_run(src, "run", &[StackItem::Integer(n)]);
+        assert!(ok, "trim to {n} failed: {err:?}");
+        assert_eq!(num_bigint::BigUint::from_bytes_le(&bytes), expect.into());
+    }
+    for n in [5, -1] {
+        assert!(!compile_and_run(src, "run", &[StackItem::Integer(n)]).0);
+    }
+}

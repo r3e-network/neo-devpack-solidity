@@ -103,6 +103,7 @@ pub(crate) fn generate_contract_bytecode(
         println!("  • Using optimizer level {}", optimizer_level.min(3));
     }
 
+    let storage_calls = StorageCalls::select(ir_module, optimizer_level, use_callt);
     let mut bytecode = Vec::new();
     let (shared, stack_helpers) = if optimizer_level >= 2 {
         shared_stack_operations(ir_module, use_callt)
@@ -218,6 +219,8 @@ pub(crate) fn generate_contract_bytecode(
         .iter()
         .filter(|f| {
             f.name.starts_with("#yul:")
+                || f.name == ir::STRING_ERROR
+                || f.name.starts_with("#storage:")
                 || f.name.starts_with("#create2:")
                 || f.name.starts_with("#new:")
         })
@@ -309,7 +312,7 @@ pub(crate) fn generate_contract_bytecode(
             ir_function,
             ir_module,
             arity,
-            use_callt,
+            storage_calls,
             optimizer_level,
             &shared,
             callbacks,
@@ -382,7 +385,7 @@ pub(crate) fn generate_contract_bytecode(
             &helper,
             ir_module,
             helper.parameters.len(),
-            use_callt,
+            storage_calls,
             optimizer_level,
             &HashMap::new(),
             false,
@@ -400,6 +403,7 @@ pub(crate) fn generate_contract_bytecode(
         bytecode.extend(bytes);
     }
 
+    KeyOp::helpers(&mut bytecode, &mut offset_map, &call_fixups);
     for fixup in call_fixups {
         if let Some(target_offset) = offset_map.get(&fixup.target) {
             let bytes = match fixup.kind {

@@ -74,6 +74,20 @@ Assigning a calldata slice's `.offset` and `.length` together in either order le
 
 The compiler recognizes a free-memory pointer loaded from `0x40`, followed by a declared interface selector and up to three contiguous address or uint256 ABI words. For the zero-value CALL pattern used by GPv2SafeERC20, the output buffer is empty and the failure branch copies and reverts with the full return data. The next internal helper can inspect the actual result, including a false word or an empty response. The declared interface must match the receiver. Arbitrary payloads, memory layouts and partial error forwarding are outside this pattern.
 
+## Trimming dynamic memory arrays
+
+Solidity libraries sometimes allocate space for every candidate, write the retained items to the front, then shrink the result in assembly. For a typed dynamic memory array, `mload(items)` reads its current element count and `mstore(items, used)` removes trailing elements in place. References to the same array see the new length.
+
+```solidity
+function prefix(uint256[] memory items, uint256 used) internal pure returns (uint256[] memory) {
+    require(used <= items.length);
+    assembly { mstore(items, used) }
+    return items;
+}
+```
+
+The new length must be between zero and the current length. Expansion faults, including an attempt to restore discarded elements. Removing elements costs work proportional to the number removed. This behavior applies to dynamic memory arrays, excluding fixed arrays, bytes, storage pointers and calldata views.
+
 ## Fixed memory arrays and modular exponentiation
 
 A named return such as `returns (uint256[2] memory point)` starts with two zeroes, so assembly helpers and Solidity assignments can write either coordinate. Nested fixed arrays of static primitive elements allocate a separate array for each row.

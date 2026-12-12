@@ -275,6 +275,9 @@ pub(crate) fn lower_yul_function_call_as_statement(
             if call.arguments.len() != 2 {
                 return false;
             }
+            if let Some(array) = arrays::header(&call.arguments[0], state, ctx) {
+                return arrays::trim(array, &call.arguments[1], state, ctx, instructions);
+            }
             if let Some(ok) = arrays::indirect(
                 &call.arguments[0],
                 Some(&call.arguments[1]),

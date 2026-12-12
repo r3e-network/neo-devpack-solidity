@@ -97,9 +97,13 @@ impl Function {
 
         ctx.dialect = contract.dialect;
         ctx.yul_namespace = format!("{}:{}", metadata.neo_name, parameters.len());
+        forwarding.current_sites.clear();
         ctx.forwarding = Some(forwarding);
         ctx.using_libraries = using_libraries;
         for (index, param) in metadata.parameters.iter().enumerate() {
+            if param.ty.ends_with("[]") && param.storage.as_deref() == Some("memory") {
+                ctx.dynamic_memory_params.insert(index);
+            }
             let ty = param.ty.rsplit('.').next().unwrap_or(&param.ty);
             if ctx.is_address_owner(ty) {
                 ctx.param_address_owners.insert(index, ty.to_string());
@@ -356,6 +360,12 @@ impl Function {
         let warnings = std::mem::take(&mut ctx.warnings);
         let helpers = std::mem::take(&mut ctx.yul_helpers);
         drop(ctx);
+        if let Some(sites) = &mut forwarding.storage_sites {
+            sites.insert(
+                metadata.neo_name.clone(),
+                std::mem::take(&mut forwarding.current_sites),
+            );
+        }
 
         Ok((
             Self {

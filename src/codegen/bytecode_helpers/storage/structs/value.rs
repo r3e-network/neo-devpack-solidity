@@ -4,8 +4,7 @@ use crate::opcode::OpCode;
 pub(crate) fn emit_load_struct_value_from_slot(
     bytecode: &mut Vec<u8>,
     fields: &[ir::StructField],
-    use_callt: bool,
-    token_patches: &mut Vec<MethodTokenPatch>,
+    patches: &mut StoragePatches,
 ) {
     // Stack before: [base_slot]
     // Stack after:  [struct_array]
@@ -28,22 +27,15 @@ pub(crate) fn emit_load_struct_value_from_slot(
             push_data(bytecode, &field.key);
             bytecode.push(OpCode::SWAP.byte()); // SWAP -> [base_slot, out_array, field_key, base_slot]
             bytecode.push(OpCode::CAT.byte());
-            emit_native_contract_call(
-                bytecode,
-                ir::NativeContract::CryptoLib,
-                "keccak256",
-                1,
-                use_callt,
-                token_patches,
-            );
+            KeyOp::Hash.emit(bytecode, patches);
 
             // Stack: [base_slot, out_array, field_slot]
             match &field.ty {
                 ValueType::Struct { fields, .. } => {
-                    emit_load_struct_value_from_slot(bytecode, fields, use_callt, token_patches);
+                    emit_load_struct_value_from_slot(bytecode, fields, patches);
                 }
                 ValueType::Array(element) => {
-                    emit_load_array_at_slot(bytecode, element, use_callt, token_patches);
+                    emit_load_array_at_slot(bytecode, element, patches);
                 }
                 _ => {
                     emit_syscall(bytecode, "System.Storage.GetContext");
@@ -69,8 +61,7 @@ pub(crate) fn emit_load_struct_value_from_slot(
 pub(crate) fn emit_store_struct_value_to_slot(
     bytecode: &mut Vec<u8>,
     fields: &[ir::StructField],
-    use_callt: bool,
-    token_patches: &mut Vec<MethodTokenPatch>,
+    patches: &mut StoragePatches,
 ) {
     // Stack before: [base_slot, struct_array]
     // Stack after:  []
@@ -88,14 +79,7 @@ pub(crate) fn emit_store_struct_value_to_slot(
         push_data(bytecode, &field.key);
         bytecode.push(OpCode::SWAP.byte());
         bytecode.push(OpCode::CAT.byte());
-        emit_native_contract_call(
-            bytecode,
-            ir::NativeContract::CryptoLib,
-            "keccak256",
-            1,
-            use_callt,
-            token_patches,
-        );
+        KeyOp::Hash.emit(bytecode, patches);
 
         // Stack: [base_slot, struct_array, field_slot]
         // Extract field_value = struct_array[field_index]
@@ -105,10 +89,10 @@ pub(crate) fn emit_store_struct_value_to_slot(
 
         match &field.ty {
             ValueType::Struct { fields, .. } => {
-                emit_store_struct_value_to_slot(bytecode, fields, use_callt, token_patches);
+                emit_store_struct_value_to_slot(bytecode, fields, patches);
             }
             ValueType::Array(element) => {
-                emit_store_array_at_slot(bytecode, Some(element), use_callt, token_patches);
+                emit_store_array_at_slot(bytecode, Some(element), patches);
             }
             _ => {
                 // Store expects [value, key, context], so swap to put value on top of the slot.
@@ -127,12 +111,7 @@ pub(crate) fn emit_store_struct_value_to_slot(
 /// Materialize an array when copying an entire struct into memory. An
 /// individual .length read still loads just the field slot. The base and
 /// index survive nested copies on the evaluation stack.
-fn emit_load_array_at_slot(
-    code: &mut Vec<u8>,
-    element: &ValueType,
-    use_callt: bool,
-    tokens: &mut Vec<MethodTokenPatch>,
-) {
+fn emit_load_array_at_slot(code: &mut Vec<u8>, element: &ValueType, tokens: &mut StoragePatches) {
     code.push(OpCode::DUP.byte());
     emit_syscall(code, "System.Storage.GetContext");
     emit_syscall(code, "System.Storage.Get");
@@ -158,25 +137,16 @@ fn emit_load_array_at_slot(
         OpCode::DUP.byte(),
     ]);
     // [slot, array, i, array, i, i] -> keccak256(serialize(i) || slot)
-    emit_serialize_key(code, &index_type, use_callt, tokens);
+    emit_serialize_key(code, &index_type, tokens);
     code.extend([
         OpCode::PUSH5.byte(),
         OpCode::PICK.byte(),
         OpCode::CAT.byte(),
     ]);
-    emit_native_contract_call(
-        code,
-        ir::NativeContract::CryptoLib,
-        "keccak256",
-        1,
-        use_callt,
-        tokens,
-    );
+    KeyOp::Hash.emit(code, tokens);
     match element {
-        ValueType::Struct { fields, .. } => {
-            emit_load_struct_value_from_slot(code, fields, use_callt, tokens)
-        }
-        ValueType::Array(inner) => emit_load_array_at_slot(code, inner, use_callt, tokens),
+        ValueType::Struct { fields, .. } => emit_load_struct_value_from_slot(code, fields, tokens),
+        ValueType::Array(inner) => emit_load_array_at_slot(code, inner, tokens),
         _ => {
             emit_syscall(code, "System.Storage.GetContext");
             emit_syscall(code, "System.Storage.Get");

@@ -762,3 +762,42 @@ contract C {{
         hex::encode(&ok_result.return_data)
     );
 }
+
+#[test]
+fn dynamic_errors_preserve_multibyte_lengths_and_padding() {
+    use neo_devpack_solidity::runtime::types::StackItem;
+    let source = r#"pragma solidity ^0.8.20;
+    contract Messages {
+        function check(string memory why) external pure { require(false, why); }
+        function fail(string memory why) external pure { revert(why); }
+    }"#;
+    for level in [0, 2, 3] {
+        let artifacts = neo_devpack_solidity::cli::compile_contracts(source, false, level).unwrap();
+        let art = &artifacts[0];
+        let mut rt = neo_devpack_solidity::runtime::NeoRuntime::new(Default::default()).unwrap();
+        for n in [0usize, 1, 31, 32, 33, 127, 128, 255, 256, 513] {
+            let message = vec![b'x'; n];
+            let mut expected = vec![0; 68 + n.div_ceil(32) * 32];
+            expected[..4].copy_from_slice(&[8, 0xc3, 0x79, 0xa0]);
+            expected[35] = 32;
+            expected[60..68].copy_from_slice(&(n as u64).to_be_bytes());
+            expected[68..68 + n].copy_from_slice(&message);
+            for method in ["check", "fail"] {
+                let result = rt
+                    .call_method(
+                        &art.bytecode,
+                        &art.tokens,
+                        &art.manifest,
+                        method,
+                        &[StackItem::byte_array(message.clone())],
+                    )
+                    .unwrap();
+                assert!(!result.success);
+                assert_eq!(
+                    result.return_data, expected,
+                    "{method} length {n}, O{level}"
+                );
+            }
+        }
+    }
+}

@@ -7,8 +7,7 @@ pub(crate) fn emit_load_struct_array_element(
     state_index: usize,
     key_types: &[ValueType],
     access: StructArrayElementAccess<'_>,
-    use_callt: bool,
-    token_patches: &mut Vec<MethodTokenPatch>,
+    patches: &mut StoragePatches,
 ) {
     // Stack before: [index, keyN, ..., key0]
     // Compute the base slot for the array length (struct field slot), then derive the element slot:
@@ -19,8 +18,7 @@ pub(crate) fn emit_load_struct_array_element(
         state_index,
         key_types,
         access.field_keys,
-        use_callt,
-        token_patches,
+        patches,
     );
 
     // Stack: [index, field_slot]
@@ -31,23 +29,15 @@ pub(crate) fn emit_load_struct_array_element(
             signed: false,
             bits: 256,
         },
-        use_callt,
-        token_patches,
+        patches,
     ); // -> [field_slot, index_bytes]
     bytecode.push(OpCode::SWAP.byte()); // SWAP -> [index_bytes, field_slot]
     bytecode.push(OpCode::CAT.byte());
-    emit_native_contract_call(
-        bytecode,
-        ir::NativeContract::CryptoLib,
-        "keccak256",
-        1,
-        use_callt,
-        token_patches,
-    );
+    KeyOp::Hash.emit(bytecode, patches);
 
     match access.element_type {
         ValueType::Struct { fields, .. } => {
-            emit_load_struct_value_from_slot(bytecode, fields, use_callt, token_patches);
+            emit_load_struct_value_from_slot(bytecode, fields, patches);
         }
         _ => {
             emit_syscall(bytecode, "System.Storage.GetContext");
@@ -63,8 +53,7 @@ pub(crate) fn emit_store_struct_array_element(
     state_index: usize,
     key_types: &[ValueType],
     access: StructArrayElementAccess<'_>,
-    use_callt: bool,
-    token_patches: &mut Vec<MethodTokenPatch>,
+    patches: &mut StoragePatches,
 ) {
     // Stack before: [value, index, keyN, ..., key0]
     emit_struct_field_slot(
@@ -73,8 +62,7 @@ pub(crate) fn emit_store_struct_array_element(
         state_index,
         key_types,
         access.field_keys,
-        use_callt,
-        token_patches,
+        patches,
     );
 
     // Stack: [value, index, field_slot]
@@ -85,24 +73,16 @@ pub(crate) fn emit_store_struct_array_element(
             signed: false,
             bits: 256,
         },
-        use_callt,
-        token_patches,
+        patches,
     ); // -> [value, field_slot, index_bytes]
     bytecode.push(OpCode::SWAP.byte()); // SWAP -> [value, index_bytes, field_slot]
     bytecode.push(OpCode::CAT.byte());
-    emit_native_contract_call(
-        bytecode,
-        ir::NativeContract::CryptoLib,
-        "keccak256",
-        1,
-        use_callt,
-        token_patches,
-    );
+    KeyOp::Hash.emit(bytecode, patches);
 
     match access.element_type {
         ValueType::Struct { fields, .. } => {
             bytecode.push(OpCode::SWAP.byte());
-            emit_store_struct_value_to_slot(bytecode, fields, use_callt, token_patches);
+            emit_store_struct_value_to_slot(bytecode, fields, patches);
         }
         _ => {
             emit_syscall(bytecode, "System.Storage.GetContext");

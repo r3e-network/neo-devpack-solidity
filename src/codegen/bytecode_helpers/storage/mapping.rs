@@ -32,20 +32,12 @@ pub(crate) fn canonical_key_convert_target(key_type: &ValueType) -> Option<ir::C
 pub(crate) fn emit_serialize_key(
     bytecode: &mut Vec<u8>,
     key_type: &ValueType,
-    use_callt: bool,
-    token_patches: &mut Vec<MethodTokenPatch>,
+    patches: &mut StoragePatches,
 ) {
     if let Some(target) = canonical_key_convert_target(key_type) {
         emit_convert(bytecode, target);
     }
-    emit_native_contract_call(
-        bytecode,
-        ir::NativeContract::StdLib,
-        "serialize",
-        1,
-        use_callt,
-        token_patches,
-    );
+    KeyOp::Serialize.emit(bytecode, patches);
 }
 
 pub(crate) fn emit_mapping_slot(
@@ -53,8 +45,7 @@ pub(crate) fn emit_mapping_slot(
     module: &ir::Module,
     state_index: usize,
     key_types: &[ValueType],
-    use_callt: bool,
-    token_patches: &mut Vec<MethodTokenPatch>,
+    patches: &mut StoragePatches,
 ) {
     // `state_index` is always an in-range index into `state_variables` (the IR
     // builder derives it from the same `state_index_map`). A miss would silently
@@ -74,28 +65,16 @@ pub(crate) fn emit_mapping_slot(
 
     push_data(bytecode, &base_slot);
 
-    emit_key_path(bytecode, key_types, use_callt, token_patches);
+    emit_key_path(bytecode, key_types, patches);
 }
 
-fn emit_key_path(
-    bytecode: &mut Vec<u8>,
-    key_types: &[ValueType],
-    use_callt: bool,
-    token_patches: &mut Vec<MethodTokenPatch>,
-) {
+fn emit_key_path(bytecode: &mut Vec<u8>, key_types: &[ValueType], patches: &mut StoragePatches) {
     for key_type in key_types {
         bytecode.push(OpCode::SWAP.byte()); // swap slot <-> key
-        emit_serialize_key(bytecode, key_type, use_callt, token_patches);
+        emit_serialize_key(bytecode, key_type, patches);
         bytecode.push(OpCode::SWAP.byte()); // swap key_bytes <-> slot
         bytecode.push(OpCode::CAT.byte()); // concatenate key and slot
-        emit_native_contract_call(
-            bytecode,
-            ir::NativeContract::CryptoLib,
-            "keccak256",
-            1,
-            use_callt,
-            token_patches,
-        );
+        KeyOp::Hash.emit(bytecode, patches);
     }
 }
 
@@ -105,8 +84,7 @@ pub(crate) fn emit_struct_field_slot(
     state_index: usize,
     key_types: &[ValueType],
     field_keys: &[ir::StorageFieldKey],
-    use_callt: bool,
-    token_patches: &mut Vec<MethodTokenPatch>,
+    patches: &mut StoragePatches,
 ) {
     // A field ahead of the first dynamic key has a constant address.
     // Compute exactly keccak256(field_key || slot) at compile time. Stop
@@ -128,30 +106,18 @@ pub(crate) fn emit_struct_field_slot(
         }
         push_data(bytecode, &slot);
     } else {
-        emit_mapping_slot(bytecode, module, state_index, &[], use_callt, token_patches);
+        emit_mapping_slot(bytecode, module, state_index, &[], patches);
     }
     let mut consumed = 0;
     for field in &field_keys[prefix..] {
-        emit_key_path(
-            bytecode,
-            &key_types[consumed..field.after_keys],
-            use_callt,
-            token_patches,
-        );
+        emit_key_path(bytecode, &key_types[consumed..field.after_keys], patches);
         consumed = field.after_keys;
         push_data(bytecode, &field.key);
         bytecode.push(OpCode::SWAP.byte()); // swap slot and field key bytes
         bytecode.push(OpCode::CAT.byte()); // concatenate
-        emit_native_contract_call(
-            bytecode,
-            ir::NativeContract::CryptoLib,
-            "keccak256",
-            1,
-            use_callt,
-            token_patches,
-        );
+        KeyOp::Hash.emit(bytecode, patches);
     }
-    emit_key_path(bytecode, &key_types[consumed..], use_callt, token_patches);
+    emit_key_path(bytecode, &key_types[consumed..], patches);
 }
 
 pub(crate) fn emit_load_mapping(
@@ -159,17 +125,9 @@ pub(crate) fn emit_load_mapping(
     module: &ir::Module,
     state_index: usize,
     key_types: &[ValueType],
-    use_callt: bool,
-    token_patches: &mut Vec<MethodTokenPatch>,
+    patches: &mut StoragePatches,
 ) {
-    emit_mapping_slot(
-        bytecode,
-        module,
-        state_index,
-        key_types,
-        use_callt,
-        token_patches,
-    );
+    emit_mapping_slot(bytecode, module, state_index, key_types, patches);
     emit_syscall(bytecode, "System.Storage.GetContext");
     emit_syscall(bytecode, "System.Storage.Get");
     if let Some(value_type) =
@@ -206,17 +164,9 @@ pub(crate) fn emit_store_mapping(
     module: &ir::Module,
     state_index: usize,
     key_types: &[ValueType],
-    use_callt: bool,
-    token_patches: &mut Vec<MethodTokenPatch>,
+    patches: &mut StoragePatches,
 ) {
-    emit_mapping_slot(
-        bytecode,
-        module,
-        state_index,
-        key_types,
-        use_callt,
-        token_patches,
-    );
+    emit_mapping_slot(bytecode, module, state_index, key_types, patches);
     emit_syscall(bytecode, "System.Storage.GetContext");
     emit_syscall(bytecode, "System.Storage.Put");
 }
@@ -226,21 +176,13 @@ pub(crate) fn emit_store_mapping_array_deep_copy(
     module: &ir::Module,
     state_index: usize,
     key_types: &[ValueType],
-    use_callt: bool,
-    token_patches: &mut Vec<MethodTokenPatch>,
+    patches: &mut StoragePatches,
 ) {
-    emit_mapping_slot(
-        bytecode,
-        module,
-        state_index,
-        key_types,
-        use_callt,
-        token_patches,
-    );
+    emit_mapping_slot(bytecode, module, state_index, key_types, patches);
     // `emit_mapping_slot` leaves `[array, slot]`; the helper below expects
     // `[slot, array]`.
     bytecode.push(OpCode::SWAP.byte());
-    emit_store_array_value_deep_copy(bytecode, use_callt, token_patches);
+    emit_store_array_value_deep_copy(bytecode, patches);
 }
 
 /// Task #205 — deep-copy a dynamic-array value into a storage slot so the
@@ -252,17 +194,15 @@ pub(crate) fn emit_store_mapping_array_deep_copy(
 /// Stack on exit:  `[...]`
 pub(crate) fn emit_store_array_value_deep_copy(
     bytecode: &mut Vec<u8>,
-    use_callt: bool,
-    token_patches: &mut Vec<MethodTokenPatch>,
+    patches: &mut StoragePatches,
 ) {
-    emit_store_array_at_slot(bytecode, None, use_callt, token_patches);
+    emit_store_array_at_slot(bytecode, None, patches);
 }
 
 pub(crate) fn emit_store_array_at_slot(
     bytecode: &mut Vec<u8>,
     element: Option<&ValueType>,
-    use_callt: bool,
-    token_patches: &mut Vec<MethodTokenPatch>,
+    patches: &mut StoragePatches,
 ) {
     bytecode.push(OpCode::DUP.byte()); // DUP -> [..., slot, array, array]
     bytecode.push(OpCode::SIZE.byte()); // SIZE -> [..., slot, array, length]
@@ -286,20 +226,12 @@ pub(crate) fn emit_store_array_at_slot(
             signed: false,
             bits: 256,
         },
-        use_callt,
-        token_patches,
+        patches,
     );
     bytecode.push(OpCode::PUSH3.byte());
     bytecode.push(OpCode::PICK.byte()); // PICK -> [..., slot, array, current, current_bytes, slot]
     bytecode.push(OpCode::CAT.byte());
-    emit_native_contract_call(
-        bytecode,
-        ir::NativeContract::CryptoLib,
-        "keccak256",
-        1,
-        use_callt,
-        token_patches,
-    );
+    KeyOp::Hash.emit(bytecode, patches);
 
     bytecode.push(OpCode::PUSH2.byte());
     bytecode.push(OpCode::PICK.byte()); // PICK -> [..., slot, array, current, element_slot, array]
@@ -309,11 +241,9 @@ pub(crate) fn emit_store_array_at_slot(
 
     match element {
         Some(ValueType::Struct { fields, .. }) => {
-            emit_store_struct_value_to_slot(bytecode, fields, use_callt, token_patches)
+            emit_store_struct_value_to_slot(bytecode, fields, patches)
         }
-        Some(ValueType::Array(inner)) => {
-            emit_store_array_at_slot(bytecode, Some(inner), use_callt, token_patches)
-        }
+        Some(ValueType::Array(inner)) => emit_store_array_at_slot(bytecode, Some(inner), patches),
         _ => {
             bytecode.push(OpCode::SWAP.byte());
             emit_syscall(bytecode, "System.Storage.GetContext");
@@ -352,13 +282,12 @@ pub(crate) struct StructFieldMappingSlot<'a> {
     pub(crate) key_types: &'a [ValueType],
     pub(crate) field_keys: &'a [ir::StorageFieldKey],
     pub(crate) trailing_key_types: &'a [ValueType],
-    pub(crate) use_callt: bool,
 }
 
 pub(crate) fn emit_struct_field_mapping_slot(
     bytecode: &mut Vec<u8>,
     slot: &StructFieldMappingSlot<'_>,
-    token_patches: &mut Vec<MethodTokenPatch>,
+    patches: &mut StoragePatches,
 ) {
     emit_struct_field_slot(
         bytecode,
@@ -366,23 +295,15 @@ pub(crate) fn emit_struct_field_mapping_slot(
         slot.state_index,
         slot.key_types,
         slot.field_keys,
-        slot.use_callt,
-        token_patches,
+        patches,
     );
     // Stack now: [trailing_keyN, ..., trailing_key0, field_slot].
     for key_type in slot.trailing_key_types {
         bytecode.push(OpCode::SWAP.byte()); // swap slot <-> key
-        emit_serialize_key(bytecode, key_type, slot.use_callt, token_patches);
+        emit_serialize_key(bytecode, key_type, patches);
         bytecode.push(OpCode::SWAP.byte()); // swap key_bytes <-> slot
         bytecode.push(OpCode::CAT.byte());
-        emit_native_contract_call(
-            bytecode,
-            ir::NativeContract::CryptoLib,
-            "keccak256",
-            1,
-            slot.use_callt,
-            token_patches,
-        );
+        KeyOp::Hash.emit(bytecode, patches);
     }
 }
 
@@ -390,9 +311,9 @@ pub(crate) fn emit_load_struct_field_mapping_element(
     bytecode: &mut Vec<u8>,
     slot: &StructFieldMappingSlot<'_>,
     value_type: &ValueType,
-    token_patches: &mut Vec<MethodTokenPatch>,
+    patches: &mut StoragePatches,
 ) {
-    emit_struct_field_mapping_slot(bytecode, slot, token_patches);
+    emit_struct_field_mapping_slot(bytecode, slot, patches);
     emit_syscall(bytecode, "System.Storage.GetContext");
     emit_syscall(bytecode, "System.Storage.Get");
     emit_coerce_storage_value(bytecode, value_type);
@@ -401,9 +322,9 @@ pub(crate) fn emit_load_struct_field_mapping_element(
 pub(crate) fn emit_store_struct_field_mapping_element(
     bytecode: &mut Vec<u8>,
     slot: &StructFieldMappingSlot<'_>,
-    token_patches: &mut Vec<MethodTokenPatch>,
+    patches: &mut StoragePatches,
 ) {
-    emit_struct_field_mapping_slot(bytecode, slot, token_patches);
+    emit_struct_field_mapping_slot(bytecode, slot, patches);
     emit_syscall(bytecode, "System.Storage.GetContext");
     emit_syscall(bytecode, "System.Storage.Put");
 }

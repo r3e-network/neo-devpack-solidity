@@ -7,8 +7,7 @@ pub(crate) fn emit_load_struct_field(
     state_index: usize,
     key_types: &[ValueType],
     field: StructFieldAccess<'_>,
-    use_callt: bool,
-    token_patches: &mut Vec<MethodTokenPatch>,
+    patches: &mut StoragePatches,
 ) {
     emit_struct_field_slot(
         bytecode,
@@ -16,13 +15,12 @@ pub(crate) fn emit_load_struct_field(
         state_index,
         key_types,
         field.field_keys,
-        use_callt,
-        token_patches,
+        patches,
     );
 
     match field.ty {
         ValueType::Struct { fields, .. } => {
-            emit_load_struct_value_from_slot(bytecode, fields, use_callt, token_patches);
+            emit_load_struct_value_from_slot(bytecode, fields, patches);
         }
         _ => {
             emit_syscall(bytecode, "System.Storage.GetContext");
@@ -38,8 +36,7 @@ pub(crate) fn emit_store_struct_field(
     state_index: usize,
     key_types: &[ValueType],
     field: StructFieldAccess<'_>,
-    use_callt: bool,
-    token_patches: &mut Vec<MethodTokenPatch>,
+    patches: &mut StoragePatches,
 ) {
     emit_struct_field_slot(
         bytecode,
@@ -47,13 +44,12 @@ pub(crate) fn emit_store_struct_field(
         state_index,
         key_types,
         field.field_keys,
-        use_callt,
-        token_patches,
+        patches,
     );
     match field.ty {
         ValueType::Struct { fields, .. } => {
             bytecode.push(OpCode::SWAP.byte()); // SWAP -> [slot, value]
-            emit_store_struct_value_to_slot(bytecode, fields, use_callt, token_patches);
+            emit_store_struct_value_to_slot(bytecode, fields, patches);
         }
         _ => {
             emit_syscall(bytecode, "System.Storage.GetContext");

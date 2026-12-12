@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Share repeated Solidity storage library bodies and dynamic storage key calls at `-O2` and `-O3`. Keep argument evaluation in the caller and preserve independent keys, slots and return values.
+- Emit one ABI encoder per contract for dynamic `Error(string)` messages and support in-place Yul length reduction of dynamic memory arrays.
+- Exercise the original Aave V3 Pool and L2Pool on Neo Express and EthereumJS with local test assets. Both pools now fit direct Neo N3 deployment scripts with their provider constructor argument.
+
 - Deploy concrete Solidity children using `new Child(args)` and `new Child{salt: s}(args)` on Neo N3. Each instance has its own script, constructor, manifest and storage. Use the returned Neo hash. Deployment requires zero value.
 - Execute linked NEFs and callbacks in the local runtime, distinguish missing storage from empty bytes and restore child storage and registrations on rollback. Add shared EVM and Neo factory cases and a nested OpenZeppelin 5.4.0 ProxyAdmin constructor check.
 

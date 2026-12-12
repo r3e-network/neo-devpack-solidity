@@ -8,6 +8,7 @@ import json
 from pathlib import Path
 import tempfile
 
+from check_aave_market import check_markets
 from check_pool_callbacks import check_callbacks, check_factory, create_chain, probe_helpers
 from check_openzeppelin_compat import MAX_TRANSACTION_SCRIPT_BYTES, deployment_script_size, script_size
 
@@ -197,6 +198,8 @@ def verify(compiler, modules, work, config=None):
         return {"hash160": address}
 
     fixtures = Path(__file__).resolve().parents[1] / "tests/fixtures/solidity_compat"
+    if mode == "market":
+        return check_markets(compiler, modules, work, run, xp, fixtures, level, callt)
     if mode == "proxy":
         return check_proxy_constructor(compiler, modules, work, run, xp, fixtures, level, callt)
     if mode == "factory":
@@ -253,6 +256,8 @@ def main():
     parser.add_argument("compiler", type=Path)
     parser.add_argument("cache", type=Path)
     modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--market-matrix", dest="mode", action="store_const", const="market",
+                       help="exercise original Aave V3 markets, deposit, supply, withdrawal and reserve removal")
     modes.add_argument("--proxy-matrix", dest="mode", action="store_const", const="proxy",
                        help="exercise nested ProxyAdmin construction using the OpenZeppelin 5.4.0 package cache")
     modes.add_argument("--factory-matrix", dest="mode", action="store_const", const="factory",
@@ -274,7 +279,7 @@ def main():
             return verify(compiler, modules, Path(work), config)
 
     if args.mode:
-        levels = (2, 3) if args.mode == "manager" else range(4)
+        levels = (2, 3) if args.mode in ("manager", "market") else range(4)
         configs = [(level, callt, args.mode) for callt in (False, True) for level in levels]
         with ThreadPoolExecutor(max_workers=4) as pool:
             results = [row for group in pool.map(check, configs) for row in group]

@@ -36,6 +36,18 @@ pub(crate) struct ForwardingPlan {
     pub(crate) calldata_views: Vec<ValueType>,
     pub(crate) deferred: bool,
     pub(crate) ready: bool,
+    pub(crate) storage_sites: Option<HashMap<String, Vec<StorageSite>>>,
+    pub(crate) current_sites: Vec<StorageSite>,
+}
+
+/// Labels enclose the inlined body only. Argument and key evaluation stay
+/// in the caller. The virtual-local boundary separates inputs from temps.
+#[derive(Clone, Copy)]
+pub(crate) struct StorageSite {
+    pub(crate) entry: usize,
+    pub(crate) exit: usize,
+    pub(crate) first_local: usize,
+    pub(crate) result: bool,
 }
 
 pub(crate) struct LoweringContext<'a> {
@@ -202,6 +214,7 @@ pub(crate) struct LoweringContext<'a> {
     pub(crate) literal_payloads: HashMap<usize, ([u8; 4], crate::solidity::ExternalMethod)>,
     /// Fixed-size memory arrays have no leading length word in EVM memory.
     pub(crate) fixed_memory_lengths: HashMap<usize, usize>,
+    pub(crate) dynamic_memory_params: std::collections::HashSet<usize>,
     /// A selector alone does not identify the return type. Keep the
     /// declared interface for bytes4 locals initialized by T.f.selector.
     pub(crate) selector_owners: HashMap<usize, String>,
@@ -352,6 +365,7 @@ impl<'a> LoweringContext<'a> {
             call_data_locals: HashMap::new(),
             literal_payloads: HashMap::new(),
             fixed_memory_lengths: HashMap::new(),
+            dynamic_memory_params: Default::default(),
             selector_owners: HashMap::new(),
             using_libraries: &[],
             forwarding: None,

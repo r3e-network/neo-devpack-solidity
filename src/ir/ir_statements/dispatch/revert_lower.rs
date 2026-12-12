@@ -337,44 +337,93 @@ pub(crate) fn emit_error_string_envelope_throw(
     ctx: &mut LoweringContext,
     instructions: &mut Vec<Instruction>,
 ) -> bool {
-    let selector = revert_error_selector("Error", &["string".to_string()]);
     let pre_len = instructions.len();
-    instructions.push(Instruction::PushLiteral(LiteralValue::ByteArray(
-        selector.to_vec(),
-    )));
-    if let Some(ok) =
-        lower_abi_encode_args_direct_from_slice(std::slice::from_ref(arg), ctx, instructions)
-    {
-        if ok {
-            instructions.push(Instruction::CallBuiltin {
-                builtin: BuiltinCall::BytesConcat,
-                arg_count: 2,
-            });
-            instructions.push(Instruction::Throw);
-            return true;
-        }
+    if !lower_expression(arg, ctx, instructions) {
+        instructions.truncate(pre_len);
+        return false;
     }
-    instructions.truncate(pre_len);
-
-    if lower_expression(arg, ctx, instructions) {
-        let mut arg_instrs = instructions.split_off(pre_len);
-        instructions.push(Instruction::PushLiteral(LiteralValue::ByteArray(
-            selector.to_vec(),
-        )));
-        instructions.append(&mut arg_instrs);
-        instructions.push(Instruction::CallBuiltin {
-            builtin: BuiltinCall::AbiEncode,
+    instructions.extend([
+        Instruction::CallFunction {
+            name: STRING_ERROR.to_string(),
             arg_count: 1,
-        });
-        instructions.push(Instruction::CallBuiltin {
-            builtin: BuiltinCall::BytesConcat,
-            arg_count: 2,
-        });
-        instructions.push(Instruction::Throw);
-        return true;
+        },
+        Instruction::Throw,
+    ]);
+    true
+}
+
+/// Encode the same ABI layout as a literal Error(string), using a fresh
+/// zero-filled buffer. A NeoVM item size fits in a u32. Write its length
+/// into the low four bytes of the 32-byte big-endian length word.
+pub(crate) const STRING_ERROR: &str = "#error:string";
+
+pub(crate) fn string_error_encoder() -> Function {
+    use Instruction::{
+        ArraySet, BinaryOp, Convert, GetSize, LoadLocal, LoadParameter, MemCpy, NewBuffer,
+        PushLiteral, Return, StoreLocal,
+    };
+    let int = |n: u32| PushLiteral(LiteralValue::int(n));
+    let mut instructions = vec![
+        LoadParameter(0),
+        GetSize,
+        StoreLocal(0),
+        LoadLocal(0),
+        int(31),
+        BinaryOp(BinaryOperator::Add),
+        int(32),
+        BinaryOp(BinaryOperator::Div),
+        int(32),
+        BinaryOp(BinaryOperator::Mul),
+        int(68),
+        BinaryOp(BinaryOperator::Add),
+        NewBuffer,
+        StoreLocal(1),
+        LoadLocal(1),
+        int(0),
+        PushLiteral(LiteralValue::ByteArray(
+            revert_envelope_selector(b"Error(string)").to_vec(),
+        )),
+        int(0),
+        int(4),
+        MemCpy,
+        LoadLocal(1),
+        int(35),
+        int(32),
+        ArraySet,
+    ];
+    for byte in 0..4 {
+        instructions.extend([
+            LoadLocal(1),
+            int(67 - byte),
+            LoadLocal(0),
+            int(byte * 8),
+            BinaryOp(BinaryOperator::Shr),
+            int(255),
+            BinaryOp(BinaryOperator::BitAnd),
+            ArraySet,
+        ]);
     }
-    instructions.truncate(pre_len);
-    false
+    instructions.extend([
+        LoadLocal(1),
+        int(68),
+        LoadParameter(0),
+        int(0),
+        LoadLocal(0),
+        MemCpy,
+        LoadLocal(1),
+        Convert {
+            target: ConvertTarget::ByteArray,
+        },
+        Return,
+    ]);
+    Function {
+        name: STRING_ERROR.to_string(),
+        kind: FunctionKind::Regular,
+        parameters: vec![ValueType::String],
+        returns: vec![ValueType::ByteArray { fixed_len: None }],
+        basic_blocks: vec![BasicBlock { instructions }],
+        local_count: 2,
+    }
 }
 
 pub(crate) fn lower_revert_statement(

@@ -239,7 +239,7 @@ fn compile_metadata(
         .iter()
         .any(|m| matches!(m.kind, FunctionKind::Constructor) && !m.parameters.is_empty());
 
-    let (mut ir_module, ir_warnings) = ir::Module::from_contract_with_warnings(&metadata)
+    let (mut ir_module, ir_warnings) = ir::Module::lower_contract(&metadata, optimizer_level >= 2)
         .map_err(CompileError::from_ir_diagnostics)?;
     warnings.extend(ir_warnings);
     if factory_child {

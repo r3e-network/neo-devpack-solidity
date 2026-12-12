@@ -355,6 +355,8 @@ pub enum Instruction {
     /// NeoVM REVERSEITEMS opcode: reverse an Array/Buffer in place.
     /// Note: consumes one reference and does not push it back.
     ReverseItems,
+    /// Consume an array reference and discard its final element in place.
+    ArrayPop,
     BitwiseNot,
     /// NeoVM NOT (0xAA) — logical boolean negation.
     /// Pops one value, pushes `!value.is_truthy()`.

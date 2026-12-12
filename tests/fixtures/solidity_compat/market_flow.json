@@ -1,0 +1,13 @@
+[
+  {"method":"run","mode":0,"amount":0,"error":"26","balance":1000},
+  {"method":"run","mode":0,"amount":100,"expected":900,"balance":900},
+  {"method":"run","mode":1,"amount":25,"expected":875,"balance":875},
+  {"method":"run","mode":2,"amount":126,"error":"32","balance":875},
+  {"method":"run","mode":2,"amount":35,"expected":35,"balance":910},
+  {"method":"run","mode":2,"amount":90,"expected":90,"balance":1000},
+  {"method":"packed","mode":0,"amount":0,"error":"26","balance":1000},
+  {"method":"packed","mode":0,"amount":183,"expected":817,"balance":817},
+  {"method":"packed","mode":1,"amount":184,"error":"32","balance":817},
+  {"method":"packed","mode":1,"amount":25,"expected":25,"balance":842},
+  {"method":"packed","mode":1,"amount":"340282366920938463463374607431768211455","expected":158,"balance":1000}
+]

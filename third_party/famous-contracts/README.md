@@ -20,7 +20,7 @@ Use a new directory for the first run. Omit `--prepare` to reuse it offline.
 
 ```sh
 cargo build --release --locked --bin neo-solc
-python scripts/check_famous_dependencies.py target/release/neo-solc target/famous-cache --prepare --min-passed 91 --min-nef-fit 91 --min-tx-fit 89 --min-script-fit 88 --max-skipped-assembly 21 --max-skipped-functions 37 --fail-on-runtime-trap > target/famous-check.json
+python scripts/check_famous_dependencies.py target/release/neo-solc target/famous-cache --prepare --min-passed 91 --min-nef-fit 91 --min-tx-fit 91 --min-script-fit 91 --max-skipped-assembly 21 --max-skipped-functions 35 --fail-on-runtime-trap > target/famous-check.json
 ```
 
 The script checks the SHA-256 digests of the package tarballs listed in
@@ -46,7 +46,7 @@ images up to 131,070 bytes. `belowTransactionLimit` counts images smaller
 than 102,400 bytes before manifest, arguments, framing and witnesses.
 The separate `withinDeploymentScriptLimit` count measures a direct invocation
 with a compact manifest and no constructor arguments against 65,535 bytes.
-Both default and `--callt` builds produce 91 in-limit NEFs and 88 direct
+Both default and `--callt` builds produce 91 in-limit NEFs and 91 direct
 scripts within this bound. Constructor data increases the direct script size.
 The `--fail-on-runtime-trap` gate covers unresolved overloads. Check each
 entry for separate `lowLevelTrap`, `unavailableCall` and `skippedAssembly`
@@ -54,7 +54,7 @@ warnings. These report unsupported call paths or assembly in the compilation
 including imported sources, even when the path is never executed.
 Keep its results separate from the vendored-only smoke test.
 
-The two compilation modes currently report skipped assembly in 21 entries and low-level call traps in 24 entries. Eight entries appear in both groups. The check covers imported code too. Use `--max-skipped-assembly 21` to enforce the entry count. The `--max-skipped-functions 37` limit counts each distinct function name once per entry, so adding another skipped function to an already affected contract also counts. Use `--baseline PATH --fail-on-new-skipped-assembly` to detect new skipped functions in entries that both compilers produced.
+The two compilation modes currently report skipped assembly in 21 entries and low-level call traps in 24 entries. Eight entries appear in both groups. The check covers imported code too. Use `--max-skipped-assembly 21` to enforce the entry count. The `--max-skipped-functions 35` limit counts each distinct function name once per entry, so adding another skipped function to an already affected contract also counts. Use `--baseline PATH --fail-on-new-skipped-assembly` to detect new skipped functions in entries that both compilers produced.
 
 ## Reference checks for library behavior
 
@@ -173,10 +173,23 @@ This creates a temporary local chain, funds a test account and executes the
 scripts produced by `-O2 --callt --format deploy`. It checks HALT and the
 return value of a getter at each expected contract hash. In addition to
 the five entries above it covers Aave Pool and L2Pool, Chainlink AutomationRegistry2_3
-and its upstream LogicC implementation. The two Aave pools and the registry
-require compressed scripts. The constructor values are synthetic. A local
+and its upstream LogicC implementation. The constructor values are synthetic. A local
 test feed supplies decimals and LogicC supplies configuration directly.
 The production LogicA to LogicB to LogicC delegatecall path is outside this test.
+
+### Aave V3 market replay
+
+Run this after preparing the pinned cache. Each build uses a separate local chain for each pool.
+
+```sh
+python scripts/check_famous_deployments.py target/release/neo-solc target/famous-cache --market-matrix
+```
+
+The replay deploys the original PoolAddressesProvider, Pool and L2Pool with `-O2` and `-O3`, with and without CALLT. All eight pool deployments use direct scripts, including one provider address. At `-O2` the scripts are 57,613 and 61,905 bytes by default, or 57,043 and 61,335 bytes with CALLT. The compiler uses the source filename as the NEF source label in this test.
+
+The [test contracts](../../tests/fixtures/solidity_compat/MarketProbe.sol) provide a configurator, test currency, receipt token, zero interest rates and no outstanding debt. The replay checks initialization, fees, reserve indexes and the encoded address list after removing the first and last reserves. It verifies supply and withdrawal events, four balances after every operation and the error codes for rejected requests. L2Pool also receives packed calls, including withdrawal of the entire remaining deposit.
+
+The EthereumJS reference in `check_famous_math.mjs` links the original Aave libraries and runs the same [operation sequence](../../tests/fixtures/solidity_compat/market_flow.json). The checks cover direct implementations. They do not exercise proxies, borrowing, liquidation or a live oracle.
 
 ## Broader evaluations
 

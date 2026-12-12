@@ -91,6 +91,76 @@ fn int(n: u64) -> Instruction {
     Instruction::PushLiteral(LiteralValue::Integer(n.into()))
 }
 
+/// The first word of a dynamic memory array is its length. Fixed arrays,
+/// calldata views, storage aliases and Yul scratch pointers have no such header.
+pub(super) fn header(
+    addr: &Expr,
+    state: &YulLoweringState,
+    ctx: &LoweringContext,
+) -> Option<Instruction> {
+    let name = variable(addr)?;
+    if state.yul_locals.contains_key(name) || ctx.storage_alias(name).is_some() {
+        return None;
+    }
+    if let Some(&i) = ctx.param_index_map.get(name) {
+        return ctx
+            .dynamic_memory_params
+            .contains(&i)
+            .then_some(Instruction::LoadParameter(i));
+    }
+    let i = ctx.resolve_local(name)?;
+    (matches!(ctx.local_type(i), Some(ValueType::Array(_)))
+        && !ctx.fixed_memory_lengths.contains_key(&i))
+    .then_some(Instruction::LoadLocal(i))
+}
+
+/// Solidity libraries trim preallocated results with mstore(array, used).
+/// Mutate the shared VM array so aliases observe the same length. A length
+/// beyond the currently allocated elements has no equivalent VM storage.
+pub(super) fn trim(
+    array: Instruction,
+    value: &Expr,
+    state: &mut YulLoweringState,
+    ctx: &mut LoweringContext,
+    out: &mut Vec<Instruction>,
+) -> bool {
+    use Instruction::{
+        Abort, ArrayPop, BinaryOp, GetSize, Jump, JumpIf, Label, LoadLocal, StoreLocal,
+    };
+    if !lower_yul_expression(value, state, ctx, out) {
+        return false;
+    }
+    let head = ctx.next_label();
+    let end = ctx.next_label();
+    let valid = ctx.next_label();
+    let size = ctx.allocate_local(format!("#array_length:{head}"), None);
+    out.extend([
+        StoreLocal(size),
+        LoadLocal(size),
+        int(0),
+        BinaryOp(BinaryOperator::Lt),
+        LoadLocal(size),
+        array.clone(),
+        GetSize,
+        BinaryOp(BinaryOperator::Gt),
+        BinaryOp(BinaryOperator::BitOr),
+        JumpIf { target: valid },
+        Abort,
+        Label(valid),
+        Label(head),
+        array.clone(),
+        GetSize,
+        LoadLocal(size),
+        BinaryOp(BinaryOperator::Gt),
+        JumpIf { target: end },
+        array,
+        ArrayPop,
+        Jump { target: head },
+        Label(end),
+    ]);
+    true
+}
+
 /// add(array, 32) points at element zero. Reuse an existing handle for
 /// aliases of the same array, so independently computed end - begin works.
 pub(super) fn begin(

@@ -73,6 +73,16 @@ fn inline_library_storage_call(
         return false;
     }
 
+    let entry = ctx
+        .forwarding
+        .as_ref()
+        .is_some_and(|p| p.storage_sites.is_some())
+        .then(|| {
+            let entry = ctx.next_label();
+            instructions.push(Instruction::Label(entry));
+            (entry, usize::from(ctx.local_count))
+        });
+
     // Step 2: hide any caller-parameter names that collide with the library
     // parameter names, so the body's `v` resolves to our local, not the
     // caller's `LoadParameter(…)`.
@@ -154,6 +164,14 @@ fn inline_library_storage_call(
     instructions.push(Instruction::Label(end_label));
     if let Some(slot) = ret_slot {
         instructions.push(Instruction::LoadLocal(slot));
+    }
+    if let (Some((entry, first_local)), Some(plan)) = (entry, ctx.forwarding.as_mut()) {
+        plan.current_sites.push(crate::ir::StorageSite {
+            entry,
+            exit: end_label,
+            first_local,
+            result: ret_slot.is_some(),
+        });
     }
     ctx.exit_scope();
     ctx.storage_aliases = outer_aliases;

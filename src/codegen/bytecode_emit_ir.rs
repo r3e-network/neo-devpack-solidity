@@ -9,13 +9,19 @@ pub(crate) fn emit_ir_function(
     function: &ir::Function,
     module: &ir::Module,
     nominal_arg_count: usize,
-    use_callt: bool,
+    storage_calls: StorageCalls,
     optimizer_level: u8,
     shared: &HashMap<&ir::Instruction, String>,
     callbacks: bool,
 ) -> EmitIrOutput {
     use std::{collections::HashMap, convert::TryFrom};
 
+    let use_callt = storage_calls == StorageCalls::Tokens;
+    let mut storage = StoragePatches {
+        mode: storage_calls,
+        calls: Vec::new(),
+        tokens: Vec::new(),
+    };
     let mut local = Vec::new();
     // INITSLOT's `args` operand is the number of evaluation-stack items the
     // method pops into its argument slots, which must equal the number of
@@ -104,25 +110,11 @@ pub(crate) fn emit_ir_function(
                 ir::Instruction::LoadMappingElement {
                     state_index,
                     key_types,
-                } => emit_load_mapping(
-                    &mut local,
-                    module,
-                    *state_index,
-                    key_types,
-                    use_callt,
-                    &mut token_patches,
-                ),
+                } => emit_load_mapping(&mut local, module, *state_index, key_types, &mut storage),
                 ir::Instruction::StoreMappingElement {
                     state_index,
                     key_types,
-                } => emit_store_mapping(
-                    &mut local,
-                    module,
-                    *state_index,
-                    key_types,
-                    use_callt,
-                    &mut token_patches,
-                ),
+                } => emit_store_mapping(&mut local, module, *state_index, key_types, &mut storage),
                 ir::Instruction::StoreArrayDeepCopy {
                     state_index,
                     key_types,
@@ -131,8 +123,7 @@ pub(crate) fn emit_ir_function(
                     module,
                     *state_index,
                     key_types,
-                    use_callt,
-                    &mut token_patches,
+                    &mut storage,
                 ),
                 ir::Instruction::StorageSlot {
                     state_index,
@@ -144,8 +135,7 @@ pub(crate) fn emit_ir_function(
                     *state_index,
                     key_types,
                     field_keys,
-                    use_callt,
-                    &mut token_patches,
+                    &mut storage,
                 ),
                 ir::Instruction::LoadStructField {
                     state_index,
@@ -162,8 +152,7 @@ pub(crate) fn emit_ir_function(
                         field_keys: field_keys.as_slice(),
                         ty: field_type,
                     },
-                    use_callt,
-                    &mut token_patches,
+                    &mut storage,
                 ),
                 ir::Instruction::StoreStructField {
                     state_index,
@@ -180,8 +169,7 @@ pub(crate) fn emit_ir_function(
                         field_keys: field_keys.as_slice(),
                         ty: field_type,
                     },
-                    use_callt,
-                    &mut token_patches,
+                    &mut storage,
                 ),
                 ir::Instruction::LoadStructArrayElement {
                     state_index,
@@ -197,8 +185,7 @@ pub(crate) fn emit_ir_function(
                         field_keys: field_keys.as_slice(),
                         element_type,
                     },
-                    use_callt,
-                    &mut token_patches,
+                    &mut storage,
                 ),
                 ir::Instruction::StoreStructArrayElement {
                     state_index,
@@ -214,8 +201,7 @@ pub(crate) fn emit_ir_function(
                         field_keys: field_keys.as_slice(),
                         element_type,
                     },
-                    use_callt,
-                    &mut token_patches,
+                    &mut storage,
                 ),
                 ir::Instruction::LoadStructFieldMappingElement {
                     state_index,
@@ -230,13 +216,12 @@ pub(crate) fn emit_ir_function(
                         key_types,
                         field_keys: field_keys.as_slice(),
                         trailing_key_types,
-                        use_callt,
                     };
                     emit_load_struct_field_mapping_element(
                         &mut local,
                         &slot,
                         value_type,
-                        &mut token_patches,
+                        &mut storage,
                     )
                 }
                 ir::Instruction::StoreStructFieldMappingElement {
@@ -251,9 +236,8 @@ pub(crate) fn emit_ir_function(
                         key_types,
                         field_keys: field_keys.as_slice(),
                         trailing_key_types,
-                        use_callt,
                     };
-                    emit_store_struct_field_mapping_element(&mut local, &slot, &mut token_patches)
+                    emit_store_struct_field_mapping_element(&mut local, &slot, &mut storage)
                 }
                 ir::Instruction::LoadRuntimeValue(value) => {
                     emit_load_runtime_value(&mut local, value, use_callt, &mut token_patches)
@@ -392,6 +376,9 @@ pub(crate) fn emit_ir_function(
                 ir::Instruction::Substr => {
                     local.push(OpCode::SUBSTR.byte());
                 }
+                ir::Instruction::ArrayPop => {
+                    local.extend([OpCode::POPITEM.byte(), OpCode::DROP.byte()]);
+                }
                 ir::Instruction::ReverseItems => {
                     local.push(OpCode::REVERSEITEMS.byte());
                 }
@@ -459,6 +446,8 @@ pub(crate) fn emit_ir_function(
         }
     }
 
+    call_patches.extend(storage.calls);
+    token_patches.extend(storage.tokens);
     // Select short local branches against the original offsets. Removing
     // bytes between a branch and its target can only reduce the distance.
     // Never scan the payload of a literal for opcodes.
@@ -622,7 +611,7 @@ pub(crate) fn append_default_value(bytecode: &mut Vec<u8>, value_type: &ValueTyp
     }
 }
 
-fn emit_shared_call(code: &mut Vec<u8>, patches: &mut Vec<CallPatch>, target: &str) {
+pub(crate) fn emit_shared_call(code: &mut Vec<u8>, patches: &mut Vec<CallPatch>, target: &str) {
     code.push(OpCode::CALL_L.byte());
     patches.push(CallPatch {
         position: code.len(),

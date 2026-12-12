@@ -4,6 +4,13 @@ impl Module {
     pub fn from_contract_with_warnings(
         metadata: &ContractMetadata,
     ) -> Result<(Self, Vec<crate::solidity::Diagnostic>), Vec<IrDiagnostic>> {
+        Self::lower_contract(metadata, false)
+    }
+
+    pub(crate) fn lower_contract(
+        metadata: &ContractMetadata,
+        share_storage: bool,
+    ) -> Result<(Self, Vec<crate::solidity::Diagnostic>), Vec<IrDiagnostic>> {
         let mut state_variables: Vec<StateVariable> = metadata
             .state_variables
             .iter()
@@ -453,7 +460,10 @@ impl Module {
                 &using_operator_bindings,
             )
         };
-        let mut plan = ForwardingPlan::default();
+        let mut plan = ForwardingPlan {
+            storage_sites: share_storage.then(HashMap::new),
+            ..Default::default()
+        };
         let mut pending = Vec::new();
         for method in metadata.methods.iter() {
             if method.name == "_deploy" {
@@ -542,6 +552,14 @@ impl Module {
         // Keep metadata and constructor indices stable. Helpers participate
         // in reachability analysis but never enter the public manifest.
         functions.extend(yul_helpers);
+        if functions
+            .iter()
+            .flat_map(|f| &f.basic_blocks)
+            .flat_map(|b| &b.instructions)
+            .any(|op| matches!(op, Instruction::CallFunction {name, ..} if name == STRING_ERROR))
+        {
+            functions.push(string_error_encoder());
+        }
 
         // Never leave an unresolved template call or function pointer in
         // the emitted module. This also checks constructor/deploy bodies.
@@ -567,6 +585,9 @@ impl Module {
             return Err(errors);
         }
 
+        if let Some(sites) = plan.storage_sites {
+            super::shared_storage::outline(&mut functions, sites);
+        }
         discard_unused_return_data(&mut functions);
         for function in &mut functions {
             super::local_slots::compact(function);

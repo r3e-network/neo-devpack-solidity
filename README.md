@@ -114,6 +114,8 @@ For reproducible scans of **unmodified OpenZeppelin 5.4.0 and 5.6.1 sources**, s
 [OpenZeppelin compatibility and local chain checks](docs/solidity/openzeppelin-compatibility.md).
 For older projects, see [pragma selection, arithmetic and legacy contract checks](docs/solidity/legacy-compatibility.md).
 
+The [pinned upstream checks](third_party/famous-contracts/README.md#aave-v3-market-replay) compile 91 of 92 entries at `-O2`. All 91 fit the direct deployment script limit before constructor data in both calling modes. The remaining source is the abstract Uniswap V4 ProtocolFees base. The separate Aave replay includes constructor data and exercises deposits and withdrawals on the original Pool and L2Pool with local test tokens.
+
 To demonstrate compiler capability on widely used upstream contracts (OpenZeppelin, Aave, Safe, Uniswap, Chainlink), run:
 
 ```bash

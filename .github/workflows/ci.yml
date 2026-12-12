@@ -260,12 +260,15 @@ jobs:
       - name: Check vendored entries with their pinned import trees
         if: matrix.oz == '5.6.1'
         run: |
-          python3 scripts/check_famous_dependencies.py "$NEO_SOLC" "$RUNNER_TEMP/famous" --prepare --min-passed 91 --min-nef-fit 91 --min-tx-fit 89 --min-script-fit 88 --max-skipped-assembly 21 --max-skipped-functions 37 --fail-on-runtime-trap
-          python3 scripts/check_famous_dependencies.py "$NEO_SOLC" "$RUNNER_TEMP/famous" --callt --min-passed 91 --min-nef-fit 91 --min-script-fit 88 --max-skipped-assembly 21 --max-skipped-functions 37 --fail-on-runtime-trap
+          python3 scripts/check_famous_dependencies.py "$NEO_SOLC" "$RUNNER_TEMP/famous" --prepare --min-passed 91 --min-nef-fit 91 --min-tx-fit 91 --min-script-fit 91 --max-skipped-assembly 21 --max-skipped-functions 35 --fail-on-runtime-trap
+          python3 scripts/check_famous_dependencies.py "$NEO_SOLC" "$RUNNER_TEMP/famous" --callt --min-passed 91 --min-nef-fit 91 --min-script-fit 91 --max-skipped-assembly 21 --max-skipped-functions 35 --fail-on-runtime-trap
           echo "NEO_SOL_FAMOUS_INSTALL_DIR=$RUNNER_TEMP/famous/node_modules" >> "$GITHUB_ENV"
       - name: Deploy unmodified upstream contracts on an isolated Neo Express chain
         if: matrix.oz == '5.6.1'
         run: python3 scripts/check_famous_deployments.py "$NEO_SOLC" "$RUNNER_TEMP/famous"
+      - name: Exercise the original Aave Pool and L2Pool with and without CALLT at O2 and O3
+        if: matrix.oz == '5.6.1'
+        run: python3 scripts/check_famous_deployments.py "$NEO_SOLC" "$RUNNER_TEMP/famous" --market-matrix
       - name: Check transfers and callbacks across all optimization and CALLT modes
         if: matrix.oz == '5.6.1'
         run: python3 scripts/check_famous_deployments.py "$NEO_SOLC" "$RUNNER_TEMP/famous" --transfer-matrix
