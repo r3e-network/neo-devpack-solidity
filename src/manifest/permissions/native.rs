@@ -297,7 +297,8 @@ pub(crate) fn collect_native_permissions(
                             "keccak256",
                         );
                     }
-                    ir::Instruction::LoadStructField { key_types, .. }
+                    ir::Instruction::StorageSlot { key_types, .. }
+                    | ir::Instruction::LoadStructField { key_types, .. }
                     | ir::Instruction::StoreStructField { key_types, .. } => {
                         // Struct field storage slots always require at least one keccak256
                         // (base slot + field key). If the struct is nested under a mapping,

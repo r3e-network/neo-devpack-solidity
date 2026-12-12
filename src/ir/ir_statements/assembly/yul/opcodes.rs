@@ -295,26 +295,23 @@ pub(super) fn literal_word(value_expr: &solang_parser::pt::YulExpression) -> Opt
     }
 }
 
-/// Encode the source word once, then copy it into the same address space
-/// used by mload. Typed memory buffers do not contain a length prefix.
-pub(crate) fn lower_yul_mstore(
-    offset_expr: &solang_parser::pt::YulExpression,
+/// Encode a Yul value as the same big-endian word for memory and log topics.
+pub(super) fn encode_word(
     value_expr: &solang_parser::pt::YulExpression,
     state: &mut YulLoweringState,
     ctx: &mut LoweringContext,
     out: &mut Vec<Instruction>,
 ) -> bool {
-    use Instruction::{
-        BinaryOp, Convert, Drop, Dup, GetSize, JumpIf, Label, LoadLocal, MemCpy, StoreLocal,
-    };
+    use Instruction::{BinaryOp, Convert, Dup, JumpIf, Label};
     let int = |n: u32| Instruction::PushLiteral(LiteralValue::Integer(n.into()));
     let literal = literal_word(value_expr);
-    let width = arrays::variable(value_expr)
+    let ty = arrays::variable(value_expr)
         .filter(|name| !state.yul_locals.contains_key(*name))
-        .and_then(|name| match ctx.variable_type(name) {
-            Some(ValueType::ByteArray { fixed_len }) => fixed_len,
-            _ => None,
-        });
+        .and_then(|name| ctx.variable_type(name));
+    let width = match ty {
+        Some(ValueType::ByteArray { fixed_len }) => fixed_len,
+        _ => None,
+    };
     if let Some(mut bytes) = literal {
         if bytes.len() > 32 {
             return false;
@@ -327,7 +324,11 @@ pub(crate) fn lower_yul_mstore(
         }
         // Fixed bytes are left-aligned. Integers need big-endian encoding.
         if width != Some(32) {
-            if width.is_none() {
+            if ty == Some(ValueType::Address) {
+                out.push(Convert {
+                    target: ConvertTarget::ByteArray,
+                });
+            } else if width.is_none() {
                 // A negative NeoVM integer has a minimal signed LE encoding.
                 // Extend it with ones before reversing it into the EVM word.
                 let positive = ctx.next_label();
@@ -352,6 +353,23 @@ pub(crate) fn lower_yul_mstore(
             }
             coerce_to_fixed_bytes(32, width.is_none(), ctx, out);
         }
+    }
+    true
+}
+
+/// Encode the source word once, then copy it into the same address space
+/// used by mload. Typed memory buffers do not contain a length prefix.
+pub(crate) fn lower_yul_mstore(
+    offset_expr: &solang_parser::pt::YulExpression,
+    value_expr: &solang_parser::pt::YulExpression,
+    state: &mut YulLoweringState,
+    ctx: &mut LoweringContext,
+    out: &mut Vec<Instruction>,
+) -> bool {
+    use Instruction::{BinaryOp, Drop, Dup, GetSize, JumpIf, Label, LoadLocal, MemCpy, StoreLocal};
+    let int = |n: u32| Instruction::PushLiteral(LiteralValue::Integer(n.into()));
+    if !encode_word(value_expr, state, ctx, out) {
+        return false;
     }
     let id = ctx.next_label();
     let word = ctx.allocate_local(format!("__mstore_word_{id}"), None);

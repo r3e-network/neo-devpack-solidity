@@ -531,3 +531,75 @@ contract C {
         "distinct-shape struct overloads must compile, got err"
     );
 }
+
+#[test]
+fn yul_transfer_reads_indexed_addresses_and_unindexed_data() {
+    let src = r#"pragma solidity ^0.8.24;
+    contract Token {
+        event Transfer(address indexed from, address indexed to, uint256 amount);
+        bytes32 constant SIG=keccak256("Transfer(address,address,uint256)");
+        function run(address to) external {
+            assembly {
+                mstore(0, 123)
+                log3(0, 32, SIG, 0, to)
+            }
+        }
+    }"#;
+    let to = [0xe1; 20];
+    for level in [0, 2] {
+        let art = &compile_contracts(src, false, level).unwrap()[0];
+        let mut rt = NeoRuntime::new(RuntimeConfig::default()).unwrap();
+        let r = rt
+            .call_method(
+                &art.bytecode,
+                &art.tokens,
+                &art.manifest,
+                "run",
+                &[StackItem::byte_array(to.to_vec())],
+            )
+            .unwrap();
+        assert!(r.success, "{:?}", r.exception);
+        assert_eq!(r.logs.len(), 1);
+        assert_eq!(r.logs[0].topics[0], b"Transfer");
+        let state = decode_state(&r.logs[0].data);
+        assert!(is_null(&state[0]));
+        assert_eq!(state_bytes(&state[1]), to);
+        assert_eq!(state_int(&state[2]), 123);
+    }
+}
+
+#[test]
+fn yul_logs_preserve_topics_data_and_avoid_declared_names() {
+    let src = include_str!("fixtures/solidity_compat/AssemblyLogs.sol");
+    for level in [0, 2] {
+        let art = &compile_contracts(src, false, level).unwrap()[0];
+        let events = art.manifest["abi"]["events"].as_array().unwrap();
+        for (name, n) in [
+            ("Ping", 3),
+            ("Log2", 2),
+            ("_Log2", 3),
+            ("Log0", 1),
+            ("Log1", 2),
+            ("Log4", 5),
+        ] {
+            let event = events
+                .iter()
+                .find(|e| e["name"] == name)
+                .unwrap_or_else(|| panic!("{name} not in {events:?}"));
+            assert_eq!(event["parameters"].as_array().unwrap().len(), n);
+        }
+        let mut rt = NeoRuntime::new(RuntimeConfig::default()).unwrap();
+        let r = rt
+            .call_method(&art.bytecode, &art.tokens, &art.manifest, "run", &[])
+            .unwrap();
+        assert!(r.success, "{:?}", r.exception);
+        assert_eq!(r.logs.len(), 5);
+        assert_eq!(r.logs[0].topics.len(), 2);
+        assert_eq!(r.logs[0].topics[1][31], 7);
+        assert_eq!(r.logs[0].data[31], 123);
+        assert_eq!(r.logs[1].topics[0][31], 11);
+        assert_eq!(r.logs[1].topics[1], vec![255; 32]);
+        assert_eq!(r.logs[1].data, vec![0, 123]);
+        assert_eq!(r.logs[4].topics.len(), 4);
+    }
+}

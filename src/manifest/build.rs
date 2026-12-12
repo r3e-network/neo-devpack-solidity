@@ -378,7 +378,7 @@ pub(crate) fn build_manifest(
     //     (topics are 32-byte slots / keccak hashes, data is the
     //     abi.encoded non-indexed payload). Anonymous events drop topic0.
     let event_enum_names: HashSet<String> = metadata.enums.iter().map(|e| e.name.clone()).collect();
-    let events_json: Vec<_> = metadata
+    let mut events_json: Vec<_> = metadata
         .events
         .iter()
         .map(|event| {
@@ -460,6 +460,32 @@ pub(crate) fn build_manifest(
             })
         })
         .collect();
+
+    // Neo validates the event name and arity. Register only raw Yul log
+    // shapes that actually survived lowering and have no Solidity declaration.
+    let mut raw_logs = std::collections::BTreeSet::new();
+    for instr in ir_module
+        .functions
+        .iter()
+        .flat_map(|f| &f.basic_blocks)
+        .flat_map(|b| &b.instructions)
+    {
+        if let ir::Instruction::EmitEventByName { name, arg_count } = instr {
+            if (1..=5).contains(arg_count)
+                && name.trim_start_matches('_') == format!("Log{}", arg_count - 1)
+                && !metadata.events.iter().any(|event| event.name == *name)
+            {
+                raw_logs.insert((name, *arg_count));
+            }
+        }
+    }
+    for (name, count) in raw_logs {
+        let mut params: Vec<_> = (0..count - 1)
+            .map(|i| json!({"name":format!("topic{i}"),"type":"ByteArray"}))
+            .collect();
+        params.push(json!({"name":"data","type":"ByteArray"}));
+        events_json.push(json!({"name":name,"parameters":params}));
+    }
 
     let detection = detect_supported_standards(&metadata.methods, &metadata.events);
     let supported_standards = detection.standards;

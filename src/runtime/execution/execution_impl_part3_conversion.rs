@@ -52,6 +52,16 @@ impl ExecutionContext {
                         ),
                     });
                 }
+                // A padded ABI word can still fit i64. Preserve the Integer
+                // stack type after a word read, including in notifications.
+                if bytes.len() > 8 {
+                    let extension = if bytes[7] & 0x80 == 0 { 0 } else { 0xff };
+                    if bytes[8..].iter().all(|byte| *byte == extension) {
+                        let mut narrow = [0; 8];
+                        narrow.copy_from_slice(&bytes[..8]);
+                        return Ok(StackItem::Integer(i64::from_le_bytes(narrow)));
+                    }
+                }
                 if bytes.len() <= 8 {
                     // Sign-extend from the high bit of the last byte so signed
                     // LE encodings shorter than 8 bytes round-trip correctly.

@@ -97,6 +97,19 @@ pub(crate) fn emit_ir_function(
                     use_callt,
                     &mut token_patches,
                 ),
+                ir::Instruction::StorageSlot {
+                    state_index,
+                    key_types,
+                    field_keys,
+                } => emit_struct_field_slot(
+                    &mut local,
+                    module,
+                    *state_index,
+                    key_types,
+                    field_keys,
+                    use_callt,
+                    &mut token_patches,
+                ),
                 ir::Instruction::LoadStructField {
                     state_index,
                     key_types,

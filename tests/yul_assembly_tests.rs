@@ -231,3 +231,75 @@ contract C {
     let v = i64::from_le_bytes(rd[..8].try_into().unwrap());
     assert_eq!(v, 0x42, "calldatacopy(_,_,0) is a no-op");
 }
+
+#[test]
+fn storage_alias_slot_round_trips_across_helpers() {
+    let src = r#"pragma solidity ^0.8.24;
+    contract C {
+        struct Word { uint256 value; }
+        mapping(uint256 => Word) items;
+        function read(uint k) private view returns (uint slot, uint v) {
+            Word storage w = items[k];
+            assembly { slot := w.slot v := sload(slot) }
+        }
+        function f() external returns (uint) {
+            items[3].value = 11;
+            items[4].value = 77;
+            (uint slot,uint v) = read(3);
+            require(v == 11);
+            assembly { sstore(slot, 0) }
+            require(items[3].value == 0 && items[4].value == 77);
+            Word storage other = items[4];
+            assembly { sstore(other.slot, 42) }
+            return items[4].value;
+        }
+    }"#;
+    let (ok, rd, exc) = compile_and_run(src, "f", &[]);
+    assert!(ok, "{exc:?}");
+    assert_eq!(rd.first(), Some(&42));
+}
+
+#[test]
+fn assignment_values_in_loop_conditions_evaluate_each_side_once() {
+    let src = r#"pragma solidity ^0.8.24;
+    contract C {
+        mapping(uint => uint) data;
+        function f() external returns(uint) {
+            uint i = 1;
+            uint j = 6;
+            uint v = (data[i++] = ++j);
+            require(i == 2 && j == 7 && data[1] == v);
+            uint n = 3;
+            while ((v = data[n]) == 0) --n;
+            return (v = n + v) + 34;
+        }
+    }"#;
+    let (ok, rd, exc) = compile_and_run(src, "f", &[]);
+    assert!(ok, "{exc:?}");
+    assert_eq!(rd.first(), Some(&42));
+}
+
+#[test]
+fn yul_address_slot_preserves_high_bit_and_hash160_width() {
+    let src = r#"pragma solidity ^0.8.24;
+    contract C {
+        struct Holder { address owner; }
+        mapping(uint => Holder) items;
+        function f() external returns(uint v) {
+            Holder storage h=items[9];
+            address high=address(type(uint160).max);
+            h.owner=high;
+            assembly {
+                let key := h.slot
+                v := sload(key)
+                sstore(key,42)
+            }
+            require(v==uint160(high));
+            require(h.owner==address(42));
+            assembly { v := sload(h.slot) }
+        }
+    }"#;
+    let (ok, rd, exc) = compile_and_run(src, "f", &[]);
+    assert!(ok, "{exc:?}");
+    assert_eq!(rd.first(), Some(&42));
+}

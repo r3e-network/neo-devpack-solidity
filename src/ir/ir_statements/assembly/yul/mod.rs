@@ -109,6 +109,8 @@ pub(crate) struct YulLoweringState {
     linear: bool,
     memory_local: Option<usize>,
     yul_locals: std::collections::HashMap<String, usize>,
+    /// Local variables holding an address field's slot on a straight-line path.
+    address_slots: std::collections::HashSet<String>,
 }
 
 impl YulLoweringState {
@@ -117,6 +119,7 @@ impl YulLoweringState {
             linear: false,
             memory_local: None,
             yul_locals: std::collections::HashMap::new(),
+            address_slots: std::collections::HashSet::new(),
         }
     }
 
@@ -188,9 +191,11 @@ mod forwarded;
 mod forwarded_dynamic;
 pub(crate) use forwarded::forward_solidity;
 mod linear;
+mod logs;
 mod modexp;
 mod opcodes;
 mod selector_call;
+mod slots;
 mod static_call;
 mod word_call;
 pub(crate) use opcodes::*;

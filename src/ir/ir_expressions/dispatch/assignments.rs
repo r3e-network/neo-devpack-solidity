@@ -77,7 +77,34 @@ pub(crate) fn try_lower_expression_assignments(
             BinaryOperator::Mod,
         )),
         Expression::Assign(_, lhs, rhs) => {
-            lower_assignment(lhs, rhs, ctx, instructions);
+            // An assignment used as an expression yields the assigned
+            // value. Statement lowering calls lower_assignment directly.
+            // Never re-evaluate an indexed lvalue or its RHS for the result.
+            if matches!(lhs.as_ref(), Expression::Variable(_)) {
+                lower_assignment(lhs, rhs, ctx, instructions);
+                return Some(lower_expression(lhs, ctx, instructions));
+            }
+            if matches!(lhs.as_ref(), Expression::List(..)) {
+                ctx.record_error("tuple assignment cannot be used as a value");
+                return Some(false);
+            }
+            let ty = infer_type_from_expression(lhs, ctx);
+            if !ty
+                .as_ref()
+                .is_some_and(|t| try_lower_bytesn_literal_canonical(rhs, t, ctx, instructions))
+                && !lower_expression(rhs, ctx, instructions)
+            {
+                return Some(false);
+            }
+            let name = format!("#assignment:{}", ctx.next_label());
+            let saved = ctx.allocate_local(name.clone(), ty);
+            instructions.push(Instruction::StoreLocal(saved));
+            let value = Expression::Variable(Identifier {
+                loc: solang_parser::pt::Loc::Implicit,
+                name,
+            });
+            lower_assignment(lhs, &value, ctx, instructions);
+            instructions.push(Instruction::LoadLocal(saved));
             Some(true)
         }
         Expression::PostIncrement(_, inner) => {

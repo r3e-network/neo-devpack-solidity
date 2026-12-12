@@ -111,6 +111,9 @@ pub(crate) fn lower_yul_expression(
             }
             false
         }
+        YulExpression::SuffixAccess(_, base, id) if id.name == "slot" => {
+            slots::key(base, state, ctx, instructions).is_some()
+        }
         YulExpression::SuffixAccess(_, base, id) if id.name == "length" => {
             if !arrays::variable(base).is_some_and(|name| buffers::memory_bytes(name, state, ctx))
                 || !lower_yul_expression(base, state, ctx, instructions)
@@ -521,37 +524,7 @@ pub(crate) fn lower_yul_function_call_as_expression(
             });
             true
         }
-        "sload" => {
-            // sload(slot): read from contract storage. Neo storage is key-value;
-            // we approximate by treating the slot as a storage key.
-            if call.arguments.len() != 1 {
-                return false;
-            }
-            if !lower_yul_expression(&call.arguments[0], state, ctx, instructions) {
-                return false;
-            }
-            instructions.push(Instruction::LoadStorageDynamic);
-            true
-        }
-        "sstore" => {
-            // sstore(slot, value): write to contract storage.
-            if call.arguments.len() != 2 {
-                return false;
-            }
-            if !lower_yul_expression(&call.arguments[0], state, ctx, instructions) {
-                return false;
-            }
-            if !lower_yul_expression(&call.arguments[1], state, ctx, instructions) {
-                return false;
-            }
-            // Storage.put expects [key, value] on the stack; we already have
-            // them. Use the StoragePut builtin.
-            instructions.push(Instruction::CallBuiltin {
-                builtin: BuiltinCall::StoragePut,
-                arg_count: 2,
-            });
-            true
-        }
+        "sload" => slots::load(&call.arguments, state, ctx, instructions),
         // ===== Task #201 — environment / block / tx access (expression form) =====
         "number" | "timestamp" | "gaslimit" | "gasprice" | "chainid" | "coinbase"
         | "difficulty" | "prevrandao" | "basefee" | "blobbasefee" | "origin" | "gas"

@@ -10,7 +10,19 @@ pub(crate) fn lower_yul_statement(
     instructions: &mut Vec<Instruction>,
 ) -> bool {
     use solang_parser::pt::YulStatement;
-    match stmt {
+    // A conditional or loop may reassign a slot variable on only some
+    // paths. Do not propagate a field type through a control-flow join.
+    let join = matches!(
+        stmt,
+        YulStatement::If(..)
+            | YulStatement::Switch(..)
+            | YulStatement::For(..)
+            | YulStatement::Block(..)
+    );
+    if join {
+        state.address_slots.clear();
+    }
+    let ok = match stmt {
         YulStatement::VariableDeclaration(_, idents, init) => {
             if idents.len() != 1 {
                 // Multi-return yul locals (`let a, b := f()`) are out of
@@ -33,6 +45,7 @@ pub(crate) fn lower_yul_statement(
                 )));
                 instructions.push(Instruction::StoreLocal(slot));
             }
+            slots::bind(&ident.id.name, init.as_ref(), state, ctx);
             true
         }
         YulStatement::Assign(_, targets, value) => {
@@ -68,6 +81,7 @@ pub(crate) fn lower_yul_statement(
             {
                 return false;
             }
+            slots::bind(&ident.name, Some(value), state, ctx);
             match target {
                 YulAssignTarget::Local(slot) => {
                     instructions.push(Instruction::StoreLocal(slot));
@@ -240,7 +254,11 @@ pub(crate) fn lower_yul_statement(
         }
         // Out of scope: leave/FunctionDefinition.
         _ => false,
+    };
+    if join {
+        state.address_slots.clear();
     }
+    ok
 }
 
 /// Lower a yul function-call used as a top-level statement. Handles the
@@ -270,11 +288,13 @@ pub(crate) fn lower_yul_function_call_as_statement(
             let Some(reference) = ctx.storage_alias(&id.name).cloned() else {
                 return false;
             };
-            if suffix.name != "slot"
-                || state.yul_locals.contains_key(&id.name)
-                || !matches!(reference.value_type, ValueType::Array(_))
-                || !lower_yul_expression(value, state, ctx, instructions)
-            {
+            if suffix.name != "slot" || state.yul_locals.contains_key(&id.name) {
+                return false;
+            }
+            if !matches!(reference.value_type, ValueType::Array(_)) {
+                return slots::store(&call.arguments, state, ctx, instructions);
+            }
+            if !lower_yul_expression(value, state, ctx, instructions) {
                 return false;
             }
             if reference.key_types.is_empty() && reference.field_path.is_empty() {
@@ -361,32 +381,13 @@ pub(crate) fn lower_yul_function_call_as_statement(
             true
         }
         "sload" => {
-            if call.arguments.len() != 1 {
+            if !slots::load(&call.arguments, state, ctx, instructions) {
                 return false;
             }
-            if !lower_yul_expression(&call.arguments[0], state, ctx, instructions) {
-                return false;
-            }
-            instructions.push(Instruction::LoadStorageDynamic);
             instructions.push(Instruction::Drop(ValueType::Any));
             true
         }
-        "sstore" => {
-            if call.arguments.len() != 2 {
-                return false;
-            }
-            if !lower_yul_expression(&call.arguments[0], state, ctx, instructions) {
-                return false;
-            }
-            if !lower_yul_expression(&call.arguments[1], state, ctx, instructions) {
-                return false;
-            }
-            instructions.push(Instruction::CallBuiltin {
-                builtin: BuiltinCall::StoragePut,
-                arg_count: 2,
-            });
-            true
-        }
+        "sstore" => slots::store(&call.arguments, state, ctx, instructions),
         "stop" => {
             // EVM `stop` halts execution successfully with no return data.
             // NeoVM has no HALT opcode; RET with an empty byte array is the
@@ -457,52 +458,9 @@ pub(crate) fn lower_yul_function_call_as_statement(
             true
         }
         "log0" | "log1" | "log2" | "log3" | "log4" => {
-            // EVM logN(offset, size, topic1, ..., topicN): emit a notification.
-            // NeoVM has no native log opcodes; we approximate with
-            // Runtime.Notify. The event name is "LogN" and the data is the
-            // memory slice. Topics are ABI-encoded into the data payload.
-            let n: usize = name[3..].parse().unwrap_or(0);
-            if call.arguments.len() != 2 + n {
-                return false;
-            }
-            let mem_local = state.ensure_memory(ctx);
-            // data = mem[offset..offset+size]
-            instructions.push(Instruction::LoadLocal(mem_local));
-            if !lower_yul_expression(&call.arguments[0], state, ctx, instructions) {
-                return false;
-            }
-            if !lower_yul_expression(&call.arguments[1], state, ctx, instructions) {
-                return false;
-            }
-            instructions.push(Instruction::Substr);
-            // Stash the data slice.
-            let data_local = ctx.allocate_local(format!("__yul_log_data_{n}"), None);
-            instructions.push(Instruction::StoreLocal(data_local));
-            // Stash topics in declaration order.
-            let mut topic_locals = Vec::with_capacity(n);
-            for i in 0..n {
-                if !lower_yul_expression(&call.arguments[2 + i], state, ctx, instructions) {
-                    return false;
-                }
-                let tl = ctx.allocate_local(format!("__yul_log_topic_{n}_{i}"), None);
-                instructions.push(Instruction::StoreLocal(tl));
-                topic_locals.push(tl);
-            }
-            // Stack bottom-to-top: ["LogN", data, topic1, ..., topicN]
-            instructions.push(Instruction::PushLiteral(LiteralValue::String(
-                format!("Log{n}").into_bytes(),
-            )));
-            instructions.push(Instruction::LoadLocal(data_local));
-            for tl in &topic_locals {
-                instructions.push(Instruction::LoadLocal(*tl));
-            }
-            instructions.push(Instruction::CallBuiltin {
-                builtin: BuiltinCall::RuntimeNotify,
-                arg_count: 2 + n,
-            });
-            true
+            let n = usize::from(name.as_bytes()[3] - b'0');
+            call.arguments.len() == n + 2 && logs::lower(&call.arguments, state, ctx, instructions)
         }
-
         "tstore" => {
             // Internal calls share the invocation's static Yul map.
             if call.arguments.len() != 2 {

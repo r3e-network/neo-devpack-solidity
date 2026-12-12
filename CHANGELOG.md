@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Compile ERC721A's assembly events and one-field storage references. Test batch mint, approval, transfer and ownership on Neo Express and EthereumJS. Preserve the result of assignments inside loop conditions.
+- Route Yul `log0` through `log4` to declared events or manifest-backed raw notifications. Keep topic order and data bytes intact. The simulator now reports padded values that fit in i64 as integers after conversion.
+
 - Compile Solidity 0.5.x through 0.7.x and early 0.8.x sources without rewriting their pragmas. Select a common version across imports, use wrapping arithmetic and left-associated powers before 0.8, and keep checked arithmetic from 0.8 onwards. Emit `W_LEGACY_SOLIDITY` below 0.8.19.
 - Support the unnamed Solidity 0.5 fallback, legacy `now`, bare Yul environment instructions and aligned numeric and fixed-byte struct reads. Exercise all 33 self-contained samples at two optimization levels and check nine older contracts on Neo Express.
 - Align TypeScript version checks with the compiler while keeping 0.8.19 as the template default. Rust callers that construct `ContractMetadata` or `ContractIR` literals must supply the new `dialect` field. Use `Default::default()` for modern Solidity.

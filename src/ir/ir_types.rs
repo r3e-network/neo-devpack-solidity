@@ -203,6 +203,12 @@ pub enum Instruction {
         state_index: usize,
         key_types: Vec<ValueType>,
     },
+    /// Derive the same opaque key as a typed field access, without loading it.
+    StorageSlot {
+        state_index: usize,
+        key_types: Vec<ValueType>,
+        field_keys: Vec<StorageFieldKey>,
+    },
     LoadStructField {
         state_index: usize,
         key_types: Vec<ValueType>,

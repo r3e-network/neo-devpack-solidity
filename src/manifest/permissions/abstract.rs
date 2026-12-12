@@ -83,7 +83,7 @@ pub(crate) fn apply_instruction(
         StoreArrayDeepCopy { key_types, .. } => {
             pop_n(&mut state.stack, key_types.len() + 1)?;
         }
-        LoadStructField { key_types, .. } => {
+        ir::Instruction::StorageSlot { key_types, .. } | LoadStructField { key_types, .. } => {
             pop_n(&mut state.stack, key_types.len())?;
             state.stack.push(AbstractValue::Unknown);
         }

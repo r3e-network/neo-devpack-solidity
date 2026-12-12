@@ -438,7 +438,7 @@ impl NeoxpEnv {
         self.invoke_json(method, json!(args))
     }
 
-    fn invoke_result(&self, method: &str, args: &Value) -> Value {
+    fn write_invocation(&self, method: &str, args: &Value) -> PathBuf {
         let invoke = json!({
             "contract": self.contract_hash,
             "operation": method,
@@ -448,6 +448,50 @@ impl NeoxpEnv {
             .chain
             .with_file_name(format!("{method}.neo-invoke.json"));
         fs::write(&invoke_path, invoke.to_string()).expect("write invoke json");
+        invoke_path
+    }
+
+    /// Commit the transaction and inspect the application log, including
+    /// manifest-validated notifications. A successful submission alone
+    /// says nothing about the execution state.
+    fn submit(&self, method: &str, args: Value) -> Vec<Value> {
+        let path = self.write_invocation(method, &args);
+        let chain = chain_str(&self.chain);
+        let receipt = Self::run(
+            &self.neoxp,
+            &self.home,
+            &[
+                "contract",
+                "invoke",
+                "-i",
+                chain,
+                path.to_str().unwrap(),
+                "node1",
+            ],
+        );
+        let tx = receipt
+            .split_whitespace()
+            .find(|part| part.starts_with("0x") && part.len() == 66)
+            .unwrap_or_else(|| panic!("no transaction hash: {receipt}"));
+        let report = Self::run(
+            &self.neoxp,
+            &self.home,
+            &["show", "transaction", "-i", chain, tx],
+        );
+        let report: Value = serde_json::from_str(&report).expect("transaction report");
+        let exec = &report["application-log"]["executions"][0];
+        assert_eq!(exec["vmstate"], "HALT", "{method}: {exec}");
+        exec["notifications"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|ev| ev["contract"] == self.contract_hash)
+            .cloned()
+            .collect()
+    }
+
+    fn invoke_result(&self, method: &str, args: &Value) -> Value {
+        let invoke_path = self.write_invocation(method, args);
 
         let out = Self::run(
             &self.neoxp,
@@ -977,5 +1021,128 @@ fn legacy_samples_on_neoxp() {
             assert!(value > BigUint::from(0u32));
         }
         eprintln!("{name}.{method} = {value}");
+    }
+}
+
+#[test]
+#[ignore = "requires neo-solc and neoxp"]
+fn erc721a_collection_on_neoxp() {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let work = tempfile::tempdir().unwrap();
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("third_party/famous-contracts/samples/nft/ERC721A.sol");
+    let prefix = work.path().join("nft");
+    let compiled = Command::new(resolve_neo_solc())
+        .arg(source)
+        .args(["-O2", "-o"])
+        .arg(&prefix)
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&compiled.stderr);
+    assert!(
+        compiled.status.success() && !err.contains("assembly block compiled as no-op"),
+        "{err}"
+    );
+    let node = NeoxpEnv::deploy(&work.path().join("nft-ERC721ACollection.nef"));
+    let owner = node.invoke_value("owner", &[]);
+    let target = json!({"type":"Hash160","value":format!("0x{}","22".repeat(20))});
+    let operator = json!({"type":"Hash160","value":format!("0x{}","ee".repeat(20))});
+    let minted = node.submit("mint", json!([3]));
+    assert_eq!(minted.len(), 3);
+    for (idx, event) in minted.iter().enumerate() {
+        assert_eq!(event["eventname"], "Transfer");
+        let state = &event["state"]["value"];
+        assert_eq!(state[0]["type"], "Any");
+        assert_eq!(state[1]["value"], owner);
+        assert_eq!(state[2]["value"], (idx + 1).to_string());
+    }
+    assert_eq!(node.invoke_value("totalSupply", &[]), "3");
+    assert_eq!(node.invoke_json("balanceOf", json!(["@node1"])), "3");
+    assert_eq!(node.invoke_value("ownerOf", &[2]), owner);
+    let zero = STANDARD.encode([0u8; 20]);
+    assert_eq!(node.invoke_value("getApproved", &[2]), zero);
+    let approved = node.submit("approve", json!([operator, 2]));
+    assert_eq!(approved.len(), 1);
+    assert_eq!(approved[0]["eventname"], "Approval");
+    assert_eq!(
+        node.invoke_value("getApproved", &[2]),
+        STANDARD.encode([0xeeu8; 20])
+    );
+    let moved = node.submit("transferFrom", json!(["@node1", target, 2]));
+    assert_eq!(moved.len(), 1);
+    assert_eq!(moved[0]["eventname"], "Transfer");
+    let state = &moved[0]["state"]["value"];
+    let to = STANDARD.encode([0x22u8; 20]);
+    assert_eq!(state[0]["value"], owner);
+    assert_eq!(state[1]["value"], to);
+    assert_eq!(state[2]["value"], "2");
+    assert_eq!(node.invoke_value("getApproved", &[2]), zero);
+    assert_eq!(node.invoke_value("ownerOf", &[1]), owner);
+    assert_eq!(node.invoke_value("ownerOf", &[2]), to);
+    assert_eq!(node.invoke_value("ownerOf", &[3]), owner);
+    assert_eq!(node.invoke_json("balanceOf", json!(["@node1"])), "2");
+    assert_eq!(node.invoke_json("balanceOf", json!([target])), "1");
+    assert_eq!(node.invoke_value("totalSupply", &[]), "3");
+}
+
+#[test]
+#[ignore = "requires neo-solc and neoxp"]
+fn assembly_logs_on_neoxp() {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use sha3::{Digest, Keccak256};
+    let work = tempfile::tempdir().unwrap();
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/solidity_compat/AssemblyLogs.sol");
+    let prefix = work.path().join("Events");
+    let compiled = Command::new(resolve_neo_solc())
+        .arg(source)
+        .args(["-O2", "-o"])
+        .arg(&prefix)
+        .output()
+        .unwrap();
+    let err = String::from_utf8_lossy(&compiled.stderr);
+    assert!(
+        compiled.status.success() && !err.contains("assembly block compiled as no-op"),
+        "{err}"
+    );
+    let node = NeoxpEnv::deploy(&prefix.with_extension("nef"));
+    let logs = node.submit("run", json!([]));
+    let word = |v| {
+        let mut bytes = [0u8; 32];
+        bytes[31] = v;
+        STANDARD.encode(bytes)
+    };
+    let expected = [
+        (
+            "Ping",
+            vec![
+                STANDARD.encode(Keccak256::digest(b"Ping(uint256,uint256)")),
+                word(7),
+                word(123),
+            ],
+        ),
+        (
+            "_Log2",
+            vec![
+                word(11),
+                STANDARD.encode([255u8; 32]),
+                STANDARD.encode([0u8, 123]),
+            ],
+        ),
+        ("Log0", vec![String::new()]),
+        ("Log1", vec![word(5), String::new()]),
+        (
+            "Log4",
+            vec![word(1), word(2), word(3), word(4), String::new()],
+        ),
+    ];
+    assert_eq!(logs.len(), expected.len());
+    for (log, (name, params)) in logs.iter().zip(expected) {
+        assert_eq!(log["eventname"], name);
+        let values = log["state"]["value"].as_array().unwrap();
+        assert_eq!(values.len(), params.len());
+        for (item, expected) in values.iter().zip(params) {
+            assert_eq!(item["value"], expected, "{log}");
+        }
     }
 }

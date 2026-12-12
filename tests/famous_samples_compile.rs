@@ -55,6 +55,19 @@ fn compile_hermetic(source: &Path, level: &str) -> Result<(), String> {
     });
     let output = output?;
     if output.status.success() {
+        // The two verifier samples contain whole Yul programs. Keep newly
+        // supported samples from silently losing behavior in future builds.
+        if !matches!(
+            source.file_name().and_then(|s| s.to_str()),
+            Some("PlonkVerifier.sol" | "SemaphoreVerifier.sol")
+        ) {
+            if let Some(line) = String::from_utf8_lossy(&output.stderr)
+                .lines()
+                .find(|line| line.contains("assembly block compiled as no-op"))
+            {
+                return Err(line.to_owned());
+            }
+        }
         return produced
             .then_some(())
             .ok_or_else(|| "no NEF and manifest pair".into());
