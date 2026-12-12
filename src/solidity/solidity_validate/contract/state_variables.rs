@@ -114,7 +114,7 @@ pub(crate) fn validate_state_variables(
             }
             diagnostics.push(
                 Diagnostic::warning(format!(
-                    "transient variable '{name}' is shared by internal calls and cleared on return from the NeoVM invocation. Separate contract invocations in one transaction do not share it"
+                    "transient variable '{name}' is shared across internal calls and synchronous callbacks. Callback synchronization uses temporary Neo storage. Separate top-level invocations in one transaction do not share it"
                 )).with_code("W_TRANSIENT_INVOCATION"),
             );
         }

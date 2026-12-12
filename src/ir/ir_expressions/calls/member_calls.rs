@@ -167,7 +167,7 @@ pub(crate) fn try_lower_member_call(
         // contract calls. Lower to System.Contract.Call with default flags.
         //
         let chained_call_binds_to_using_library =
-            is_chained_extension(inner, &member.name, args.len(), ctx);
+            is_chained_extension(inner, &member.name, args, ctx);
         // Task #93 — `Lib.val()` where `Lib` names a non-builtin library
         // whose body was merged into this contract must lower as an internal
         // call. Without this carve-out, `Variable("Lib")` infers to
@@ -202,7 +202,7 @@ pub(crate) fn try_lower_member_call(
             })
             && ctx.function_names.contains(&member.name)
             && ctx.neo_function_name(&member.name, args.len()).is_some();
-        let interface_extension = is_interface_extension(inner, &member.name, args.len(), ctx);
+        let interface_extension = is_interface_extension(inner, &member.name, args, ctx);
         let is_external_target = !interface_extension
             && !chained_call_binds_to_using_library
             && !merged_static_library_call

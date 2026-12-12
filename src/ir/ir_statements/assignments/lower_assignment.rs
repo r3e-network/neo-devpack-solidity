@@ -180,6 +180,7 @@ pub(crate) fn lower_assignment(
             ExistingParameter(usize),
             ExistingState(usize),
             Storage(StorageReference),
+            Memory(Box<Expression>),
             Nested(Vec<TupleTarget>),
             Invalid,
         }
@@ -220,6 +221,12 @@ pub(crate) fn lower_assignment(
             // Assignment to an existing lvalue: `(ok, v) = ...`
             if let Some(reference) = resolve_storage_reference(&parameter.ty, ctx) {
                 return TupleTarget::Storage(reference);
+            }
+            if matches!(
+                parameter.ty,
+                Expression::MemberAccess(..) | Expression::ArraySubscript(_, _, Some(_))
+            ) {
+                return TupleTarget::Memory(Box::new(parameter.ty.clone()));
             }
 
             if let Expression::Variable(identifier) = &parameter.ty {
@@ -338,6 +345,30 @@ pub(crate) fn lower_assignment(
                     } else {
                         instructions.push(Instruction::Drop(ValueType::Any));
                     }
+                }
+                TupleTarget::Memory(expr) => {
+                    // RHS values are already captured. Evaluate each memory
+                    // reference once and update the original Neo array.
+                    let start = instructions.len();
+                    if let Some((index, _)) = memory_field_target(expr, ctx, instructions) {
+                        instructions.push(Instruction::PushLiteral(LiteralValue::int(index)));
+                    } else if let Expression::ArraySubscript(_, base, Some(index)) = expr.as_ref() {
+                        if !matches!(
+                            infer_type_from_expression(base, ctx),
+                            Some(ValueType::Array(_))
+                        ) || !lower_expression(base, ctx, instructions)
+                            || !lower_expression(index, ctx, instructions)
+                        {
+                            instructions.truncate(start);
+                            ctx.record_error("cannot resolve array element in tuple assignment");
+                            return;
+                        }
+                    } else {
+                        ctx.record_error("cannot resolve struct field in tuple assignment");
+                        return;
+                    }
+                    emit_tuple_element_load(tuple_local, path, instructions);
+                    instructions.push(Instruction::ArraySet);
                 }
                 TupleTarget::Invalid => {
                     emit_tuple_element_load(tuple_local, path, instructions);

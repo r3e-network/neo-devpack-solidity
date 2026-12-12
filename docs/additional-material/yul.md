@@ -77,6 +77,14 @@ A whole flat memory struct of scalar fields can be hashed with `keccak256(key, s
 
 For a declared interface receiver, a zero-value call with input `add(data, 32), mload(data)` and output `0, 0` can dispatch by selector and keep full return data. The decoder accepts flat static tuples alongside scalar arguments, bytes and strings. It checks signed padding, bool values, dynamic offsets and lengths before building the Neo argument arrays. Nested tuples, dynamic tuple fields and arrays are outside this path. The V4 hook probe also exercises the padded free-memory update and the subsequent copy of all return bytes.
 
+## Transient state during callbacks
+
+Typed `transient` fields and assembly `tstore` / `tload` use separate maps. Each map survives internal calls. Contracts that combine transient state with outgoing calls also synchronize both maps across synchronous reentry through `System.Contract.Call`. A view callback can read the published snapshot. A successful writable callback returns its updated state to the suspended caller. A reverted child rolls back its writes.
+
+This synchronization requires storage reads and, on writable calls, serialization and temporary storage writes. The compiler reserves the byte key `0xff` followed by the ASCII string `neo-solidity:callback:v1`. It has a different length from ordinary 32-byte Solidity storage keys. Keep custom raw storage away from this key. The outer invocation deletes the record on successful return. Neo rolls back a faulted invocation.
+
+Allow for extra GAS, call depth and the Neo serialization and storage size limits. Separate top-level invocations start fresh even in the same transaction. Typed fields and raw Yul slots do not alias. The compiler reports `W_TRANSIENT_INVOCATION` for typed fields.
+
 ## Checking a port
 
 Use `--json-warnings` to inspect compiler diagnostics. A warning containing `inline assembly block compiled as no-op` means the entire block was skipped, including any supported operations it contained. An unsupported operation inside a reachable helper also triggers this fallback. Uncalled helper bodies are omitted.

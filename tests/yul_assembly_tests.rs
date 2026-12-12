@@ -828,3 +828,73 @@ fn yul_struct_hash_matches_abi_and_packed_bytes_keep_leading_zeroes() {
     assert!(ok, "{error:?}");
     assert_eq!(i64::from_le_bytes(bytes[..8].try_into().unwrap()), 3042);
 }
+
+#[test]
+fn tuple_assignments_update_memory_fields_and_elements() {
+    let src = r#"// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.26;
+contract C {
+    struct Step { uint256 amount; bool initialized; }
+    function step() internal pure returns (uint256, bool, uint256) {
+        return (17, true, 25);
+    }
+    function f() external pure returns (uint256) {
+        Step memory s;
+        uint256[] memory values = new uint256[](2);
+        (s.amount, s.initialized, values[1]) = step();
+        require(s.initialized && values[0] == 0);
+        return s.amount + values[1];
+    }
+}"#;
+    let (ok, rd, exc) = compile_and_run(src, "f", &[]);
+    assert!(ok, "{exc:?}");
+    assert_eq!(i64::from_le_bytes(rd[..8].try_into().unwrap()), 42);
+}
+
+#[test]
+fn nested_mapping_struct_copy_and_delete_use_the_same_field_slots() {
+    let src = r#"// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.26;
+contract C {
+    struct Tick { uint256 gross; int256 net; }
+    struct Pool { mapping(int24 => Tick) ticks; }
+    mapping(uint256 => Pool) pools;
+    int24 index;
+    function next() internal returns (int24) { ++index; return index; }
+    function f() external returns (uint256) {
+        pools[5].ticks[next()] = Tick(45, -3);
+        pools[5].ticks[2].gross = 17;
+        Tick memory snapshot = pools[5].ticks[1];
+        require(snapshot.net == -3 && pools[5].ticks[1].gross == 45);
+        index = 0;
+        delete pools[5].ticks[next()];
+        require(index == 1 && pools[5].ticks[2].gross == 17);
+        require(pools[5].ticks[1].net == 0 && pools[5].ticks[1].gross == 0);
+        return snapshot.gross - 3;
+    }
+}"#;
+    let (ok, rd, exc) = compile_and_run(src, "f", &[]);
+    assert!(ok, "{exc:?}");
+    assert_eq!(i64::from_le_bytes(rd[..8].try_into().unwrap()), 42);
+}
+
+#[test]
+fn addresses_sort_as_unsigned_words_after_transient_loads() {
+    let src = r#"// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.26;
+contract C {
+    function f() external returns (uint256) {
+        address high;
+        assembly {
+            tstore(1, shl(159, 1))
+            high := tload(1)
+        }
+        address low = address(7);
+        require(low < high && high > low && high >= low && low <= high);
+        return 42;
+    }
+}"#;
+    let (ok, rd, exc) = compile_and_run(src, "f", &[]);
+    assert!(ok, "{exc:?}");
+    assert_eq!(i64::from_le_bytes(rd[..8].try_into().unwrap()), 42);
+}

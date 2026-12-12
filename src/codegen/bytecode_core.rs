@@ -105,7 +105,7 @@ pub(crate) fn generate_contract_bytecode(
 
     let mut bytecode = Vec::new();
     let (shared, stack_helpers) = if optimizer_level >= 2 {
-        shared_stack_operations(ir_module)
+        shared_stack_operations(ir_module, use_callt)
     } else {
         Default::default()
     };
@@ -138,10 +138,13 @@ pub(crate) fn generate_contract_bytecode(
         .iter()
         .filter(|v| v.is_transient)
         .collect();
+    let callbacks = shares_transient_state(ir_module);
     let mut prelude = Vec::new();
     if deployment_flag || return_data || yul_arrays || transient_map || !transient_fields.is_empty()
     {
-        let slots = if deployment_flag {
+        let slots = if callbacks {
+            6
+        } else if deployment_flag {
             5
         } else if return_data {
             4
@@ -258,6 +261,9 @@ pub(crate) fn generate_contract_bytecode(
                     }
                     bytecode.push(OpCode::STSFLD4.byte());
                 }
+                if callbacks {
+                    callbacks::wrapper(&mut bytecode, &mut call_fixups, method_name);
+                }
             }
         }
         offset_map.insert(method_name.clone(), bytecode.len() as u32);
@@ -275,6 +281,7 @@ pub(crate) fn generate_contract_bytecode(
             use_callt,
             optimizer_level,
             &shared,
+            callbacks,
         )?;
         let base_position = bytecode.len();
         bytecode.extend_from_slice(&function_bytes);
@@ -293,6 +300,16 @@ pub(crate) fn generate_contract_bytecode(
                 token: patch.token,
             });
         }
+    }
+
+    if callbacks {
+        callbacks::helpers(
+            &mut bytecode,
+            &mut offset_map,
+            &mut call_fixups,
+            &mut token_fixups,
+            use_callt,
+        );
     }
 
     // These private arithmetic routines use ordinary CALL_L fixups but
@@ -337,6 +354,7 @@ pub(crate) fn generate_contract_bytecode(
             use_callt,
             optimizer_level,
             &HashMap::new(),
+            false,
         )?;
         let base = bytecode.len();
         token_fixups.extend(tokens.into_iter().map(|mut patch| {

@@ -74,6 +74,60 @@ async function deploy(name) {
   return { check, size: runtime.length };
 }
 
+async function checkCallbacks(engine, manager, artifacts) {
+  async function install(name, byte, args = []) {
+    const to = createAddressFromString("0x" + byte.repeat(20));
+    await engine.stateManager.putAccount(to, new Account());
+    const code = Buffer.from(artifacts[name].evm.bytecode.object + args.map(word).join(""), "hex");
+    const init = await engine.runCode({ to, code, gasLimit: 100_000_000n });
+    assert.ifError(init.exceptionError);
+    await engine.stateManager.putCode(to, init.returnValue);
+    return to;
+  }
+  const a = await install("Coin", "11");
+  const b = await install("OtherCoin", "ee");
+  const to = await install("CallbackProbe", "33", [manager, a, b].map(address => address.toString()));
+  const selector = artifacts.CallbackProbe.evm.methodIdentifiers["run(uint256)"];
+  const rows = JSON.parse(fixture("pool_flow.json"));
+  for (const [mode, first, second] of rows) {
+    await engine.stateManager.checkpoint();
+    try {
+      const data = Buffer.from(selector + word(mode), "hex");
+      const { execResult } = await engine.runCall({ to, data, gasLimit: 100_000_000n });
+      const result = Buffer.from(execResult.returnValue).toString("hex");
+      if (first === null) {
+        assert.equal(execResult.exceptionError?.error, "revert");
+        assert.equal(result, second, "custom error " + mode);
+      } else {
+        assert.ifError(execResult.exceptionError);
+        const delta = second === undefined ? first : (BigInt(first) << 128n) | BigInt.asUintN(128, BigInt(second));
+        assert.equal(result, word(delta), "callback " + mode);
+      }
+    } finally {
+      await engine.stateManager.revert();
+    }
+  }
+  // Keep the position across two calls. The packed balances list both
+  // manager balances first, then the caller's balances in currency order.
+  const balances = artifacts.CallbackProbe.evm.methodIdentifiers["balances()"];
+  for (const [mode, delta, amounts] of [
+    [5, (-100n << 128n) | 98n, [3096, 2898, 0, 98]],
+    [14, (3094n << 128n) | 2896n, [2, 2, 3094, 2994]],
+  ]) {
+    for (const [payload, expected] of [
+      [selector + word(mode), delta],
+      [balances, amounts.reduce((n, part) => (n << 32n) | BigInt(part), 0n)],
+    ]) {
+      const data = Buffer.from(payload, "hex");
+      const { execResult } = await engine.runCall({ to, data, gasLimit: 100_000_000n });
+      assert.ifError(execResult.exceptionError);
+      assert.equal(Buffer.from(execResult.returnValue).toString("hex"), word(expected));
+    }
+  }
+  console.log(rows.length, "PoolManager unlock, settlement, liquidity and swap cases passed");
+  console.log("PoolManager persisted swap and subsequent position withdrawal passed");
+}
+
 // Execute the upstream constructor to populate the noDelegateCall immutable.
 // Roll back price probes. Keep one initialization to test pool identity.
 async function checkPoolManager() {
@@ -82,12 +136,15 @@ async function checkPoolManager() {
   const content = readFileSync(join(cache, "node_modules", managerPath), "utf8");
   const manager = JSON.parse(compiler.compile(JSON.stringify({
     language: "Solidity",
-    sources: { [managerPath]: { content } },
+    sources: { [managerPath]: { content }, "CallbackProbe.sol": { content: fixture("CallbackProbe.sol") } },
     settings: {
       optimizer: { enabled: true },
       viaIR: true,
       remappings: ["solmate/=@uniswap/v4-core/lib/solmate/"],
-      outputSelection: { [managerPath]: { PoolManager: ["evm.bytecode.object", "evm.methodIdentifiers"] } },
+      outputSelection: {
+        [managerPath]: { PoolManager: ["evm.bytecode.object", "evm.methodIdentifiers"] },
+        "CallbackProbe.sol": { "*": ["evm.bytecode.object", "evm.methodIdentifiers"] },
+      },
     },
   }), { import: path => ({ contents: readFileSync(join(cache, "node_modules", path), "utf8") }) }));
   for (const diagnostic of manager.errors ?? []) {
@@ -126,6 +183,7 @@ async function checkPoolManager() {
     await initialize(price, tick);
     await engine.stateManager.revert();
   }
+  await checkCallbacks(engine, to, manager.contracts["CallbackProbe.sol"]);
   const one = 1n << 96n;
   await initialize(one, 0);
   await initialize(one, null);

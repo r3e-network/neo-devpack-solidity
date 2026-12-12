@@ -211,6 +211,21 @@ pub(crate) fn emit_arith_with_overflow_ladder(
     // unchecked uint256 by passing `false`; the binary path passes `true`.
     allow_unchecked_u256_widen: bool,
 ) {
+    // Neo hashes are signed little-endian byte strings on the VM stack.
+    // Solidity compares their numeric values as unsigned 160-bit words.
+    if matches!(
+        operator,
+        BinaryOperator::Lt | BinaryOperator::Gt | BinaryOperator::Le | BinaryOperator::Ge
+    ) && infer_type_from_expression(left, ctx) == Some(ValueType::Address)
+        && infer_type_from_expression(right, ctx) == Some(ValueType::Address)
+    {
+        for _ in 0..2 {
+            emit_truncate_narrow_unsigned(instructions, 160);
+            instructions.push(Instruction::Swap);
+        }
+        instructions.push(Instruction::BinaryOp(operator));
+        return;
+    }
     // uint256 ordered comparison must be UNSIGNED. NeoVM `LT/GT/LE/GE` are signed,
     // and uint256 values >= 2^255 are stored as their (negative-looking) 32-byte
     // two's-complement, so a native signed compare gives the wrong answer. Map

@@ -85,9 +85,19 @@ Use `-O2` or `-O3` for this pinned PoolManager. At `-O0` and `-O1` its NEF excee
 python scripts/check_famous_deployments.py target/release/neo-solc target/famous-cache --manager-matrix
 ```
 
+The same matrix runs [14 callback cases](../../tests/fixtures/solidity_compat/pool_flow.json) against the unmodified manager. The [test caller](../../tests/fixtures/solidity_compat/CallbackProbe.sol) supplies two test currencies with unrestricted faucets. The cases cover unlock, claim mint and burn, sync, settle, take, liquidity addition and removal, donation, exact input and output in both directions, and a swap crossing the lower tick. Each row gives a mode and either a scalar, two signed 128-bit balance changes, or `null` and a custom error selector. EthereumJS checks the exact revert bytes for unsettled currency and nested unlock. Neo Express checks the caught selectors.
+
+Each chain also commits an initialization, liquidity addition and swap of 100 for 98, checks the three event names in order, verifies the four token balances and checks for leftover temporary storage. A second transaction closes the same position and pays out 3094 and 2896. EthereumJS and Neo Express check all four balances again. A separate [transient probe](../../tests/fixtures/solidity_compat/TransientCalls.sol) checks read-only reentry, child rollback and a fresh invocation. These tests use no hook on the pool and no native currency. They do not establish production readiness or transaction-wide EIP-1153 equivalence.
+
+If you already have a compiled manager, place `PoolManager.nef` and its matching `PoolManager.deploy.hex` in one folder. The standalone replay needs Neo Express, Python 3.10 or later, the compiler and the three fixtures in this repository or in the same folder. It compiles the test currencies and caller with `-O3 --callt`, creates a temporary chain and prints the verified balances.
+
+```bash
+python3 scripts/check_pool_callbacks.py target/release/neo-solc path/to/manager-folder
+```
+
 The [tick probe](../../tests/fixtures/solidity_compat/TickWords.sol) imports the original V4 bitmap and pool libraries. Its 26 cases cover signed tick indexes, adjacent words, nested storage, fee growth, liquidity changes and misalignment errors. The [hook probe](../../tests/fixtures/solidity_compat/HookWords.sol) exercises the original hook dispatch with three callbacks on the test contract. The 10 cases check selectors, signed and boolean fields, empty and nonempty data, 32/64/96-byte results and rejection paths. For the wrapped error containing a chain-specific address, the probe compares the length only.
 
-Use a fresh state for every row of `tick_cases.json` and `hook_cases.json`. Each row contains a method, arguments and a decimal result. The matrix runs 288 read-only invocations across all four optimization levels with CALLT off and on. The pinned PoolManager compiles without skipped assembly. These probes do not exercise the complete swap and settlement flow.
+Use a fresh state for every row of `tick_cases.json` and `hook_cases.json`. Each row contains a method, arguments and a decimal result. The matrix runs 288 read-only invocations across all four optimization levels with CALLT off and on. The pinned PoolManager compiles without skipped assembly.
 
 ```sh
 python scripts/check_famous_deployments.py target/release/neo-solc target/famous-cache --pool-matrix

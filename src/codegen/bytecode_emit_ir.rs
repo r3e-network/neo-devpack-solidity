@@ -12,6 +12,7 @@ pub(crate) fn emit_ir_function(
     use_callt: bool,
     optimizer_level: u8,
     shared: &HashMap<&ir::Instruction, String>,
+    callbacks: bool,
 ) -> EmitIrOutput {
     use std::{collections::HashMap, convert::TryFrom};
 
@@ -45,30 +46,35 @@ pub(crate) fn emit_ir_function(
         local.push(local_count);
         local.push(arg_count);
     }
+    let mut call_patches: Vec<CallPatch> = Vec::new();
     // Initialize after INITSLOT, before the first label. Branches never
     // bypass initialization and a loop back-edge need not repeat it.
     for (value, slot) in &constants {
-        push_compact_integer(&mut local, value);
+        // Keep hot constants in locals even when the initializer is
+        // shared with other functions.
+        let literal = ir::Instruction::PushLiteral(LiteralValue::Integer((*value).clone()));
+        if let Some(target) = shared.get(&literal) {
+            emit_shared_call(&mut local, &mut call_patches, target);
+        } else {
+            push_compact_integer(&mut local, value);
+        }
         emit_store_local(&mut local, *slot);
     }
     let mut label_offsets: HashMap<usize, u32> = HashMap::new();
     let mut jump_patches: Vec<(usize, usize)> = Vec::new();
-    let mut call_patches: Vec<CallPatch> = Vec::new();
     let mut token_patches: Vec<MethodTokenPatch> = Vec::new();
 
     for block in &function.basic_blocks {
         for instruction in &block.instructions {
-            if !shared.is_empty() && shareable(instruction) {
-                if let Some(target) = shared.get(instruction) {
-                    local.push(OpCode::CALL_L.byte());
-                    call_patches.push(CallPatch {
-                        position: local.len(),
-                        target: target.clone(),
-                        kind: CallPatchKind::CallRelative,
-                    });
-                    local.extend_from_slice(&[0; 4]);
+            if let ir::Instruction::PushLiteral(LiteralValue::Integer(value)) = instruction {
+                if let Some(slot) = constants.get(value) {
+                    emit_load_local(&mut local, *slot);
                     continue;
                 }
+            }
+            if let Some(target) = shared.get(instruction) {
+                emit_shared_call(&mut local, &mut call_patches, target);
+                continue;
             }
             match instruction {
                 ir::Instruction::Drop(_) => local.push(OpCode::DROP.byte()),
@@ -77,11 +83,7 @@ pub(crate) fn emit_ir_function(
                 ir::Instruction::PushLiteral(LiteralValue::Integer(value))
                     if optimizer_level >= 2 =>
                 {
-                    if let Some(slot) = constants.get(value) {
-                        emit_load_local(&mut local, *slot);
-                    } else {
-                        push_compact_integer(&mut local, value);
-                    }
+                    push_compact_integer(&mut local, value);
                 }
                 ir::Instruction::PushLiteral(literal) => {
                     push_literal_value(&mut local, literal);
@@ -258,6 +260,10 @@ pub(crate) fn emit_ir_function(
                 }
                 ir::Instruction::GetSize => local.push(OpCode::SIZE.byte()),
                 ir::Instruction::CallBuiltin { builtin, arg_count } => {
+                    let sync = callbacks && callbacks::outgoing(builtin);
+                    if sync {
+                        callbacks::call(&mut local, &mut call_patches, callbacks::PUBLISH);
+                    }
                     emit_builtin_call(
                         &mut local,
                         builtin,
@@ -266,6 +272,9 @@ pub(crate) fn emit_ir_function(
                         &mut token_patches,
                         &mut call_patches,
                     );
+                    if sync {
+                        callbacks::call(&mut local, &mut call_patches, callbacks::REFRESH);
+                    }
                 }
                 ir::Instruction::CallFunction { name, arg_count } => {
                     // NeoVM's `INITSLOT` assigns argument slots by popping values from the
@@ -589,16 +598,49 @@ pub(crate) fn append_default_value(bytecode: &mut Vec<u8>, value_type: &ValueTyp
     }
 }
 
+fn emit_shared_call(code: &mut Vec<u8>, patches: &mut Vec<CallPatch>, target: &str) {
+    code.push(OpCode::CALL_L.byte());
+    patches.push(CallPatch {
+        position: code.len(),
+        target: target.to_owned(),
+        kind: CallPatchKind::CallRelative,
+    });
+    code.extend_from_slice(&[0; 4]);
+}
+
 /// Only operations that consume their operands directly from the evaluation
 /// stack are eligible. None may access a caller local, jump out of the
 /// operation, or depend on a particular instruction pointer.
-fn shareable(op: &ir::Instruction) -> bool {
+fn shareable(op: &ir::Instruction, use_callt: bool) -> bool {
     use ir::Instruction::{
         LoadMappingElement, LoadRuntimeValue, LoadState, LoadStructArrayElement, LoadStructField,
         LoadStructFieldMappingElement, PushLiteral, StorageSlot, StoreArrayDeepCopy,
         StoreMappingElement, StoreState, StoreStructArrayElement, StoreStructField,
         StoreStructFieldMappingElement,
     };
+    // Dynamic native calls embed a method name, contract hash and syscall.
+    // CALLT already reduces these to a three-byte token instruction.
+    if let ir::Instruction::CallBuiltin { builtin, .. } = op {
+        return !use_callt
+            && matches!(
+                builtin,
+                ir::BuiltinCall::Keccak256
+                    | ir::BuiltinCall::NativeCall {
+                        contract: ir::NativeContract::CryptoLib | ir::NativeContract::StdLib,
+                        ..
+                    }
+            );
+    }
+    if let PushLiteral(LiteralValue::Integer(value)) = op {
+        if value.bits() < 64 {
+            return false;
+        }
+        let mut encoded = Vec::new();
+        push_compact_integer(&mut encoded, value);
+        // Two five-byte calls and the helper RET must cost less than
+        // a second copy of the compact literal.
+        return encoded.len() >= 12;
+    }
     if let PushLiteral(
         LiteralValue::ByteArray(bytes) | LiteralValue::String(bytes) | LiteralValue::Address(bytes),
     ) = op
@@ -624,12 +666,13 @@ fn shareable(op: &ir::Instruction) -> bool {
     )
 }
 
-/// Share repeated storage accesses, sender resolution and large immutable
+/// Share repeated storage accesses, native calls, sender resolution and large immutable
 /// literals. CALL_L without INITSLOT shares the evaluation stack, so
 /// each outlined operation preserves its exact input/output order. Assign
 /// names in second-occurrence order, independent of HashMap iteration.
 pub(crate) fn shared_stack_operations(
     module: &ir::Module,
+    use_callt: bool,
 ) -> (HashMap<&ir::Instruction, String>, Vec<ir::Function>) {
     let mut seen = std::collections::HashSet::new();
     let mut names = HashMap::new();
@@ -640,7 +683,7 @@ pub(crate) fn shared_stack_operations(
         .flat_map(|f| &f.basic_blocks)
         .flat_map(|b| &b.instructions)
     {
-        if !shareable(op) || seen.insert(op) || names.contains_key(op) {
+        if !shareable(op, use_callt) || seen.insert(op) || names.contains_key(op) {
             continue;
         }
         let name = format!("#stack:{}", helpers.len());

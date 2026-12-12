@@ -271,6 +271,15 @@ pub(super) fn assign(
         }
         slots::bind(name, Some(value), state, ctx);
         if !state.yul_locals.contains_key(name)
+            && ctx.variable_type(name) == Some(ValueType::Address)
+            && matches!(value, Expr::FunctionCall(call) if matches!(call.id.name.as_str(), "tload" | "sload"))
+        {
+            out.push(Instruction::Convert {
+                target: ConvertTarget::ByteArray,
+            });
+            coerce_to_fixed_bytes(20, false, ctx, out);
+        }
+        if !state.yul_locals.contains_key(name)
             && ctx.variable_type(name) == Some(ValueType::Boolean)
         {
             out.push(Instruction::Convert {

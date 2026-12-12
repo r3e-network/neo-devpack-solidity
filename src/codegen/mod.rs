@@ -37,6 +37,8 @@ use std::collections::HashMap;
 
 mod bytecode_builtins;
 mod bytecode_core;
+mod callbacks;
+pub(crate) use callbacks::shares_transient_state;
 mod bytecode_disasm;
 mod bytecode_emit_ir;
 mod bytecode_helpers;

@@ -266,7 +266,7 @@ jobs:
       - name: Check transfers and callbacks across all optimization and CALLT modes
         if: matrix.oz == '5.6.1'
         run: python3 scripts/check_famous_deployments.py "$NEO_SOLC" "$RUNNER_TEMP/famous" --transfer-matrix
-      - name: Initialize the original PoolManager at O2 and O3 with and without CALLT
+      - name: Initialize, settle and swap on the original PoolManager at O2 and O3 with and without CALLT
         if: matrix.oz == '5.6.1'
         run: python3 scripts/check_famous_deployments.py "$NEO_SOLC" "$RUNNER_TEMP/famous" --manager-matrix
       - name: Check Uniswap V4 ticks and hooks across optimization and CALLT modes

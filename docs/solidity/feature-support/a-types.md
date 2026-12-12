@@ -28,14 +28,14 @@ description: "A. Types from Solidity Feature Support."
 | `string.concat(...)`      |   ✅   | Same implementation as `bytes.concat` via `CAT` opcode chain.                                                                 |
 | Contract types (`IERC20`) |   ✅   | Resolved to Neo UInt160 address. Interface types tracked.                                                                     |
 | Tuple types               |   ✅   | Represented as NeoVM arrays internally.                                                                                       |
-| `transient` state variables | ⚠️ | Internal calls share state until the NeoVM invocation ends. Emits `W_TRANSIENT_INVOCATION`. |
+| `transient` state variables | ⚠️ | Internal calls and synchronous callbacks share state until the outer invocation ends. Emits `W_TRANSIENT_INVOCATION`. |
 | Function types            | ⚠️ | Internal function parameters and locals support NeoVM `PUSHA` and `CALLA`, including unambiguous references such as `Comparators.lt`. External function values and persistent function pointers remain unsupported. |
 
 ## Partial type details
 
 **`address payable`** — The type is accepted and treated identically to `address`. On Neo, `.transfer(amount)` / `.send(amount)` compile via GAS NEP-17 transfer lowering (`transfer(from,to,amount,data)`), so behavior is close but not identical to EVM attached-value calls.
 
-**`transient` state variables** use a NeoVM static map initialized at each manifest entry. Internal calls share the map. Separate invocations in a single transaction can see different values, which differs from EIP-1153. Yul `tstore` and `tload` use a separate invocation-local map. Solidity value types and raw Yul keys do not share an EVM slot layout.
+**`transient` state variables** use a NeoVM static map. [Callback synchronization](../../additional-material/yul.md#transient-state-during-callbacks) uses temporary storage across synchronous reentry and costs extra GAS. Separate top-level invocations within a single transaction start fresh. Typed fields and Yul slots use separate maps.
 
 **`T[N]` (fixed array)** — Fixed-size arrays compile when the size `N` is a compile-time constant. Runtime-computed sizes require dynamic arrays (`T[]`).
 

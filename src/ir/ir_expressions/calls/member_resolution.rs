@@ -5,16 +5,57 @@ use super::*;
 pub(crate) fn is_chained_extension(
     inner: &Expression,
     method: &str,
-    arity: usize,
+    args: &[Expression],
     ctx: &LoweringContext,
 ) -> bool {
-    let inner_is_function_call = matches!(inner, Expression::FunctionCall(_, _, _));
-    inner_is_function_call
-        && ctx.has_using_directives()
+    let Expression::FunctionCall(_, cast, _) = inner else {
+        return false;
+    };
+    if let Expression::Variable(id) | Expression::MemberAccess(_, _, id) = cast.as_ref() {
+        if ctx.is_contract_type_name(&id.name) && has_interface_member(ctx, &id.name, method, args)
+        {
+            return false;
+        }
+    }
+    ctx.has_using_directives()
         && ctx.function_names.contains(method)
         && infer_type_from_expression(inner, ctx)
-            .is_none_or(|ty| ctx.receiver_matches_function_overload(method, arity + 1, &ty))
-        && ctx.neo_function_name(method, arity + 1).is_some()
+            .is_none_or(|ty| ctx.receiver_matches_function_overload(method, args.len() + 1, &ty))
+        && ctx.neo_function_name(method, args.len() + 1).is_some()
+}
+
+// An extension and a callback can have the same name and arity. A
+// Solidity struct cannot bind to a scalar parameter (e.g. PoolKey
+// in place of a callback sender). Keep unknown types conservative.
+fn has_interface_member(
+    ctx: &LoweringContext,
+    owner: &str,
+    method: &str,
+    args: &[Expression],
+) -> bool {
+    ctx.type_method_selectors(owner, method)
+        .is_some_and(|selectors| {
+            selectors.iter().any(|key| {
+                ctx.selector_registry
+                    .external_methods
+                    .get(&(owner.to_owned(), *key))
+                    .and_then(Option::as_ref)
+                    .is_none_or(|decl| {
+                        decl.inputs.len() == args.len()
+                            && decl.inputs.iter().zip(args).all(|(input, arg)| {
+                                match infer_type_from_expression(arg, ctx) {
+                                    Some(ValueType::Struct { .. }) => input.starts_with('('),
+                                    Some(
+                                        ValueType::Address
+                                        | ValueType::Integer { .. }
+                                        | ValueType::Boolean,
+                                    ) => !input.starts_with('('),
+                                    _ => true,
+                                }
+                            })
+                    })
+            })
+        })
 }
 
 /// An interface extension uses the merged library body and returns Neo
@@ -22,35 +63,22 @@ pub(crate) fn is_chained_extension(
 pub(crate) fn is_interface_extension(
     inner: &Expression,
     method: &str,
-    arity: usize,
+    args: &[Expression],
     ctx: &LoweringContext,
 ) -> bool {
     ctx.address_owner(inner).is_some_and(|owner| {
-        // A library overload can share the name of an interface method
-        // that takes additional arguments (e.g. the callback sender).
-        let has_member = ctx
-            .type_method_selectors(owner, method)
-            .is_some_and(|selectors| {
-                selectors.iter().any(|key| {
-                    ctx.selector_registry
-                        .external_methods
-                        .get(&(owner.to_owned(), *key))
-                        .and_then(Option::as_ref)
-                        .is_none_or(|decl| decl.inputs.len() == arity)
-                })
-            });
-        !has_member
+        !has_interface_member(ctx, owner, method, args)
             && ctx.using_target_types.iter().any(|t| {
                 t.as_deref().is_none_or(|ty| {
                     using_target_matches_signature(ty, &owner.to_ascii_lowercase())
                         || ty == "address"
                 })
             })
-            && ctx.receiver_matches_function_overload(method, arity + 1, &ValueType::Address)
-            && ctx.neo_function_name(method, arity + 1).is_some()
+            && ctx.receiver_matches_function_overload(method, args.len() + 1, &ValueType::Address)
+            && ctx.neo_function_name(method, args.len() + 1).is_some()
             && ctx.using_libraries.iter().any(|lib| {
                 let library = lib.rsplit('.').next().unwrap_or(lib);
-                let key = (library.to_owned(), method.to_owned(), arity + 1);
+                let key = (library.to_owned(), method.to_owned(), args.len() + 1);
                 ctx.selector_registry
                     .library_signatures
                     .get(&key)

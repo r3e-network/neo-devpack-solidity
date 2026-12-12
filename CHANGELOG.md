@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Share typed and Yul transient maps across synchronous Neo callbacks using temporary storage. Verify child rollback, cleanup and independent top-level calls.
+- Run unmodified Uniswap V4 PoolManager liquidity changes, swaps, settlement, donation and expected reverts on Neo Express against 14 EthereumJS reference cases.
+- Fix signed ABI returns, dynamic bytes and string assignments, interface dispatch, qualified struct constructors, memory tuple targets, address comparisons and nested mapping struct copies and deletes. Share repeated large constants and dynamic native calls at optimization levels 2 and 3.
+
 - Verify unmodified PoolManager initialization on Neo Express and EthereumJS, including the committed event and duplicate pool rejection. Resolve library extensions on interface fields by arity, hash flat memory structs and preserve the width and byte order of packed bytes32 values.
 - Lower Uniswap V4 tick bitmap updates, packed liquidity fields and typed hook calls. The pinned PoolManager build now has no skipped assembly. The scan reports 22 affected entries and 38 skipped entry/function pairs.
 - Preserve signed tuple fields, false booleans, dynamic offsets and full hook return buffers. Check 36 tick and hook cases with EthereumJS and eight Neo Express configurations.

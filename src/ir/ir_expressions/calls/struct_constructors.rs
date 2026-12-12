@@ -13,19 +13,38 @@ pub(crate) fn resolve_struct_type_by_name(
         .find_map(|ty| find_named_struct_type(ty, name))
 }
 
+// Solidity libraries may shadow a file-scope struct. Preserve the owner
+// before falling back to the short name used by imported aliases.
+fn constructor_type(func: &Expression, ctx: &LoweringContext) -> Option<(String, ValueType)> {
+    let (owner, name) = match func {
+        Expression::Variable(id) => (ctx.selector_registry.library_owner(id.loc), &id.name),
+        Expression::MemberAccess(_, base, id) => {
+            let owner = match base.as_ref() {
+                Expression::Variable(owner) | Expression::MemberAccess(_, _, owner) => {
+                    Some(owner.name.as_str())
+                }
+                _ => None,
+            };
+            (owner, &id.name)
+        }
+        _ => return None,
+    };
+    if let Some(owner) = owner {
+        let full = format!("{owner}.{name}");
+        if let Some(ty) = resolve_struct_type_by_name(ctx, &full) {
+            return Some((full, ty));
+        }
+    }
+    Some((name.clone(), resolve_struct_type_by_name(ctx, name)?))
+}
+
 pub(crate) fn try_lower_struct_constructor_call(
     func: &Expression,
     args: &[Expression],
     ctx: &mut LoweringContext,
     instructions: &mut Vec<Instruction>,
 ) -> Option<bool> {
-    let struct_name = match func {
-        Expression::Variable(identifier) => identifier.name.clone(),
-        Expression::MemberAccess(_, _, identifier) => identifier.name.clone(),
-        _ => return None,
-    };
-
-    let struct_type = resolve_struct_type_by_name(ctx, &struct_name)?;
+    let (struct_name, struct_type) = constructor_type(func, ctx)?;
     let ValueType::Struct { fields, .. } = &struct_type else {
         return None;
     };
@@ -46,13 +65,7 @@ pub(crate) fn try_lower_struct_constructor_named_call(
     ctx: &mut LoweringContext,
     instructions: &mut Vec<Instruction>,
 ) -> Option<bool> {
-    let struct_name = match func {
-        Expression::Variable(identifier) => identifier.name.clone(),
-        Expression::MemberAccess(_, _, identifier) => identifier.name.clone(),
-        _ => return None,
-    };
-
-    let struct_type = resolve_struct_type_by_name(ctx, &struct_name)?;
+    let (struct_name, struct_type) = constructor_type(func, ctx)?;
     let ValueType::Struct { fields, .. } = &struct_type else {
         return None;
     };

@@ -139,6 +139,11 @@ pub(crate) fn collect_native_permissions(
     ir_module: &ir::Module,
 ) -> BTreeMap<String, BTreeSet<String>> {
     let mut native_methods: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+    if codegen::shares_transient_state(ir_module) {
+        for method in ["serialize", "deserialize"] {
+            require_native_method(&mut native_methods, ir::NativeContract::StdLib, method);
+        }
+    }
 
     for function in &ir_module.functions {
         for block in &function.basic_blocks {

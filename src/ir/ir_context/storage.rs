@@ -226,6 +226,22 @@ pub(crate) fn emit_storage_load(
         }
     };
 
+    // Structs occupy separate field slots even after a field subscript.
+    // after_keys preserves each field's place in the combined key path.
+    if matches!(reference.value_type, ValueType::Struct { .. }) {
+        push_trailing_keys_for_slot(instructions);
+        push_keys_for_slot(instructions);
+        let mut key_types = reference.key_types.clone();
+        key_types.extend_from_slice(&reference.trailing_key_types);
+        instructions.push(Instruction::LoadStructField {
+            state_index: reference.state_index,
+            key_types,
+            field_keys: reference.field_keys(),
+            field_type: reference.value_type.clone(),
+        });
+        return true;
+    }
+
     // Task #82: nested mapping inside struct field — `slots[k].balances[a]`.
     if !reference.trailing_key_expressions.is_empty() && !reference.field_path.is_empty() {
         let field_keys = reference.field_keys();
@@ -249,19 +265,6 @@ pub(crate) fn emit_storage_load(
             key_types: reference.key_types.clone(),
             field_keys,
             field_type: field.ty.clone(),
-        });
-        return true;
-    }
-
-    // Derive the root slot once. The recursive struct emitter copies
-    // arrays by value and preserves mapping positions without touching them.
-    if matches!(reference.value_type, ValueType::Struct { .. }) {
-        push_keys_for_slot(instructions);
-        instructions.push(Instruction::LoadStructField {
-            state_index: reference.state_index,
-            key_types: reference.key_types.clone(),
-            field_keys: Vec::new(),
-            field_type: reference.value_type.clone(),
         });
         return true;
     }
@@ -352,6 +355,22 @@ pub(crate) fn emit_storage_store(
         }
     };
 
+    // Structs occupy separate field slots even after a field subscript.
+    // after_keys preserves each field's place in the combined key path.
+    if matches!(reference.value_type, ValueType::Struct { .. }) {
+        push_trailing_keys_for_slot(instructions);
+        push_keys_for_slot(instructions);
+        let mut key_types = reference.key_types.clone();
+        key_types.extend_from_slice(&reference.trailing_key_types);
+        instructions.push(Instruction::StoreStructField {
+            state_index: reference.state_index,
+            key_types,
+            field_keys: reference.field_keys(),
+            field_type: reference.value_type.clone(),
+        });
+        return true;
+    }
+
     // Task #82: nested mapping inside struct field — `slots[k].balances[a] = v`.
     if !reference.trailing_key_expressions.is_empty() && !reference.field_path.is_empty() {
         let field_keys = reference.field_keys();
@@ -374,19 +393,6 @@ pub(crate) fn emit_storage_store(
             key_types: reference.key_types.clone(),
             field_keys,
             field_type: field.ty.clone(),
-        });
-        return true;
-    }
-
-    // Derive the root slot once. The recursive struct emitter copies
-    // arrays by value and preserves mapping positions without touching them.
-    if matches!(reference.value_type, ValueType::Struct { .. }) {
-        push_keys_for_slot(instructions);
-        instructions.push(Instruction::StoreStructField {
-            state_index: reference.state_index,
-            key_types: reference.key_types.clone(),
-            field_keys: Vec::new(),
-            field_type: reference.value_type.clone(),
         });
         return true;
     }

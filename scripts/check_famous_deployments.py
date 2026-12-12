@@ -5,11 +5,10 @@ import argparse
 import base64
 from concurrent.futures import ThreadPoolExecutor
 import json
-import os
 from pathlib import Path
-import subprocess
 import tempfile
 
+from check_pool_callbacks import check_callbacks, create_chain
 from check_openzeppelin_compat import MAX_TRANSACTION_SCRIPT_BYTES, deployment_script_size, script_size
 
 
@@ -125,22 +124,10 @@ def check_pool_manager(address, invoke, xp):
 
 
 def verify(compiler, modules, work, config=None):
-    chain = work / "local.neo-express"
+    run, xp = create_chain(work)
     invoke = work / "read.neo-invoke.json"
     includes = [modules, modules / "@uniswap/v4-core/lib", modules / "@uniswap/v4-periphery/lib"]
     results = []
-
-    def run(*args):
-        cmd = [str(arg) for arg in args]
-        result = subprocess.run(cmd, cwd=work, env={**os.environ, "HOME": str(work)},
-                                capture_output=True, text=True, encoding="utf-8",
-                                errors="replace", timeout=120, stdin=subprocess.DEVNULL)
-        if result.returncode:
-            raise RuntimeError(f"{cmd[:3]} failed: {(result.stdout + result.stderr)[-700:]}")
-        return result.stdout.strip()
-
-    def xp(*args):
-        return run("neoxp", *args, "-i", chain)
 
     level, callt, mode = config or (2, True, None)
 
@@ -176,8 +163,6 @@ def verify(compiler, modules, work, config=None):
                             uncompressedWithoutArgs=deployment_script_size(nef, manifest)))
         return {"hash160": address}
 
-    run("neoxp", "create", "-o", chain)
-    xp("transfer", "50000", "GAS", "genesis", "node1")
     if mode and mode != "manager":
         return library_probes(compiler, includes, work, run, xp, config)
     aave = "@aave/core-v3/contracts/protocol/pool/"
@@ -190,6 +175,8 @@ def verify(compiler, modules, work, config=None):
     manager = deploy("@uniswap/v4-core/src/PoolManager.sol", [address], "owner", owner)
     results[-1]["initialization"] = check_pool_manager(manager["hash160"], invoke, xp)
     if mode == "manager":
+        fixtures = Path(__file__).resolve().parents[1] / "tests/fixtures/solidity_compat"
+        results[-1]["callbacks"] = check_callbacks(compiler, work, run, xp, manager["hash160"], level, callt, fixtures)
         results[-1].update(optimization=level, callt=callt)
         return results
     deploy(chainlink + "vrf/dev/VRFCoordinatorV2_5.sol", [address], "MAX_NUM_WORDS", "500")
@@ -226,7 +213,7 @@ def main():
     parser.add_argument("cache", type=Path)
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--manager-matrix", dest="mode", action="store_const", const="manager",
-                       help="initialize the original V4 PoolManager at -O2 and -O3 with CALLT off and on")
+                       help="initialize, settle and swap on the original V4 PoolManager at -O2 and -O3 with CALLT off and on")
     modes.add_argument("--pool-matrix", dest="mode", action="store_const", const="pool",
                        help="check Uniswap V4 ticks and hooks across optimization and CALLT modes")
     modes.add_argument("--field-matrix", dest="mode", action="store_const", const="field",

@@ -435,9 +435,10 @@ each imported library the contract uses.
 
 ## Runtime limits
 
-NeoVM static fields share transient values across internal calls and reset
-at the next invocation. EIP-1153 can share values across separate calls in
-one transaction. Typed transient variables and Yul keys use separate maps.
+Internal calls and synchronous callbacks share transient values. The
+[callback bridge](../additional-material/yul.md#transient-state-during-callbacks)
+uses temporary storage and costs extra GAS. Separate top-level calls in one
+transaction start fresh. Typed variables and Yul keys use separate maps.
 The compiler reports `W_TRANSIENT_INVOCATION` for typed transient state.
 
 Raw Yul scratch memory is block-local. Its default limit is 256 bytes,

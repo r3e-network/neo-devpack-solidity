@@ -336,8 +336,8 @@ pub(crate) fn is_this_external_tuple_call(rhs: &Expression, ctx: &mut LoweringCo
         return true;
     }
 
-    if is_interface_extension(inner, &member.name, args.len(), ctx)
-        || is_chained_extension(inner, &member.name, args.len(), ctx)
+    if is_interface_extension(inner, &member.name, args, ctx)
+        || is_chained_extension(inner, &member.name, args, ctx)
     {
         return false;
     }
@@ -367,44 +367,13 @@ pub(crate) fn is_this_external_tuple_call(rhs: &Expression, ctx: &mut LoweringCo
     )
 }
 
-/// Wave-#28 fix — same-contract `T[] memory got = this.method();` (and the
-/// interface-cast / address-typed call shapes covered by
-/// `is_this_external_tuple_call`) where `method` returns a single
-/// dynamic-ABI-shaped value (`T[]` / `bytes` / `string`).
-///
-/// Background. Bug #25 wired up `abi.decode(buf, (T[]))` correctly in the
-/// builtins helpers (`emit_abi_decode_dynamic_top_level`). The sibling
-/// fix (above, ~line 347) extends the same compile-time decode to the
-/// tuple-destructure RHS — but only for **static-1-slot** members. A
-/// single-LHS dynamic return (`uint256[] memory got = this.makeArray()`)
-/// dropped through to the generic `Variable` branch which `StoreLocal`'d
-/// the raw ABI ByteString. Subsequent `got.length` then read the byte
-/// length of the encoded payload (e.g. 224 = 32 head + 32 length-prefix +
-/// 5*32 elements for a five-element `uint256[]`) instead of the element
-/// count (5).
-///
-/// This helper, called from both the plain-assignment branch and the
-/// `lower_variable_definition_statement` initializer path, detects the
-/// pattern, runs the dynamic-decode chain on the buffer, and stores the
-/// resulting NeoVM Array (or ByteString for string/bytes) into the
-/// destination slot. Callers must have already verified the LHS slot
-/// type — passed via `dst_type` — and resolved the slot index. Returns
-/// `true` if the decode-and-store path fired (the caller must skip its
-/// own lowering of `rhs`); `false` otherwise (caller falls back).
-///
-/// Static-slot single-LHS returns (`uint256 x = this.foo()`) are NOT
-/// routed through here — they are handled by the existing single-result
-/// dispatch lowering elsewhere in the call chain. Dynamic types are the
-/// novel case: their wire shape (head-offset + length + payload) needs
-/// the dedicated walker.
-/// Bug-hunt #9 — a PLAIN same-contract call `f(args)` to a Public/External
-/// function returning a single dynamic array / `bytes` / `string`. The callee
-/// body ABI-encodes that return (the external calling convention), so binding
-/// the raw call result would store the EVM `offset||length||elements` blob
-/// (e.g. `m.length` reads 160 instead of 3). Decode the blob back into the
-/// value — the same fix the `this.method()` path already applies, but keyed on
-/// `is_externally_callable_fn` since a plain call has no `this.`/cast receiver.
-/// (An `internal` callee does NOT ABI-encode and already binds correctly.)
+/// Mirror wrap_external_single_array_return_value. Only arrays use the
+/// offset/length ABI envelope. Neo methods return bytes and strings as
+/// native byte strings, even if their prefix resembles an ABI offset.
+fn dynamic_array_result(ty: &ValueType) -> bool {
+    matches!(ty, ValueType::Array(_)) && abi_dynamic_decode_value_type_is_supported(ty)
+}
+
 pub(crate) fn try_lower_plain_external_dynamic_assign(
     slot: usize,
     rhs: &Expression,
@@ -412,7 +381,7 @@ pub(crate) fn try_lower_plain_external_dynamic_assign(
     ctx: &mut LoweringContext,
     instructions: &mut Vec<Instruction>,
 ) -> bool {
-    if !abi_dynamic_decode_value_type_is_supported(dst_type) {
+    if !dynamic_array_result(dst_type) {
         return false;
     }
     // `rhs` must be a plain call `f(args)` to an externally-callable function
@@ -451,7 +420,7 @@ pub(crate) fn try_lower_this_external_dynamic_assign(
     ctx: &mut LoweringContext,
     instructions: &mut Vec<Instruction>,
 ) -> bool {
-    if !abi_dynamic_decode_value_type_is_supported(dst_type) {
+    if !dynamic_array_result(dst_type) {
         return false;
     }
     if !is_this_external_tuple_call(rhs, ctx) {
@@ -473,9 +442,7 @@ pub(crate) fn try_lower_this_external_dynamic_assign(
     );
     instructions.push(Instruction::StoreLocal(buffer_local));
 
-    // Decode the top-level dynamic value (`T[]` => Array of decoded
-    // elements; `string`/`bytes` => ByteString). Stack on exit:
-    // `[decoded_value]`.
+    // Decode the top-level array into Neo items.
     emit_abi_decode_dynamic_top_level(buffer_local, dst_type, ctx, instructions);
 
     instructions.push(Instruction::StoreLocal(slot));
