@@ -108,15 +108,35 @@ pub(crate) fn lower_yul_env_call(
             arg_count: 1,
         }),
         "extcodesize" => {
-            // Neo has no EVM bytecode; approximate contract existence via
-            // ContractManagement.isContract(addr) → 0/1 length.
-            instructions.push(Instruction::CallBuiltin {
-                builtin: BuiltinCall::NativeCall {
-                    contract: NativeContract::ContractManagement,
-                    method: "isContract".to_string(),
+            // A Yul address can also be a numeric expression. Normalize its
+            // low 160 bits to a fixed-width, little-endian UInt160.
+            let ready = ctx.next_label();
+            instructions.extend([
+                Instruction::Dup,
+                Instruction::IsType {
+                    target: ConvertTarget::Integer,
                 },
-                arg_count: 1,
-            });
+                Instruction::JumpIf { target: ready },
+                Instruction::PushLiteral(LiteralValue::Integer((BigInt::one() << 160usize) - 1)),
+                Instruction::BinaryOp(BinaryOperator::BitAnd),
+                Instruction::Convert {
+                    target: ConvertTarget::ByteArray,
+                },
+                Instruction::PushLiteral(LiteralValue::ByteArray(vec![0; 20])),
+                Instruction::CallBuiltin {
+                    builtin: BuiltinCall::BytesConcat,
+                    arg_count: 2,
+                },
+                Instruction::PushLiteral(LiteralValue::int(0)),
+                Instruction::PushLiteral(LiteralValue::int(20)),
+                Instruction::Substr,
+                Instruction::Convert {
+                    target: ConvertTarget::ByteArray,
+                },
+                Instruction::Label(ready),
+            ]);
+            emit_external_code(ctx, instructions);
+            instructions.push(Instruction::GetSize);
         }
         "extcodehash" => {
             // No EVM code hash on Neo; return bytes32(0).

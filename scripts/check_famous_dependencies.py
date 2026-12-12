@@ -13,7 +13,9 @@ import subprocess
 import tarfile
 import tempfile
 
-from check_openzeppelin_compat import MAX_NEF_BYTES, MAX_TRANSACTION_BYTES, MAX_TRANSACTION_SCRIPT_BYTES, probe
+from check_openzeppelin_compat import (
+    MAX_NEF_BYTES, MAX_TRANSACTION_BYTES, MAX_TRANSACTION_SCRIPT_BYTES, probe, skipped_delta,
+)
 
 ROOT = Path(__file__).resolve().parents[1]
 VENDOR = ROOT / "third_party/famous-contracts/sources"
@@ -97,7 +99,13 @@ def main():
     parser.add_argument("--min-script-fit", type=int, default=0,
                         help="Minimum direct deployment scripts within 65535 bytes before constructor data")
     parser.add_argument("--baseline", type=Path, help="Fail if any passing baseline entry stops compiling")
+    parser.add_argument("--max-skipped-assembly", type=int,
+                        help="Maximum entries with one or more assembly blocks compiled as a no-op")
+    parser.add_argument("--fail-on-new-skipped-assembly", action="store_true",
+                        help="Fail if a common entry starts skipping a previously supported function")
     opts = parser.parse_args()
+    if opts.fail_on_new_skipped_assembly and not opts.baseline:
+        parser.error("--fail-on-new-skipped-assembly requires --baseline")
     if opts.prepare:
         prepare(opts.cache)
     modules = opts.cache.resolve() / "node_modules"
@@ -137,6 +145,8 @@ def main():
                 "withinDeploymentScriptLimit": sum(
                     a["deploymentScriptBytes"] <= MAX_TRANSACTION_SCRIPT_BYTES for a in artifacts.values()
                 ),
+                "skippedAssemblyEntries": sum("skippedAssembly" in ws for ws in diagnostics.values()),
+                "lowLevelTrapEntries": sum("lowLevelTrap" in ws for ws in diagnostics.values()),
                 "artifacts": artifacts, "failed": failures, "warnings": diagnostics,
                 "skippedAssemblyFunctions": skipped_functions}
 
@@ -145,7 +155,12 @@ def main():
         baseline = scan(opts.baseline)
         before = set(baseline["failed"])
         after = set(result["failed"])
+        common = baseline["artifacts"].keys() & result["artifacts"].keys()
+        old = baseline["skippedAssemblyFunctions"]
+        new = result["skippedAssemblyFunctions"]
         result.update(baselinePassed=baseline["passed"], gained=sorted(before - after),
+                      newSkippedAssemblyFunctions=skipped_delta(old, new, common),
+                      resolvedSkippedAssemblyFunctions=skipped_delta(new, old, common),
                       regressed=sorted(after - before))
     print(json.dumps(result, indent=2))
     trap = any("runtimeTrap" in warnings for warnings in result["warnings"].values())
@@ -153,6 +168,9 @@ def main():
                or result["withinNefLimit"] < opts.min_nef_fit
                or result["withinDeploymentScriptLimit"] < opts.min_script_fit
                or result["belowTransactionLimit"] < opts.min_tx_fit
+               or (opts.max_skipped_assembly is not None
+                   and result["skippedAssemblyEntries"] > opts.max_skipped_assembly)
+               or (opts.fail_on_new_skipped_assembly and bool(result["newSkippedAssemblyFunctions"]))
                or (opts.fail_on_runtime_trap and trap))
 
 

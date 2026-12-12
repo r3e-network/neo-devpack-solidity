@@ -261,53 +261,16 @@ pub(crate) fn lower_yul_function_call_as_expression(
             }
             true
         }
-        "div" | "mod" => {
-            // Yul (EVM) semantics: division/modulo by zero yields 0, NOT a fault.
-            // (Unlike high-level Solidity, which Panics 0x12 — that guard lives in
-            // the binary-expression path, not here.)
-            if call.arguments.len() != 2 {
+        "div" | "mod" | "sdiv" | "smod" => {
+            let [a, b] = call.arguments.as_slice() else {
+                return false;
+            };
+            if !opcodes::numeric_operand(a, state, ctx, instructions)
+                || !opcodes::numeric_operand(b, state, ctx, instructions)
+            {
                 return false;
             }
-            if !lower_yul_expression(&call.arguments[0], state, ctx, instructions) {
-                return false;
-            }
-            if !lower_yul_expression(&call.arguments[1], state, ctx, instructions) {
-                return false;
-            }
-            let tmp = ctx.next_label();
-            let b_local = ctx.allocate_local(format!("__yul_div_b_{tmp}"), None);
-            let a_local = ctx.allocate_local(format!("__yul_div_a_{tmp}"), None);
-            instructions.push(Instruction::StoreLocal(b_local)); // divisor (top)
-            instructions.push(Instruction::StoreLocal(a_local)); // dividend
-            let nonzero = ctx.next_label();
-            let done = ctx.next_label();
-            // `JumpIf` jumps when the condition is FALSE: divisor != 0 -> divide.
-            instructions.push(Instruction::LoadLocal(b_local));
-            instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
-                BigInt::zero(),
-            )));
-            instructions.push(Instruction::BinaryOp(BinaryOperator::Eq));
-            instructions.push(Instruction::JumpIf { target: nonzero });
-            instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
-                BigInt::zero(),
-            )));
-            instructions.push(Instruction::Jump { target: done });
-            instructions.push(Instruction::Label(nonzero));
-            instructions.push(Instruction::LoadLocal(a_local));
-            instructions.push(Instruction::LoadLocal(b_local));
-            // EVM div/mod are UNSIGNED; native NeoVM DIV/MOD are signed and
-            // wrong for operands >= 2^255. Route through the software unsigned
-            // divmod (the divisor is provably non-zero here).
-            emit_u256_arithmetic(
-                ctx,
-                instructions,
-                if name == "mod" {
-                    BinaryOperator::Mod
-                } else {
-                    BinaryOperator::Div
-                },
-            );
-            instructions.push(Instruction::Label(done));
+            opcodes::emit_yul_division(name, ctx, instructions);
             true
         }
         "and" | "or" | "xor" => {
@@ -391,26 +354,7 @@ pub(crate) fn lower_yul_function_call_as_expression(
         }
         // Yul `slt`/`sgt`(a, b): SIGNED 256-bit comparison; native NeoVM LT/GT
         // are signed, so emit directly then convert bool→int.
-        "slt" | "sgt" => {
-            if call.arguments.len() != 2 {
-                return false;
-            }
-            if !lower_yul_expression(&call.arguments[0], state, ctx, instructions) {
-                return false;
-            }
-            if !lower_yul_expression(&call.arguments[1], state, ctx, instructions) {
-                return false;
-            }
-            match name {
-                "slt" => instructions.push(Instruction::BinaryOp(BinaryOperator::Lt)),
-                _ => instructions.push(Instruction::BinaryOp(BinaryOperator::Gt)),
-            }
-            instructions.push(Instruction::Convert {
-                target: ConvertTarget::Integer,
-            });
-            true
-        }
-        "lt" | "gt" | "eq" => {
+        "slt" | "sgt" | "lt" | "gt" | "eq" => {
             if call.arguments.len() != 2 {
                 return false;
             }
@@ -425,6 +369,8 @@ pub(crate) fn lower_yul_function_call_as_expression(
             // underflow produces a negative-looking value). Route lt/gt through
             // the unsigned-256 compare; `eq` is sign-agnostic.
             match name {
+                "slt" => instructions.push(Instruction::BinaryOp(BinaryOperator::Lt)),
+                "sgt" => instructions.push(Instruction::BinaryOp(BinaryOperator::Gt)),
                 "lt" => emit_u256_unsigned_compare(instructions, BinaryOperator::Lt),
                 "gt" => emit_u256_unsigned_compare(instructions, BinaryOperator::Gt),
                 _ => instructions.push(Instruction::BinaryOp(BinaryOperator::Eq)),
@@ -467,6 +413,13 @@ pub(crate) fn lower_yul_function_call_as_expression(
             let max_u256: BigInt = (BigInt::one() << 256usize) - BigInt::one();
             instructions.push(Instruction::PushLiteral(LiteralValue::Integer(max_u256)));
             instructions.push(Instruction::BinaryOp(BinaryOperator::BitXor));
+            true
+        }
+        "address" if call.arguments.is_empty() => {
+            instructions.push(Instruction::CallBuiltin {
+                builtin: BuiltinCall::Syscall("System.Runtime.GetExecutingScriptHash".into()),
+                arg_count: 0,
+            });
             true
         }
         "caller" => {
@@ -633,7 +586,7 @@ pub(crate) fn lower_yul_function_call_as_expression(
     }
 }
 
-fn small_literal(expr: &solang_parser::pt::YulExpression) -> Option<u32> {
+pub(in crate::ir) fn small_literal(expr: &solang_parser::pt::YulExpression) -> Option<u32> {
     use solang_parser::pt::YulExpression as Expr;
     match expr {
         Expr::NumberLiteral(_, text, exp, _) if exp.is_empty() => text.parse().ok(),

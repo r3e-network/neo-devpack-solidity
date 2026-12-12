@@ -168,86 +168,116 @@ pub(crate) fn lower_yul_modular(
     true
 }
 
-/// Emit `signextend(byte_index, value)` — sign-extend the low `8*(byte_index+1)`
-/// bits of `value` to 256 bits. EVM signextend(b, x) treats x as a signed
-/// integer of width `8*(b+1)` and widens to 256 bits; `b >= 31` is a no-op.
+/// Operands are already evaluated, with the divisor at the top. Every Yul
+/// division returns zero for a zero divisor. Solidity's checked panic belongs
+/// only to the high-level operators.
+pub(super) fn emit_yul_division(name: &str, ctx: &mut LoweringContext, out: &mut Vec<Instruction>) {
+    use Instruction::{BinaryOp, Drop, Dup, Jump, JumpIf, Label, PushLiteral};
+    let zero = ctx.next_label();
+    let done = ctx.next_label();
+    let op = if name.ends_with("mod") {
+        BinaryOperator::Mod
+    } else {
+        BinaryOperator::Div
+    };
+    out.extend([Dup, JumpIf { target: zero }]);
+    if name.starts_with('s') {
+        if op == BinaryOperator::Div {
+            // MIN / -1 must wrap to MIN. NeoVM cannot materialize +2^255
+            // even as an intermediate value, so bypass DIV for this pair.
+            let divide = ctx.next_label();
+            let min = -(BigInt::one() << 255usize);
+            out.extend([
+                Dup,
+                PushLiteral(LiteralValue::int(-1)),
+                BinaryOp(BinaryOperator::Eq),
+                JumpIf { target: divide },
+                Drop(ValueType::Any),
+                Dup,
+                PushLiteral(LiteralValue::Integer(min)),
+                BinaryOp(BinaryOperator::Eq),
+                Instruction::LogicalNot,
+                JumpIf { target: done },
+                PushLiteral(LiteralValue::int(-1)),
+                Label(divide),
+            ]);
+        }
+        out.push(BinaryOp(op));
+    } else {
+        emit_u256_arithmetic(ctx, out, op);
+    }
+    out.extend([
+        Jump { target: done },
+        Label(zero),
+        Drop(ValueType::Any),
+        Drop(ValueType::Any),
+        PushLiteral(LiteralValue::int(0)),
+        Label(done),
+    ]);
+}
+
+/// Extend the low 8*(index+1) bits of a 256-bit word. No shift may
+/// materialize the positive integer 2^255 on NeoVM.
 pub(crate) fn lower_yul_signextend(
     byte_index_expr: &solang_parser::pt::YulExpression,
     value_expr: &solang_parser::pt::YulExpression,
     state: &mut YulLoweringState,
     ctx: &mut LoweringContext,
-    instructions: &mut Vec<Instruction>,
+    out: &mut Vec<Instruction>,
 ) -> bool {
-    let tmp = ctx.next_label();
-    let b_local = ctx.allocate_local(format!("__yul_se_b_{tmp}"), None);
-    let x_local = ctx.allocate_local(format!("__yul_se_x_{tmp}"), None);
-
-    if !lower_yul_expression(byte_index_expr, state, ctx, instructions) {
+    use Instruction::{BinaryOp, Dup, JumpIf, Label, LoadLocal, PushLiteral, StoreLocal};
+    if let Some(index) = small_literal(byte_index_expr) {
+        if !numeric_operand(value_expr, state, ctx, out) {
+            return false;
+        }
+        if index < 31 {
+            // ((x & low_bits) ^ sign) - sign
+            let sign = BigInt::one() << (8 * index + 7);
+            out.extend([
+                PushLiteral(LiteralValue::Integer((&sign << 1usize) - 1)),
+                BinaryOp(BinaryOperator::BitAnd),
+                PushLiteral(LiteralValue::Integer(sign.clone())),
+                BinaryOp(BinaryOperator::BitXor),
+                PushLiteral(LiteralValue::Integer(sign)),
+                BinaryOp(BinaryOperator::Sub),
+            ]);
+        }
+        return true;
+    }
+    if !numeric_operand(byte_index_expr, state, ctx, out) {
         return false;
     }
-    instructions.push(Instruction::StoreLocal(b_local));
-    if !lower_yul_expression(value_expr, state, ctx, instructions) {
-        return false;
-    }
-    instructions.push(Instruction::StoreLocal(x_local));
-
-    // b >= 31 -> no-op (value already 256 bits).
-    let extend = ctx.next_label();
     let done = ctx.next_label();
-    instructions.push(Instruction::LoadLocal(b_local));
-    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
-        BigInt::from(31u32),
-    )));
-    instructions.push(Instruction::BinaryOp(BinaryOperator::Lt));
-    instructions.push(Instruction::JumpIf { target: extend });
-    instructions.push(Instruction::LoadLocal(x_local));
-    instructions.push(Instruction::Jump { target: done });
-
-    // bit_width = 8 * (b + 1); sign_bit = 1 << (bit_width - 1); mask = sign_bit - 1
-    // result = (x & mask) - (x & sign_bit)   (two's-complement sign extension)
-    instructions.push(Instruction::Label(extend));
-    // bit_width = 8*(b+1)
-    instructions.push(Instruction::LoadLocal(b_local));
-    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
-        BigInt::one(),
-    )));
-    instructions.push(Instruction::BinaryOp(BinaryOperator::Add));
-    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
-        BigInt::from(8u32),
-    )));
-    instructions.push(Instruction::BinaryOp(BinaryOperator::Mul));
-    let bw_local = ctx.allocate_local(format!("__yul_se_bw_{tmp}"), None);
-    instructions.push(Instruction::StoreLocal(bw_local));
-    // sign_bit = 1 << (bw - 1)
-    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
-        BigInt::one(),
-    )));
-    instructions.push(Instruction::LoadLocal(bw_local));
-    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
-        BigInt::one(),
-    )));
-    instructions.push(Instruction::BinaryOp(BinaryOperator::Sub));
-    instructions.push(Instruction::BinaryOp(BinaryOperator::Shl));
-    let sign_local = ctx.allocate_local(format!("__yul_se_sign_{tmp}"), None);
-    instructions.push(Instruction::StoreLocal(sign_local));
-    // mask = sign_bit - 1
-    instructions.push(Instruction::LoadLocal(sign_local));
-    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
-        BigInt::one(),
-    )));
-    instructions.push(Instruction::BinaryOp(BinaryOperator::Sub));
-    let mask_local = ctx.allocate_local(format!("__yul_se_mask_{tmp}"), None);
-    instructions.push(Instruction::StoreLocal(mask_local));
-    // result = (x & mask) - (x & sign_bit)
-    instructions.push(Instruction::LoadLocal(x_local));
-    instructions.push(Instruction::LoadLocal(mask_local));
-    instructions.push(Instruction::BinaryOp(BinaryOperator::BitAnd));
-    instructions.push(Instruction::LoadLocal(x_local));
-    instructions.push(Instruction::LoadLocal(sign_local));
-    instructions.push(Instruction::BinaryOp(BinaryOperator::BitAnd));
-    instructions.push(Instruction::BinaryOp(BinaryOperator::Sub));
-    instructions.push(Instruction::Label(done));
-    let _ = state;
+    let index = ctx.allocate_local(format!("__yul_se_index_{done}"), None);
+    out.push(StoreLocal(index));
+    if !numeric_operand(value_expr, state, ctx, out) {
+        return false;
+    }
+    // Keep x on the stack when the unsigned index is 31 or larger.
+    out.extend([LoadLocal(index), PushLiteral(LiteralValue::int(31))]);
+    emit_u256_unsigned_compare(out, BinaryOperator::Lt);
+    out.extend([
+        JumpIf { target: done },
+        PushLiteral(LiteralValue::int(1)),
+        LoadLocal(index),
+        PushLiteral(LiteralValue::int(8)),
+        BinaryOp(BinaryOperator::Mul),
+        PushLiteral(LiteralValue::int(7)),
+        BinaryOp(BinaryOperator::Add),
+        BinaryOp(BinaryOperator::Shl),
+        Dup,
+        StoreLocal(index),
+        PushLiteral(LiteralValue::int(2)),
+        BinaryOp(BinaryOperator::Mul),
+        PushLiteral(LiteralValue::int(1)),
+        BinaryOp(BinaryOperator::Sub),
+        BinaryOp(BinaryOperator::BitAnd),
+        LoadLocal(index),
+        BinaryOp(BinaryOperator::BitXor),
+        LoadLocal(index),
+        BinaryOp(BinaryOperator::Sub),
+        Label(done),
+    ]);
     true
 }
 

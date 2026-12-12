@@ -40,11 +40,7 @@ pub(crate) fn try_lower_length_property(
         return None;
     }
 
-    // Neo doesn't expose EVM bytecode, but many Solidity contracts use
-    // `address.code.length > 0` as a contract-existence check. On Neo N3 we can
-    // approximate this by calling `ContractManagement.isContract(address)`:
-    // - false => non-contract => length 0
-    // - true => contract exists => length 1
+    // Keep the length consistent with the actual bytes returned by address.code.
     if let Expression::MemberAccess(_, code_inner, code_member) = inner {
         if code_member.name == "code"
             && matches!(
@@ -56,30 +52,8 @@ pub(crate) fn try_lower_length_property(
                 return Some(false);
             }
 
-            instructions.push(Instruction::CallBuiltin {
-                builtin: BuiltinCall::NativeCall {
-                    contract: NativeContract::ContractManagement,
-                    method: "isContract".to_string(),
-                },
-                arg_count: 1,
-            });
-
-            let not_contract_label = ctx.next_label();
-            let end_label = ctx.next_label();
-
-            // JumpIf branches on false, so this jumps when isContract == false.
-            instructions.push(Instruction::JumpIf {
-                target: not_contract_label,
-            });
-            instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
-                BigInt::one(),
-            )));
-            instructions.push(Instruction::Jump { target: end_label });
-            instructions.push(Instruction::Label(not_contract_label));
-            instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
-                BigInt::zero(),
-            )));
-            instructions.push(Instruction::Label(end_label));
+            emit_external_code(ctx, instructions);
+            instructions.push(Instruction::GetSize);
             return Some(true);
         }
     }
@@ -256,12 +230,37 @@ pub(crate) fn try_lower_code_property(
             "address.code auto-mapped to the Neo contract script bytes via ContractManagement.getContract(). This differs from EVM runtime bytecode semantics and returns empty bytes for non-contract addresses.",
             "Use ContractManagement.isContract(address) or address.code.length when you only need existence checks.",
         );
-        instructions.push(Instruction::CallBuiltin {
-            builtin: BuiltinCall::GetContractScript,
-            arg_count: 1,
-        });
+        emit_external_code(ctx, instructions);
         return Some(true);
     }
 
     Some(false)
+}
+
+/// Address on the stack -> serialized Neo code image, or empty for an EOA.
+/// Neo has already registered the contract when _deploy runs. Hide only
+/// this contract during its own initialization, including calls via aliases.
+pub(crate) fn emit_external_code(ctx: &mut LoweringContext, out: &mut Vec<Instruction>) {
+    let lookup = ctx.next_label();
+    let done = ctx.next_label();
+    out.extend([
+        Instruction::LoadDeploymentFlag,
+        Instruction::JumpIf { target: lookup },
+        Instruction::Dup,
+        Instruction::CallBuiltin {
+            builtin: BuiltinCall::Syscall("System.Runtime.GetExecutingScriptHash".into()),
+            arg_count: 0,
+        },
+        Instruction::BinaryOp(BinaryOperator::Eq),
+        Instruction::JumpIf { target: lookup },
+        Instruction::Drop(ValueType::Address),
+        Instruction::PushLiteral(LiteralValue::ByteArray(Vec::new())),
+        Instruction::Jump { target: done },
+        Instruction::Label(lookup),
+        Instruction::CallBuiltin {
+            builtin: BuiltinCall::GetContractScript,
+            arg_count: 1,
+        },
+        Instruction::Label(done),
+    ]);
 }

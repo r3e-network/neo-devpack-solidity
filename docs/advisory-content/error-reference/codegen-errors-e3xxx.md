@@ -34,7 +34,7 @@ error[E3001]: unsupported feature: delegatecall is not available on NeoVM
 **Blocked features include:**
 
 - `delegatecall` / `callcode` (caller-storage execution semantics)
-- Bytecode introspection (`extcodesize`, `extcodecopy`)
+- Exact EVM bytecode reads with `extcodecopy`. The supported `extcodesize` measures a Neo code image.
 - `CREATE2` opcode semantics
 
 **Fix:** Refactor to use Neo-native patterns. See [Solidity Feature Support](/solidity/feature-support) for the full compatibility matrix and [Parity and Limitations](/internals/parity-and-limitations) for details.

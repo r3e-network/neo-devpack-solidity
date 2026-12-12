@@ -121,7 +121,8 @@ The following Solidity/EVM constructs are blocked or restricted because they do 
 | Feature / Construct                  | Diagnostic                     | Reason                                                       |
 | ------------------------------------ | ------------------------------ | ------------------------------------------------------------ |
 | Inline assembly (`assembly { ... }`) | Warning / limited lowering     | Only selected Yul operations are lowered; EVM opcode parity is not available |
-| EVM assembly `extcodesize` / `extcodecopy` | Blocked in unsupported assembly paths | Use `address.code.length` or `ContractManagement.getContract()` for Neo contract-script checks |
+| `extcodesize` and `address.code.length` | Neo image size | Return the serialized NEF size on Neo N3, zero for a non-contract or for self during initial deployment. EVM byte offsets and hashes differ. |
+| `extcodecopy` and `extcodehash` | No equivalent EVM image | Do not rely on EVM runtime bytecode or its hash. Inspect `address.code` for the Neo image. |
 | `CREATE2` / EVM create opcodes       | Blocked                        | Neo deployment uses `ContractManagement.deploy()` and Neo contract hashes |
 
 ### Auto-Mapped Features (with Warnings)

@@ -308,6 +308,8 @@ pub enum Instruction {
     LoadTransientMap,
     /// Invocation-local table of memory arrays accessed via Yul word pointers.
     LoadYulArrays,
+    /// True only inside a first deployment, including internal calls from the constructor.
+    LoadDeploymentFlag,
     /// Last low-level result, shared by internal calls for this invocation.
     LoadReturnData,
     StoreReturnData,

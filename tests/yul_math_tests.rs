@@ -141,16 +141,11 @@ contract C {
         return r;
     }
 }"#;
-    // signextend(0, 0x80) -> sign extend low 8 bits: bit 7 set => -128 as int256
-    // = 2^256 - 128 as uint256. NeoVM minimal LE encoding of that is [0x80] =
-    // single byte 0x80 = 128 as u64 (minimal two's-complement: -128 needs one
-    // byte 0x80 since high bit set means it IS the sign). as_u256 reads low
-    // bytes; low byte = 0x80 = 128.
+    // Check the complete signed value. Both +128 and -128 have low byte 0x80.
     let (ok, rd, exc) =
         compile_and_run(src, "f", &[StackItem::Integer(0), StackItem::Integer(0x80)]);
     assert!(ok, "signextend must succeed; exc={exc:?}");
-    assert_eq!(rd[0], 0x80, "signextend(0,0x80) low byte = 0x80");
-    assert!(rd.len() <= 8, "signextend(0,0x80) minimal encoding");
+    assert_eq!(num_bigint::BigInt::from_signed_bytes_le(&rd), (-128).into());
     // signextend(0, 0x01) -> bit 7 clear => positive 1 => [0x01]
     let (ok, rd, exc) = compile_and_run(src, "f", &[StackItem::Integer(0), StackItem::Integer(1)]);
     assert!(ok, "signextend(0,1) must succeed; exc={exc:?}");
@@ -258,4 +253,121 @@ contract C {
     assert!(ok, "mcopy roundtrip must succeed; exc={exc:?}");
     // Only low 64 bits matter since i64 truncates; just check success + nonzero.
     assert!(!rd.is_empty(), "mcopy must produce return data");
+}
+
+#[test]
+fn signed_word_arithmetic_across_optimization_levels() {
+    use num_bigint::BigInt;
+    let source = r#"
+        pragma solidity ^0.8.24;
+        contract Signed {
+            function quotient(int x, int y) external pure returns (int v) {
+                assembly { v := sdiv(x,y) }
+            }
+            function remainder(int x, int y) external pure returns (int v) {
+                assembly { v := smod(x,y) }
+            }
+            function extend(uint i, uint x) external pure returns (int v) {
+                assembly { v := signextend(i,x) }
+            }
+            function fixedWidth(uint x) external pure returns (int v) {
+                assembly { v := signextend(2,x) }
+            }
+            function minimum(int y) external pure returns (int v) {
+                assembly { v := sdiv(shl(255,1),y) }
+            }
+            function minimumMod(int y) external pure returns (int v) {
+                assembly { v := smod(shl(255,1),y) }
+            }
+            function negativeIndex(uint x) external pure returns (int v) {
+                assembly { v := signextend(not(0),x) }
+            }
+        }
+    "#;
+    let min = -(BigInt::from(1) << 255usize);
+    for level in 0..=3 {
+        let art = compile_contracts(source, false, level).unwrap().remove(0);
+        let mut rt = NeoRuntime::new(RuntimeConfig::default()).unwrap();
+        let mut run = |name: &str, values: &[i64]| {
+            let args: Vec<_> = values.iter().copied().map(StackItem::Integer).collect();
+            let result = rt
+                .call_method(&art.bytecode, &art.tokens, &art.manifest, name, &args)
+                .unwrap();
+            assert!(result.success, "-O{level} {name}: {:?}", result.exception);
+            BigInt::from_signed_bytes_le(&result.return_data)
+        };
+        for a in [-127, -1, 0, 1, 127] {
+            for b in [-3, -1, 0, 1, 3] {
+                assert_eq!(
+                    run("quotient", &[a, b]),
+                    BigInt::from(if b == 0 { 0 } else { a / b })
+                );
+                assert_eq!(
+                    run("remainder", &[a, b]),
+                    BigInt::from(if b == 0 { 0 } else { a % b })
+                );
+            }
+        }
+        assert_eq!(run("minimum", &[-1]), min);
+        assert_eq!(run("minimumMod", &[-1]), 0.into());
+        assert_eq!(run("negativeIndex", &[128]), 128.into());
+        for (b, x, expected) in [
+            (0, 511, -1),
+            (1, 32769, -32767),
+            (2, 8388608, -8388608),
+            (30, 128, 128),
+            (31, 128, 128),
+            (32, 128, 128),
+        ] {
+            assert_eq!(run("extend", &[b, x]), expected.into());
+        }
+        assert_eq!(run("fixedWidth", &[0x12ffffff]), (-1).into());
+    }
+}
+
+#[test]
+fn checked_call_requires_exact_interface_layout_and_error_forwarding() {
+    let source = r#"
+        pragma solidity ^0.8.24;
+        interface Asset {
+            function send(address to, uint256 value) external returns (bool);
+        }
+        contract Client {
+            function relay(Asset asset, address to, uint256 value) external {
+                bytes4 selector = asset.send.selector;
+                assembly {
+                    let p := mload(0x40)
+                    mstore(p, selector)
+                    mstore(add(p, 4), and(to, 0xffffffffffffffffffffffffffffffffffffffff))
+                    mstore(add(p, 36), value)
+                    if iszero(call(gas(), asset, 0, p, 68, 0, 0)) {
+                        returndatacopy(0, 0, returndatasize())
+                        revert(0, returndatasize())
+                    }
+                }
+            }
+        }
+    "#;
+    let skipped = |src: &str| {
+        let contracts = compile_contracts(src, false, 2).unwrap();
+        let client = contracts
+            .iter()
+            .find(|c| c.metadata.name == "Client")
+            .unwrap();
+        client
+            .warnings
+            .iter()
+            .any(|w| w.message.contains("compiled as no-op"))
+    };
+    assert!(!skipped(source));
+    for (before, after) in [
+        ("add(p, 36)", "add(p, 32)"),
+        ("asset, 0, p", "asset, 1, p"),
+        ("p, 68", "p, 67"),
+        ("0xffffff", "0xfffffe"),
+        ("returndatacopy(0, 0", "returndatacopy(0, 1"),
+        ("revert(0, returndatasize())", "revert(0, 0)"),
+    ] {
+        assert!(skipped(&source.replace(before, after)), "accepted {after}");
+    }
 }

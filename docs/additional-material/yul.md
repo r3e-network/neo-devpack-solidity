@@ -31,6 +31,18 @@ The compiler emits each reachable local function as a private NeoVM routine. Its
 - `leave` returns the current result variables to the caller. A Yul `return(offset, size)` exits the enclosing Solidity routine, even when used inside a nested call. `revert` faults the invocation.
 - The caller and its helpers share the same assembly memory buffer. The ordinary 256-byte scratch buffer starts with the free memory pointer at `0x80`. Recognized byte-array and cursor patterns have separate lowering paths. General EVM memory growth and sharing scratch addresses across independent assembly blocks are unsupported.
 
+## Signed words
+
+`sdiv` truncates toward zero and `smod` takes the sign of the dividend. Both return zero for a zero divisor. Dividing the most negative signed word by minus one returns the same word. These rules apply to inline Yul. High-level Solidity arithmetic keeps its own checks. `signextend(b, x)` extends the low `8 * (b + 1)` bits when the unsigned index is below 31. Larger indices preserve the input word.
+
+## Contract code and deployment
+
+`address()` returns the executing script hash. On Neo N3, `extcodesize(account)` and `account.code.length` measure the serialized NEF exposed by ContractManagement. An absent contract returns zero. During first deployment, queries to the executing contract itself return an empty image, including through local aliases and internal calls. Updates do not enter the constructor path. This enables constructor detection in initializers. A size from Neo cannot be used as an offset into EVM bytecode.
+
+## Checked interface calls
+
+The compiler recognizes a free-memory pointer loaded from `0x40`, followed by a declared interface selector and up to three contiguous address or uint256 ABI words. For the zero-value CALL pattern used by GPv2SafeERC20, the output buffer is empty and the failure branch copies and reverts with the full return data. The next internal helper can inspect the actual result, including a false word or an empty response. The declared interface must match the receiver. Arbitrary payloads, memory layouts and partial error forwarding are outside this pattern.
+
 ## Checking a port
 
 Use `--json-warnings` to inspect compiler diagnostics. A warning containing `inline assembly block compiled as no-op` means the entire block was skipped, including any supported operations it contained. An unsupported operation inside a reachable helper also triggers this fallback. Uncalled helper bodies are omitted.

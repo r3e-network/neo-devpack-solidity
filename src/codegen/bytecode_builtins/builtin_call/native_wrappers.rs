@@ -116,8 +116,21 @@ pub(crate) fn emit_get_contract_script(
         use_callt,
         token_patches,
     );
-    bytecode.push(OpCode::PUSH3.byte()); // PUSH3 (ContractState.Nef field index)
-    bytecode.push(OpCode::PICKITEM.byte());
+    // An unregistered hash returns null. Both paths leave a ByteString.
+    // Skip DROP, PUSHDATA1 0 and JMP on the non-null path.
+    bytecode.extend([
+        OpCode::DUP.byte(),
+        OpCode::ISNULL.byte(),
+        OpCode::JMPIFNOT.byte(),
+        7,
+        OpCode::DROP.byte(),
+        OpCode::PUSHDATA1.byte(),
+        0,
+        OpCode::JMP.byte(),
+        4,
+        OpCode::PUSH3.byte(),
+        OpCode::PICKITEM.byte(), // ContractState.Nef
+    ]);
 }
 
 pub(crate) fn emit_get_neo_account_state(

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Execute Yul `sdiv` and `smod`, fix sign extension for constant and variable byte indices, and check Uniswap V4 tick calculations against EthereumJS.
+- Match `extcodesize` and Solidity code length to the Neo code image, returning zero for absent addresses and self during construction. The Rust IR adds `Instruction::LoadDeploymentFlag`.
+- Lower checked calls built at the free memory pointer with typed instance selectors. Verify the original Aave initialization and GPv2 transfer libraries on Neo Express.
+
 - Generate unsigned Neo N3 deployment scripts with `--format deploy` and optional JSON `--deploy-args`. Compress large payloads in transit and enforce the separate 65,535-byte transaction script limit.
 - Reduce bytecode at optimization levels 2 and 3 by removing unreachable internal functions, shortening branches and sharing repeated storage operations, sender resolution and literals. Precompute static field paths and panic payloads.
 - Check actual deployments and selected getters of nine unmodified upstream contracts on a temporary Neo Express chain.

@@ -20,7 +20,7 @@ Use a new directory for the first run. Omit `--prepare` to reuse it offline.
 
 ```sh
 cargo build --release --locked --bin neo-solc
-python scripts/check_famous_dependencies.py target/release/neo-solc target/famous-cache --prepare --min-passed 91 --min-nef-fit 91 --min-tx-fit 89 --min-script-fit 88 --fail-on-runtime-trap > target/famous-check.json
+python scripts/check_famous_dependencies.py target/release/neo-solc target/famous-cache --prepare --min-passed 91 --min-nef-fit 91 --min-tx-fit 89 --min-script-fit 88 --max-skipped-assembly 25 --fail-on-runtime-trap > target/famous-check.json
 ```
 
 The script checks the SHA-256 digests of the package tarballs listed in
@@ -53,6 +53,20 @@ entry for separate `lowLevelTrap`, `unavailableCall` and `skippedAssembly`
 warnings. These report unsupported call paths or assembly in the compilation
 including imported sources, even when the path is never executed.
 Keep its results separate from the vendored-only smoke test.
+
+The two compilation modes currently report skipped assembly in 25 entries and low-level call traps in 24 entries. Nine entries appear in both groups. The check covers imported code too. Use `--max-skipped-assembly 25` to enforce the entry count and `--baseline PATH --fail-on-new-skipped-assembly` to detect new skipped functions in entries that both compilers produced.
+
+## Reference checks for library behavior
+
+With the same cache and the solc and EthereumJS packages used by the differential CI job, run these commands from the repository root.
+
+```sh
+node scripts/check_famous_math.mjs target/evm target/famous-cache
+NEO_SOLC="$PWD/target/release/neo-solc" NEO_SOL_FAMOUS_INSTALL_DIR="$PWD/target/famous-cache/node_modules" \
+  cargo test --locked --features neoxp-diff --test neoxp_differential pinned_library_semantics_on_neoxp -- --ignored
+```
+
+The probes import the original Uniswap V4 tick routines, Aave initializer and GPv2 token library. The two engines check the same signed arithmetic vectors, constructor-only repeated initialization, and token responses including false, revert and empty data. Each engine measures its own deployed image length.
 
 ## Neo engine smoke tests
 

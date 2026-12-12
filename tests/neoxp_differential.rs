@@ -1449,3 +1449,89 @@ fn storage_books_on_neoxp() {
         }
     }
 }
+
+#[test]
+#[ignore = "requires Neo Express and the pinned Aave and Uniswap sources"]
+fn pinned_library_semantics_on_neoxp() {
+    let Some(modules) = std::env::var_os("NEO_SOL_FAMOUS_INSTALL_DIR") else {
+        eprintln!("skip pinned library probes: missing NEO_SOL_FAMOUS_INSTALL_DIR");
+        return;
+    };
+    let work = tempfile::tempdir().unwrap();
+    for name in [
+        "DeploymentProbe",
+        "CheckedTransfer",
+        "CheckedEmptyTransfer",
+        "SignedWords",
+    ] {
+        let prefix = work.path().join(name);
+        let src = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/solidity_compat")
+            .join(format!("{name}.sol"));
+        let output = Command::new(resolve_neo_solc())
+            .arg(src)
+            .arg("-I")
+            .arg(&modules)
+            .arg("-I")
+            .arg(Path::new(&modules).join("@uniswap/v4-core/lib"))
+            .args(["--contract", name, "--callt", "-O2", "-o"])
+            .arg(&prefix)
+            .output()
+            .unwrap();
+        let messages = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success()
+                && !messages.contains("compiled as no-op")
+                && !messages.contains("runtime trap"),
+            "{messages}"
+        );
+        let nef = prefix.with_extension("nef");
+        let node = NeoxpEnv::deploy(&nef);
+        if name == "CheckedTransfer" {
+            assert_eq!(node.invoke_value("run", &[3]), "703");
+            for (amount, reason) in [(12, "GPv2: failed transfer"), (13, "rejected by token")] {
+                let failure = node.invoke_result("run", &json!([amount]));
+                assert_eq!(failure["state"], "FAULT", "{failure}");
+                assert!(
+                    failure["exception"].as_str().unwrap().contains(reason),
+                    "{failure}"
+                );
+            }
+        } else if name == "CheckedEmptyTransfer" {
+            assert_eq!(node.invoke_value("run", &[5]), "5");
+        } else if name == "DeploymentProbe" {
+            let size = fs::metadata(&nef).unwrap().len();
+            for (method, expected) in [
+                ("calls", 2),
+                ("initialSize", 0),
+                ("initialLength", 0),
+                ("ownSize", size),
+                ("ownLength", size),
+                ("missingSize", 0),
+                ("missingLength", 0),
+            ] {
+                assert_eq!(
+                    node.invoke_value(method, &[]),
+                    expected.to_string(),
+                    "{method}"
+                );
+            }
+            let failure = node.invoke_result("initialize", &json!([]));
+            assert_eq!(failure["state"], "FAULT", "{failure}");
+            assert!(
+                failure
+                    .to_string()
+                    .contains("Contract instance has already been initialized"),
+                "{failure}"
+            );
+        } else {
+            let cases: Vec<(String, Vec<i64>, String)> =
+                serde_json::from_str(include_str!("fixtures/solidity_compat/signed_cases.json"))
+                    .unwrap();
+            for (method, args, expected) in cases {
+                let value = node.invoke_value(&method, &args);
+                assert_eq!(value, expected, "{method}({args:?})");
+            }
+        }
+    }
+}

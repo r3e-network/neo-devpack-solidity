@@ -129,6 +129,9 @@ pub(crate) fn generate_contract_bytecode(
             ir::Instruction::LoadReturnData | ir::Instruction::StoreReturnData
         )
     });
+    let deployment_flag = static_loads
+        .clone()
+        .any(|instr| matches!(instr, ir::Instruction::LoadDeploymentFlag));
     let yul_arrays = static_loads.any(|instr| matches!(instr, ir::Instruction::LoadYulArrays));
     let transient_fields: Vec<_> = ir_module
         .state_variables
@@ -136,8 +139,11 @@ pub(crate) fn generate_contract_bytecode(
         .filter(|v| v.is_transient)
         .collect();
     let mut prelude = Vec::new();
-    if return_data || yul_arrays || transient_map || !transient_fields.is_empty() {
-        let slots = if return_data {
+    if deployment_flag || return_data || yul_arrays || transient_map || !transient_fields.is_empty()
+    {
+        let slots = if deployment_flag {
+            5
+        } else if return_data {
             4
         } else if yul_arrays {
             3
@@ -242,6 +248,16 @@ pub(crate) fn generate_contract_bytecode(
             ) || method.name == "_deploy"
             {
                 bytecode.extend_from_slice(&prelude);
+                if deployment_flag {
+                    // The manifest entry stack has update under data before INITSLOT.
+                    // Internal calls jump past this prelude and inherit the flag.
+                    if method.name == "_deploy" && arity == 2 {
+                        bytecode.extend([OpCode::OVER.byte(), OpCode::NOT.byte()]);
+                    } else {
+                        bytecode.push(OpCode::PUSHF.byte());
+                    }
+                    bytecode.push(OpCode::STSFLD4.byte());
+                }
             }
         }
         offset_map.insert(method_name.clone(), bytecode.len() as u32);

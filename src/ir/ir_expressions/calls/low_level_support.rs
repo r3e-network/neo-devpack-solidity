@@ -269,6 +269,11 @@ pub(crate) fn selector_owner(expr: &Expression, ctx: &LoweringContext) -> Option
     let Expression::MemberAccess(_, owner, _) = reference.as_ref() else {
         return None;
     };
+    // Match selector resolution for typed instance expressions such as
+    // token.transfer.selector, preserving the receiver's declared ABI.
+    if let Some(name) = ctx.contract_instance(owner) {
+        return Some(name.to_owned());
+    }
     if !is_contract_type_reference(owner, ctx) {
         return None;
     }

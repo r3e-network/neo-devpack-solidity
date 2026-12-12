@@ -1,5 +1,5 @@
 #[test]
-fn address_code_length_uses_contract_management_iscontract() {
+fn address_code_length_measures_the_visible_contract_image() {
     let source = r#"
     pragma solidity ^0.8.19;
 
@@ -19,26 +19,14 @@ fn address_code_length_uses_contract_management_iscontract() {
         .expect("expected len function");
 
     let instrs = &len_fn.basic_blocks[0].instructions;
-    let mut saw_is_contract = false;
-
-    for instr in instrs {
-        match instr {
-            ir::Instruction::CallBuiltin {
-                builtin:
-                    ir::BuiltinCall::NativeCall {
-                        contract: ir::NativeContract::ContractManagement,
-                        method,
-                    },
-                ..
-            } if method == "isContract" => saw_is_contract = true,
-            _ => {}
-        }
-    }
-
-    assert!(
-        saw_is_contract,
-        "expected code.length to call ContractManagement.isContract"
-    );
+    let guard = instrs.iter().position(|i| *i == ir::Instruction::LoadDeploymentFlag)
+        .expect("contract under construction must be hidden");
+    let image = instrs.iter().position(|i| matches!(i, ir::Instruction::CallBuiltin {
+        builtin: ir::BuiltinCall::GetContractScript, arg_count: 1,
+    })).expect("expected a ContractManagement.getContract image lookup");
+    let size = instrs.iter().position(|i| *i == ir::Instruction::GetSize)
+        .expect("expected the length of the image");
+    assert!(guard < image && image < size);
 }
 
 #[test]
