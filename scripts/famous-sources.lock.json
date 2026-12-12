@@ -1,0 +1,62 @@
+{
+  "@aave/core-v3": {
+    "archive": "aave-core-v3-1.19.3.tgz",
+    "package": "@aave/core-v3@1.19.3",
+    "sha256": "a7bd560885fa804a5233ceb8f9c4da4ef3336246590b6f35e4eaedef044a8679"
+  },
+  "@chainlink/contracts": {
+    "archive": "chainlink-contracts-1.5.0.tgz",
+    "package": "@chainlink/contracts@1.5.0",
+    "sha256": "24a8d510e947a74763723845d5f55405997104aecb9d45061f969d25fb917a3d"
+  },
+  "@openzeppelin/contracts": {
+    "archive": "openzeppelin-contracts-5.4.0.tgz",
+    "package": "@openzeppelin/contracts@5.4.0",
+    "sha256": "4e4d51f18935b32f0c877bf666ac37f5e5a98e75f03e7a77eb7569f84701f680"
+  },
+  "@openzeppelin/contracts-upgradeable": {
+    "archive": "openzeppelin-contracts-upgradeable-5.4.0.tgz",
+    "package": "@openzeppelin/contracts-upgradeable@5.4.0",
+    "sha256": "6abbcdf5f01e8e374f6d39bed57c89083cb9b806bf21a0820676e3894885b93e"
+  },
+  "@openzeppelin/contracts@4.8.3": {
+    "archive": "openzeppelin-contracts-4.8.3.tgz",
+    "package": "@openzeppelin/contracts@4.8.3",
+    "sha256": "b21d8b54587126f4453101e3af29c5d36056a9e8047b64418382e77dfe431859"
+  },
+  "@openzeppelin/contracts@4.9.6": {
+    "archive": "openzeppelin-contracts-4.9.6.tgz",
+    "package": "@openzeppelin/contracts@4.9.6",
+    "sha256": "32b6b5c684c48ad0260baeffe61105b74f390115dbdc0d8853c6ceca8a8610bb"
+  },
+  "@openzeppelin/contracts@5.0.2": {
+    "archive": "openzeppelin-contracts-5.0.2.tgz",
+    "package": "@openzeppelin/contracts@5.0.2",
+    "sha256": "709a5996fd3fdccc1b3b38c4b87dcafa103b9126b63839f248c4172ba21093fa"
+  },
+  "@safe-global/safe-contracts": {
+    "archive": "safe-global-safe-contracts-1.4.1-2.tgz",
+    "package": "@safe-global/safe-contracts@1.4.1-2",
+    "sha256": "aa9793c1b0c4a298b977559181e0ac5fcdc89bf0ec993a6e24d76afc51ed0713"
+  },
+  "@uniswap/v2-core": {
+    "archive": "uniswap-v2-core-1.0.1.tgz",
+    "package": "@uniswap/v2-core@1.0.1",
+    "sha256": "f01288aaf73a89d2ff541b7276cec215ce2c480cafbed33b0da9c89853f976a2"
+  },
+  "@uniswap/v4-core": {
+    "archive": "uniswap-v4-core-1.0.2.tgz",
+    "package": "@uniswap/v4-core@1.0.2",
+    "sha256": "f3db3af55f3d0c52f16abe96e7db12443f243bca1f334962373f95c57611de49"
+  },
+  "@uniswap/v4-periphery": {
+    "archive": "uniswap-v4-periphery-1.0.3.tgz",
+    "package": "@uniswap/v4-periphery@1.0.3",
+    "sha256": "a044868e7476395e3687f78fceaf5b1a18cce98862891c2715d3e95887838994"
+  },
+  "solmate": {
+    "archive": "solmate-6.8.0.tgz",
+    "package": "solmate@6.8.0",
+    "sha256": "8232298d7856a4a4ca66a6bf690395bf5ca772516b893dba9c1217d6d3350cea"
+  }
+}

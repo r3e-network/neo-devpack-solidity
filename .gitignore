@@ -87,3 +87,6 @@ LibraryExternalError.*
 
 # Local worktrees
 .worktrees/
+
+# Python compatibility scripts
+__pycache__/

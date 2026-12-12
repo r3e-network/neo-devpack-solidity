@@ -53,12 +53,13 @@ def script_size(data):
     return size
 
 
-def probe(compiler, modules, source, warnings, skipped):
+def probe(compiler, modules, source, warnings, skipped, *, includes=()):
     with tempfile.TemporaryDirectory(prefix="neo-oz-") as work:
         prefix = Path(work) / "contract"
         try:
             run = subprocess.run(
-                [compiler, source, "-I", modules, "-O2", "-o", prefix],
+                [compiler, source, "-I", modules,
+                 *(arg for path in includes for arg in ("-I", path)), "-O2", "-o", prefix],
                 capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120,
             )
         except subprocess.TimeoutExpired:
