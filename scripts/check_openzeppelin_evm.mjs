@@ -1,0 +1,66 @@
+// Reference outputs for the constructor-free cases in neoxp_differential.rs.
+// Use a separate tool installation to keep each OpenZeppelin tree unchanged.
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const [tools, ...roots] = process.argv.slice(2);
+if (!tools || !roots.length) {
+  throw new Error("Usage: node scripts/check_openzeppelin_evm.mjs <tools-prefix> <node_modules> ...");
+}
+const requireTool = createRequire(resolve(tools, "package.json"));
+const solc = requireTool("solc");
+const { createEVM } = requireTool("@ethereumjs/evm");
+const { Account, createAddressFromString } = requireTool("@ethereumjs/util");
+const fixtures = fileURLToPath(new URL("../tests/fixtures/solidity_compat/", import.meta.url));
+const read = (path) => readFileSync(path, "utf8");
+const cases = JSON.parse(read(join(fixtures, "evm_cases.json")));
+const address = createAddressFromString("0x1111111111111111111111111111111111111111");
+
+console.log("solc", solc.version());
+for (const root of roots) {
+  const pkg = join(root, "@openzeppelin/contracts");
+  const version = JSON.parse(read(join(pkg, "package.json"))).version;
+  const wide = read(join(pkg, "utils/structs/Checkpoints.sol")).includes("struct Trace256");
+  const names = Object.keys(cases).filter((name) => name !== "WideHistory" || wide);
+  assert(names.length > 0);
+  const sources = {};
+  for (const name of names) {
+    const file = name + ".sol";
+    sources[file] = { content: read(join(fixtures, file)) };
+  }
+  const input = {
+    language: "Solidity",
+    sources,
+    settings: {
+      optimizer: { enabled: true },
+      outputSelection: { "*": { "*": ["evm.deployedBytecode.object", "evm.methodIdentifiers"] } },
+    },
+  };
+  const output = JSON.parse(solc.compile(JSON.stringify(input), {
+    import: (path) => ({ contents: read(join(root, path)) }),
+  }));
+  for (const msg of output.errors ?? []) {
+    if (msg.severity === "error") throw new Error(msg.formattedMessage);
+  }
+
+  for (const name of names) {
+    const artifact = output.contracts[name + ".sol"][name].evm;
+    const evm = await createEVM();
+    await evm.stateManager.putAccount(address, new Account());
+    const result = await evm.runCode({
+      to: address,
+      code: Buffer.from(artifact.deployedBytecode.object, "hex"),
+      data: Buffer.from(artifact.methodIdentifiers["run()"], "hex"),
+      gasLimit: 100_000_000n,
+    });
+    const label = version + " " + name;
+    if (result.exceptionError) throw new Error(label + " " + result.exceptionError.error);
+    assert.equal(result.returnValue.length, 32, label);
+    const value = BigInt("0x" + Buffer.from(result.returnValue).toString("hex"));
+    assert.equal(value, BigInt(cases[name]), label);
+    console.log(label, value.toString());
+  }
+}

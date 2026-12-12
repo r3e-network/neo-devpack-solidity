@@ -3,7 +3,7 @@ use super::*;
 /// Resolve both Lib.f(x, y) and x.f(y) against the same argument list.
 /// The arity-only lookup returns the first declaration, which can select
 /// the wrong body when a library overloads on the receiver type.
-pub(super) fn resolve_library_call(
+pub(crate) fn resolve_library_call(
     name: &str,
     receiver: Option<&Expression>,
     args: &[Expression],

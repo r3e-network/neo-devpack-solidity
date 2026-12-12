@@ -120,7 +120,7 @@ pub(crate) fn apply_instruction(
             pop_value(&mut state.stack)?;
             state.stack.push(AbstractValue::Unknown);
         }
-        crate::ir::Instruction::NativeModMul => {
+        crate::ir::Instruction::NativeModMul | crate::ir::Instruction::NativeModPow => {
             pop_n(&mut state.stack, 3)?;
             state.stack.push(AbstractValue::Unknown);
         }

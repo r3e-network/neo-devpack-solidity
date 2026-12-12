@@ -69,6 +69,12 @@ pub(crate) fn validate_return_types(
         }
 
         if !is_exposed
+            && function.is_storage_template()
+            && (function.is_slot_accessor() || function.array_view_wrapper().is_some())
+        {
+            continue;
+        }
+        if !is_exposed
             && function.storage_root_name().is_some_and(|name| {
                 metadata.state_variables.iter().any(|state| {
                     state.name.as_ref() == Some(&name)

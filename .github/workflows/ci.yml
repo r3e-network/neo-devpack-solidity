@@ -245,10 +245,18 @@ jobs:
           sudo apt-get install -y -qq jq xxd
       - name: Pin neo-solc binary for the differential harness
         run: echo "NEO_SOLC=$PWD/target/release/neo-solc" >> "$GITHUB_ENV"
+      - name: Install Node.js for the reference EVM
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
       - name: Check unmodified OpenZeppelin sources
         run: |
           npm install --prefix "$RUNNER_TEMP/oz" --no-save --ignore-scripts @openzeppelin/contracts@${{ matrix.oz }} @openzeppelin/contracts-upgradeable@${{ matrix.oz }}
           echo "NEO_SOL_OZ_INSTALL_DIR=$RUNNER_TEMP/oz/node_modules" >> "$GITHUB_ENV"
           python3 scripts/check_openzeppelin_compat.py "$NEO_SOLC" "$RUNNER_TEMP/oz/node_modules" --fail-on-runtime-trap
+      - name: Verify reference results with solc and EthereumJS
+        run: |
+          npm install --prefix "$RUNNER_TEMP/evm" --no-save --ignore-scripts solc@0.8.30 @ethereumjs/evm@10.1.3 @ethereumjs/util@10.1.3
+          node scripts/check_openzeppelin_evm.mjs "$RUNNER_TEMP/evm" "$NEO_SOL_OZ_INSTALL_DIR"
       - name: Run neoxp differential tests
         run: cargo test --locked --features neoxp-diff --test neoxp_differential -- --ignored --test-threads=1

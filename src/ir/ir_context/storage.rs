@@ -46,6 +46,11 @@ pub(crate) fn resolve_storage_reference(
     if let Some(mapping) = resolve_mapping_access(expression, ctx) {
         return Some(mapping.to_storage_reference());
     }
+    if let Expression::FunctionCall(_, func, args) = expression {
+        if let Some(view) = resolve_slot_call(func, args, ctx) {
+            return Some(view);
+        }
+    }
 
     match expression {
         // Task #196 — unwrap a zero-arg internal function that trivially
@@ -70,6 +75,7 @@ pub(crate) fn resolve_storage_reference(
                         ValueType::Struct { .. } | ValueType::Array(_) | ValueType::Mapping { .. }
                     ) {
                         return Some(StorageReference {
+                            transparent: false,
                             state_index,
                             key_expressions: Vec::new(),
                             key_types: Vec::new(),
@@ -107,6 +113,7 @@ pub(crate) fn resolve_storage_reference(
                 ValueType::Struct { .. } | ValueType::Array(_) | ValueType::Mapping { .. }
             ) {
                 Some(StorageReference {
+                    transparent: false,
                     state_index,
                     key_expressions: Vec::new(),
                     key_types: Vec::new(),
@@ -138,25 +145,7 @@ pub(crate) fn resolve_storage_reference(
             // `StoreStructFieldMappingElement` branch, which never fires without a
             // field_path, so the index would be silently dropped.
             let mut base = resolve_storage_reference(inner, ctx)?;
-            let (key_type, value_type) = match &base.value_type {
-                ValueType::Mapping { key, value } => ((**key).clone(), (**value).clone()),
-                ValueType::Array(element) => (
-                    ValueType::Integer {
-                        signed: false,
-                        bits: 256,
-                    },
-                    (**element).clone(),
-                ),
-                _ => return None,
-            };
-            if base.field_path.is_empty() {
-                base.key_expressions.push((**index_expr).clone());
-                base.key_types.push(key_type);
-            } else {
-                base.trailing_key_expressions.push((**index_expr).clone());
-                base.trailing_key_types.push(key_type);
-            }
-            base.value_type = value_type;
+            base.select_index(index_expr)?;
             Some(base)
         }
         _ => None,
@@ -169,6 +158,39 @@ pub(crate) fn emit_storage_load(
     instructions: &mut Vec<Instruction>,
 ) -> bool {
     let tmp_id = ctx.next_label();
+    if let Some(inner) = reference.unwrapped_slot() {
+        let slot = ctx.allocate_local(
+            format!("#view:{tmp_id}"),
+            Some(reference.value_type.clone()),
+        );
+        instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+            BigInt::one(),
+        )));
+        instructions.push(Instruction::NewArray {
+            element_type: ValueType::Any,
+        });
+        instructions.push(Instruction::StoreLocal(slot));
+        instructions.push(Instruction::LoadLocal(slot));
+        instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+            BigInt::zero(),
+        )));
+        if !emit_storage_load(&inner, ctx, instructions) {
+            return false;
+        }
+        instructions.push(Instruction::ArraySet);
+        instructions.push(Instruction::LoadLocal(slot));
+        return true;
+    }
+    if reference.key_types.is_empty()
+        && reference.field_path.is_empty()
+        && matches!(
+            reference.value_type,
+            ValueType::String | ValueType::ByteArray { fixed_len: None }
+        )
+    {
+        instructions.push(Instruction::LoadState(reference.state_index));
+        return true;
+    }
 
     // Evaluate mapping/array keys left-to-right (Solidity semantics) and store them so we can
     // push them in the stack order required by the storage slot hashing routine.
@@ -314,6 +336,23 @@ pub(crate) fn emit_storage_store(
     instructions: &mut Vec<Instruction>,
 ) -> bool {
     let tmp_id = ctx.next_label();
+    if let Some(inner) = reference.unwrapped_slot() {
+        instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+            BigInt::zero(),
+        )));
+        instructions.push(Instruction::ArrayGet);
+        return emit_storage_store(&inner, ctx, instructions);
+    }
+    if reference.key_types.is_empty()
+        && reference.field_path.is_empty()
+        && matches!(
+            reference.value_type,
+            ValueType::String | ValueType::ByteArray { fixed_len: None }
+        )
+    {
+        instructions.push(Instruction::StoreState(reference.state_index));
+        return true;
+    }
 
     // Evaluate mapping/array keys left-to-right and store them in locals so we can re-push them
     // in the correct order for slot hashing.

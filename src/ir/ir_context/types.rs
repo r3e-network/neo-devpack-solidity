@@ -14,6 +14,8 @@ pub(crate) struct MappingAccess<'a> {
 
 #[derive(Clone)]
 pub(crate) struct StorageReference {
+    /// A single-field view over an existing slot adds no extra field hash.
+    pub(crate) transparent: bool,
     pub(crate) state_index: usize,
     pub(crate) key_expressions: Vec<Expression>,
     pub(crate) key_types: Vec<ValueType>,
@@ -33,10 +35,38 @@ pub(crate) struct StorageReferenceField {
 }
 
 impl StorageReference {
+    pub(crate) fn select_index(&mut self, index_expr: &Expression) -> Option<()> {
+        let (key_type, value_type) = match &self.value_type {
+            ValueType::Mapping { key, value } => ((**key).clone(), (**value).clone()),
+            ValueType::Array(element) => (
+                ValueType::Integer {
+                    signed: false,
+                    bits: 256,
+                },
+                (**element).clone(),
+            ),
+            _ => return None,
+        };
+        if self.field_path.is_empty() {
+            self.key_expressions.push(index_expr.clone());
+            self.key_types.push(key_type);
+        } else {
+            self.trailing_key_expressions.push(index_expr.clone());
+            self.trailing_key_types.push(key_type);
+        }
+        self.value_type = value_type;
+        Some(())
+    }
+
     // When a subscript is followed by another field, promote the
     // trailing keys into the main path. Each field records how many
     // indexes must be hashed before it, preserving source order.
     pub(crate) fn select_field(&mut self, key: [u8; 32], ty: ValueType) {
+        if self.transparent {
+            self.transparent = false;
+            self.value_type = ty;
+            return;
+        }
         self.key_expressions
             .append(&mut self.trailing_key_expressions);
         self.key_types.append(&mut self.trailing_key_types);
@@ -58,6 +88,7 @@ impl StorageReference {
 impl MappingAccess<'_> {
     pub(crate) fn to_storage_reference(&self) -> StorageReference {
         StorageReference {
+            transparent: false,
             state_index: self.state_index,
             key_expressions: self
                 .key_expressions

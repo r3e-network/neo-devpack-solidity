@@ -293,6 +293,7 @@ pub(crate) fn emit_ir_function(
                 ir::Instruction::NewBuffer => emit_new_buffer(&mut local),
                 ir::Instruction::NewArray { .. } => emit_new_array(&mut local),
                 ir::Instruction::LoadTransientMap => local.push(OpCode::LDSFLD0.byte()),
+                ir::Instruction::NativeModPow => local.push(OpCode::MODPOW.byte()),
                 ir::Instruction::NativeModMul => local.push(OpCode::MODMUL.byte()),
                 ir::Instruction::LoadYulArrays => local.push(OpCode::LDSFLD2.byte()),
                 ir::Instruction::ArrayGet => emit_array_get(&mut local),

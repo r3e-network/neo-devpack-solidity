@@ -262,15 +262,19 @@ pub(crate) fn lower_compound_assignment(
         return true;
     }
 
-    if let Some(reference) = resolve_storage_reference(lhs, ctx) {
+    if let Some(mut reference) = resolve_storage_reference(lhs, ctx) {
         if !ctx.ensure_state_writable(reference.state_index) {
             return false;
         }
 
-        // Task #82: trailing-key storage references (e.g. `slots[k].balances[a] += v`)
-        // must route through the general load/store helpers so the nested-mapping
-        // slot derivation is applied.
-        if !reference.trailing_key_expressions.is_empty() {
+        // A transparent slot or indexed alias can have keys without a field
+        // path. Bind them once for both operations, including trailing indexes.
+        if !reference.trailing_key_expressions.is_empty()
+            || (reference.field_path.is_empty() && !reference.key_expressions.is_empty())
+        {
+            if !capture_storage_keys(&mut reference, ctx, instructions) {
+                return false;
+            }
             let tmp_id = ctx.next_label();
             let result_local = ctx.allocate_local(format!("__compound_value_{tmp_id}"), None);
             if !emit_storage_load(&reference, ctx, instructions) {

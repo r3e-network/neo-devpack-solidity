@@ -583,6 +583,24 @@ contract Items is ERC1155 {
 
     // Exercise complete state transitions in one invocation, including
     // read-back from the actual NeoVM storage keys.
+    // These expected values are shared with the Solidity EVM reference run.
+    let cases: std::collections::BTreeMap<String, u64> =
+        serde_json::from_str(include_str!("fixtures/solidity_compat/evm_cases.json")).unwrap();
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/solidity_compat");
+    let checkpoints =
+        Path::new(&modules).join("@openzeppelin/contracts/utils/structs/Checkpoints.sol");
+    let has_wide = fs::read_to_string(checkpoints)
+        .unwrap()
+        .contains("struct Trace256");
+    for (name, expected) in cases {
+        if name == "WideHistory" && !has_wide {
+            continue;
+        }
+        let source = fs::read_to_string(fixtures.join(format!("{name}.sol"))).unwrap();
+        compile(&name, &source);
+        let chain = NeoxpEnv::deploy(&work.path().join(format!("{name}.nef")));
+        assert_eq!(chain.invoke("run", &[]), BigUint::from(expected), "{name}");
+    }
     for (name, source, artifact, expected) in [
         (
             "Maps",

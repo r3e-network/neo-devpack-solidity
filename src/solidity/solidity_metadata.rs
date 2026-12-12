@@ -1,4 +1,5 @@
 use super::*;
+mod array_views;
 
 impl FunctionMetadata {
     /// Direct storage-pointer forwarder. The caller still checks that the
@@ -16,23 +17,110 @@ impl FunctionMetadata {
         }
     }
 
-    /// Internal helpers specialized by the IR at a concrete storage path.
-    /// They have no standalone NeoVM calling convention or entry offset.
-    pub fn is_storage_template(&self) -> bool {
-        matches!(
+    /// Recognize an exact one-field storage view, independent of library and
+    /// member names. Extra statements or a different return pointer must
+    /// continue through ordinary assembly lowering and diagnostics.
+    pub(crate) fn is_slot_accessor(&self) -> bool {
+        use solang_parser::pt::{YulExpression as Expr, YulStatement as Stmt};
+        let ([arg], [ret]) = (
+            self.parameters.as_slice(),
+            self.return_parameters.as_slice(),
+        ) else {
+            return false;
+        };
+        let Some(NeoType::Struct { fields, .. }) = &ret.neo_type else {
+            return false;
+        };
+        let [field] = fields.as_slice() else {
+            return false;
+        };
+        if ret.storage.as_deref() != Some("storage")
+            || !matches!(
+                field.ty.as_ref(),
+                NeoType::Integer { .. }
+                    | NeoType::Address
+                    | NeoType::Boolean
+                    | NeoType::String
+                    | NeoType::ByteArray { .. }
+            )
+        {
+            return false;
+        }
+        let Some(Statement::Block { statements, .. }) = &self.body else {
+            return false;
+        };
+        let [Statement::Assembly { block, .. }] = statements.as_slice() else {
+            return false;
+        };
+        let [Stmt::Assign(_, targets, source)] = block.statements.as_slice() else {
+            return false;
+        };
+        let [Expr::SuffixAccess(_, pointer, slot)] = targets.as_slice() else {
+            return false;
+        };
+        if slot.name != "slot"
+            || !matches!(pointer.as_ref(), Expr::Variable(id) if ret.name.as_ref() == Some(&id.name))
+        {
+            return false;
+        }
+        match source {
+            Expr::Variable(id) => {
+                arg.name.as_ref() == Some(&id.name)
+                    && arg.neo_type == Some(NeoType::bytes_fixed(32))
+            }
+            Expr::SuffixAccess(_, base, suffix) => {
+                suffix.name == "slot"
+                    && arg.storage.as_deref() == Some("storage")
+                    && matches!(base.as_ref(), Expr::Variable(id) if arg.name.as_ref() == Some(&id.name))
+                    && arg.neo_type.as_ref() == Some(field.ty.as_ref())
+            }
+            _ => false,
+        }
+    }
+
+    /// A storage parameter can follow ordinary arguments, for example the
+    /// fallback string in ShortStrings.toShortStringWithFallback.
+    pub(crate) fn storage_template_index(&self) -> Option<usize> {
+        if !matches!(
             self.visibility,
             VisibilityKind::Internal | VisibilityKind::Private
-        ) && self.kind == FunctionKind::Regular
-            && self.body.is_some()
-            && self.parameters.first().is_some_and(|p| {
-                p.storage.as_deref() == Some("storage")
-                    && (matches!(p.neo_type, Some(NeoType::Struct { .. }))
-                        || self.is_array_length_writer())
-            })
-            && self
+        ) || self.kind != FunctionKind::Regular
+            || self.body.is_none()
+            || self
                 .parameters
                 .iter()
-                .all(|p| p.name.as_ref().is_some_and(|name| !name.is_empty()))
+                .any(|p| p.name.as_ref().is_none_or(String::is_empty))
+        {
+            return None;
+        }
+        if self.is_slot_accessor() {
+            return Some(0);
+        }
+        let mut pointers = self
+            .parameters
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.storage.as_deref() == Some("storage"));
+        let (index, p) = pointers.next()?;
+        if index == 0
+            && (matches!(p.neo_type, Some(NeoType::Struct { .. })) || self.is_array_length_writer())
+        {
+            return Some(index);
+        }
+        (pointers.next().is_none()
+            && matches!(
+                p.neo_type,
+                Some(
+                    NeoType::String
+                        | NeoType::ByteArray { fixed_len: None }
+                        | NeoType::Array(_, None)
+                )
+            ))
+        .then_some(index)
+    }
+
+    pub fn is_storage_template(&self) -> bool {
+        self.storage_template_index().is_some()
     }
 
     /// A storage array's root holds its length on both backends. Only

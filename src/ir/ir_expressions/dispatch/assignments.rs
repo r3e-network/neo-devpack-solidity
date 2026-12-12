@@ -180,6 +180,7 @@ pub(crate) fn lower_delete(
 
                 if matches!(state_type, ValueType::Struct { .. }) {
                     let reference = StorageReference {
+                        transparent: false,
                         state_index,
                         key_expressions: Vec::new(),
                         key_types: Vec::new(),

@@ -232,7 +232,7 @@ pub(super) fn input_index(expr: &Expr, count: usize) -> Option<usize> {
     (offset % 32 == 0 && offset / 32 < count).then_some(offset / 32)
 }
 
-fn number(expr: &Expr, expected: u64) -> bool {
+pub(super) fn number(expr: &Expr, expected: u64) -> bool {
     match expr {
         Expr::NumberLiteral(_, value, exp, _) if exp.is_empty() => value.parse() == Ok(expected),
         Expr::HexNumberLiteral(_, value, _) => {

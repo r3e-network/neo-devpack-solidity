@@ -5,6 +5,13 @@ All notable changes to the Neo DevPack for Solidity will be documented in this f
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+- Compile keyed and borrowed storage views, array bounds and checkpoint lookups from unmodified OpenZeppelin libraries.
+- Reuse local slots across disjoint lifetimes so larger inlined functions can fit in a NeoVM frame.
+- Lower empty calldata slices and fixed-width modular exponentiation. Keep diagnostics for unsupported assembly shapes.
+- Exercise the new paths on Neo Express with OpenZeppelin 5.4.0 and 5.6.1. Trace256 coverage uses 5.6.1.
+
 ## [v0.33.0] - 2026-12-12
 
 This release expands support for compiling existing Solidity code to Neo N3 with fewer source changes.

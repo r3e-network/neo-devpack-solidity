@@ -7,17 +7,44 @@ exit and at least one NEF. Every emitted file must pass NEF3 framing,
 checksum, token and script size checks. Each corresponding JSON manifest
 must have an ABI method list with offsets inside the script.
 
-| OpenZeppelin | v0.32.1 (`f6459182`) | v0.33.0 | Regressions | Skipped assembly warning | Runtime trap warning |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| 5.4.0 | 240 / 291 | 291 / 291 | 0 | 101 | 0 |
-| 5.6.1 | 244 / 312 | 312 / 312 | 0 | 141 | 0 |
+| OpenZeppelin | v0.32.1 | v0.33.0 | Current | Skipped assembly in v0.33.0 | Skipped assembly now | Runtime trap now |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 5.4.0 | 240 / 291 | 291 / 291 | 291 / 291 | 101 | 55 | 0 |
+| 5.6.1 | 244 / 312 | 312 / 312 | 312 / 312 | 141 | 120 | 0 |
 
 Counts include libraries, interfaces, and abstract contracts. Each warning
 column counts entry files with at least one matching diagnostic anywhere in
 the compilation, including imported dependencies. The runtime trap count tracks the unresolved-overload diagnostic. A zero count does not rule out VM faults.
 Check the actual execution paths of a port before relying on its behavior.
 
-## What changed
+## Changes since v0.33.0
+
+- Internal helpers can take one storage argument at any parameter position.
+  The compiler evaluates keys once when binding the argument. String and
+  bytes references can alias a state variable or an indexed entry.
+- A single assignment of a bytes32 key to the return pointer's slot can
+  expose a one-field storage wrapper. These views share one dedicated Neo
+  mapping keyed by the supplied word. Use compatible field types at each
+  key. Passing a raw number does not select a declared Solidity variable.
+  A wrapper borrowing an existing string or bytes slot uses that location.
+- The compiler recognizes the array slot derivation used by
+  `Arrays.unsafeAccess` and the one-word and two-word element strides in
+  `Checkpoints`. Both use the existing Neo array layout. Callers still need
+  to ensure indices are in range. Other EVM slot calculations need review.
+- Assigning zero to both the offset and length of one calldata bytes or
+  string variable in an isolated assembly block produces an empty value.
+- The fixed six-word input frame used by `Math.tryModExp(uint256,uint256,uint256)`
+  uses NeoVM `MODPOW` for nonnegative words and unsigned modular multiplication
+  when bit 255 is set. The latter can cost substantially more GAS. The
+  arbitrary-length bytes overload still contains unsupported assembly.
+  The compiler can include both overloads when one name is referenced.
+- The compiler reuses NeoVM local slots across disjoint lifetimes. It
+  follows branches and loop back edges and preserves values needed by
+  exception handlers. The seven most frequently accessed slots receive
+  one-byte load and store instructions. The limit of 255 local slots per
+  frame still applies.
+
+## Earlier compatibility work
 
 - The compiler follows library references from expanded contract bodies,
   state initializers and operator bindings. It keeps every overload of a
@@ -107,6 +134,21 @@ contract. The explicit `--nef-source` label is embedded verbatim up to the
 NEF length limit, so moving the checkout does not change the checksum.
 Omitting the flag embeds the canonical input path.
 
+## EVM reference checks
+
+After installing both OpenZeppelin versions above, run the following with Node.js 24.
+
+```sh
+npm install --prefix target/evm --no-save --ignore-scripts solc@0.8.30 @ethereumjs/evm@10.1.3 @ethereumjs/util@10.1.3
+node scripts/check_openzeppelin_evm.mjs target/evm target/compat/node_modules target/compat-new/node_modules
+```
+
+This compiles the cases listed in `tests/fixtures/solidity_compat/evm_cases.json`
+with solc and runs each `run()` method in a fresh EthereumJS EVM. These cases
+have no constructor and start with empty storage. The Neo Express tests
+read the same expected return values. The Trace256 case runs only when
+the installed Checkpoints library declares that type.
+
 ## Local chain checks
 
 With Neo-Express installed, set `NEO_SOL_OZ_INSTALL_DIR` to the absolute
@@ -118,7 +160,7 @@ cargo test --locked --features neoxp-diff --test neoxp_differential -- --ignored
 ```
 
 The test imports the npm sources from the selected installation. The
-[fixtures](https://github.com/r3e-network/neo-devpack-solidity/tree/v0.33.0/tests/fixtures/solidity_compat) exercise the following
+fixtures in `tests/fixtures/solidity_compat` exercise the following
 operations within individual invocations on temporary Neo Express chains.
 
 | Case | Checks |
@@ -132,6 +174,11 @@ operations within individual invocations on temporary Neo Express chains.
 | EnumerableSet and EnumerableMap | Duplicate keys, value replacement, indexing, tuple results and removal |
 | Strings and Math | Decimal, signed and hexadecimal formatting, parse round trip, invalid digits, powers of two |
 | Arrays | Ascending and descending sort, aliases, duplicates, empty arrays and independent buffers |
+| Bounds | Storage array reads, writes, duplicate keys and lower and upper bounds |
+| History | Trace208 and Trace224 updates, replacement at the same key and lookups between keys |
+| WideHistory | Trace256 with keys above 2^240 when the installed package provides it |
+| PersistentSlots | Keyed and borrowed storage, deletion, aliasing, key evaluation and empty calldata |
+| Powers | Integer modular exponentiation, zero modulus, zero exponent and high-bit operands |
 | Set snapshots | Copy, clear, reinsert and retain independent values under two mapping keys |
 | Initializable | Initial version, onlyInitializing, initializer, reinitializer and version transitions |
 | MessageHashUtils | EIP-191 and EIP-712 digests against independent Keccak-256 vectors |
@@ -140,12 +187,12 @@ operations within individual invocations on temporary Neo Express chains.
 The differential test also compiles the unmodified
 [PoseidonT3 sample](https://github.com/r3e-network/neo-devpack-solidity/blob/v0.33.0/third_party/famous-contracts/samples/zkp/PoseidonT3.sol).
 It checks three independent reference outputs on a real Neo Express node
-for inputs `[1,2]`, `[0,0]` and `[33,450]`. The NEF measures 52,322 bytes
-with `-O2 --nef-source PoseidonT3.sol`. This case reads the sole unnamed
+for inputs `[1,2]`, `[0,0]` and `[33,450]`. With `-O2 --nef-source PoseidonT3.sol`,
+the NEF measures 51,323 bytes, down from 52,322 bytes in v0.33.0. This case reads the sole unnamed
 `uint256[N] memory` input from aligned offsets starting at `0x80`.
 Other memory layouts require separate validation.
 
-With the same input path and `-O2`, the three-method `UseMath` example in
+With the same input path and `-O2`, the v0.33.0 three-method `UseMath` example in
 [`tests/neoxp_differential.rs`](https://github.com/r3e-network/neo-devpack-solidity/blob/v0.33.0/tests/neoxp_differential.rs) produced
 a 5,541-byte NEF, down from 112,551 bytes at `f6459182`. The original
 build reported three skipped assembly blocks in unused dependencies.

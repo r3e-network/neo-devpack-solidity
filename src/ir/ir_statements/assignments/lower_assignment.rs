@@ -29,7 +29,7 @@ pub(crate) fn lower_assignment(
 ) {
     if let Expression::Variable(identifier) = lhs {
         if ctx.storage_alias(&identifier.name).is_some() {
-            if let Some(mut source_reference) = resolve_storage_reference(rhs, ctx) {
+            if let Some(mut source_reference) = storage_argument(rhs, ctx) {
                 if !capture_storage_keys(&mut source_reference, ctx, instructions) {
                     return;
                 }

@@ -7,6 +7,51 @@ fn int(n: usize) -> Instruction {
     Instruction::PushLiteral(LiteralValue::Integer(n.into()))
 }
 
+/// A zero-length calldata slice has a direct NeoVM representation. Require
+/// both writes to the same binding before replacing the whole block.
+pub(super) fn empty_calldata(
+    block: &YulBlock,
+    ctx: &LoweringContext,
+    out: &mut Vec<Instruction>,
+) -> Option<()> {
+    fn zero_write(stmt: &Stmt) -> Option<(&str, &str)> {
+        let Stmt::Assign(_, targets, value) = stmt else {
+            return None;
+        };
+        let [Expr::SuffixAccess(_, base, suffix)] = targets.as_slice() else {
+            return None;
+        };
+        if !super::arrays::number(value, 0) {
+            return None;
+        }
+        Some((variable(base)?, &suffix.name))
+    }
+    let [first, second] = block.statements.as_slice() else {
+        return None;
+    };
+    let (name, a) = zero_write(first)?;
+    let (other, b) = zero_write(second)?;
+    if name != other || !matches!((a, b), ("offset", "length") | ("length", "offset")) {
+        return None;
+    }
+    if !matches!(
+        ctx.variable_type(name)?,
+        ValueType::String | ValueType::ByteArray { fixed_len: None }
+    ) {
+        return None;
+    }
+    let store = if let Some(&index) = ctx.param_index_map.get(name) {
+        Instruction::StoreParameter(index)
+    } else {
+        Instruction::StoreLocal(ctx.resolve_local(name)?)
+    };
+    out.push(Instruction::PushLiteral(
+        LiteralValue::ByteArray(Vec::new()),
+    ));
+    out.push(store);
+    Some(())
+}
+
 fn payload<'a>(
     expr: &'a Expr,
     state: &YulLoweringState,

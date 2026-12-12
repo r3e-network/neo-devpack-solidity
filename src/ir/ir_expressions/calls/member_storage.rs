@@ -9,20 +9,27 @@ pub(super) fn try_inline_storage_call(
     ctx: &mut LoweringContext,
     instructions: &mut Vec<Instruction>,
 ) -> Option<bool> {
-    let (first, rest) = match receiver {
-        Some(receiver) => (receiver, args),
-        None => args.split_first()?,
-    };
-    let body = ctx.library_storage_body(neo_name, rest.len() + 1)?;
-    let reference = resolve_storage_reference(first, ctx)?;
+    let body = ctx.library_storage_body(neo_name, args.len() + usize::from(receiver.is_some()))?;
+    let arguments: Vec<_> = receiver.into_iter().chain(args).collect();
+    let pointer = *arguments.get(body.storage_index)?;
+    if body.slot.is_some() {
+        let reference = slot_view(body, pointer, arguments.get(1).copied(), ctx)?;
+        return Some(emit_storage_load(&reference, ctx, instructions));
+    }
+    let reference = storage_argument(pointer, ctx)?;
     let produces_value = body.return_type.is_some();
-    let ok =
-        inline_library_storage_call(neo_name, body.clone(), reference, rest, ctx, instructions);
+    let ok = inline_library_storage_call(
+        neo_name,
+        body.clone(),
+        reference,
+        &arguments,
+        ctx,
+        instructions,
+    );
     Some(ok && produces_value)
 }
 
-/// Task #91 — inline a member call where the library function's first
-/// parameter is `T storage`. Binds `param_names[0]` as a storage alias to
+/// Inline a helper accepting a storage reference. Bind the pointer as an alias to
 /// `receiver`, the remaining params as locals populated from call-site args,
 /// then lowers the body in place. Any `return expr;` inside the body is
 /// redirected via `inline_return_stack` to the synthesised `__ret` local.
@@ -30,25 +37,28 @@ fn inline_library_storage_call(
     neo_name: &str,
     body_info: LibraryStorageBody,
     mut receiver: StorageReference,
-    args: &[Expression],
+    args: &[&Expression],
     ctx: &mut LoweringContext,
     instructions: &mut Vec<Instruction>,
 ) -> bool {
-    if !capture_storage_keys(&mut receiver, ctx, instructions) {
-        return false;
-    }
     // Step 1: evaluate args in the caller's scope (so `v` resolves to the
     // caller's parameter) and stash each value in a fresh temp local.
     let mut ok = true;
-    let mut arg_temp_slots: Vec<usize> = Vec::with_capacity(args.len());
+    let mut arg_temp_slots = Vec::with_capacity(args.len());
     for (index, arg) in args.iter().enumerate() {
+        if index == body_info.storage_index {
+            if !capture_storage_keys(&mut receiver, ctx, instructions) {
+                return false;
+            }
+            continue;
+        }
         let param_type = body_info.value_param_types.get(index).cloned().flatten();
         let tmp = ctx.allocate_local(format!("__libarg_{index}"), param_type);
         if !lower_expression(arg, ctx, instructions) {
             ok = false;
         }
         instructions.push(Instruction::StoreLocal(tmp));
-        arg_temp_slots.push(tmp);
+        arg_temp_slots.push((index, tmp));
     }
 
     // Only mark the body after evaluating arguments: f(x, f(y, z)) is
@@ -72,7 +82,7 @@ fn inline_library_storage_call(
         .collect();
 
     ctx.enter_scope();
-    let recv_name = body_info.param_names.first().cloned().unwrap_or_default();
+    let recv_name = body_info.param_names[body_info.storage_index].clone();
     // Nested helpers often reuse the same receiver name. Restore the
     // caller's binding after the inner helper finishes.
     let outer_aliases = std::mem::take(&mut ctx.storage_aliases);
@@ -80,10 +90,10 @@ fn inline_library_storage_call(
 
     // Step 3: rebind each library value-parameter as a local in the inlined
     // scope, copying the value from its stashed temp.
-    for (index, tmp_slot) in arg_temp_slots.iter().enumerate() {
+    for (index, tmp_slot) in arg_temp_slots {
         let param_name = body_info
             .param_names
-            .get(index + 1)
+            .get(index)
             .cloned()
             .unwrap_or_default();
         if param_name.is_empty() {
@@ -91,7 +101,7 @@ fn inline_library_storage_call(
         }
         let param_type = body_info.value_param_types.get(index).cloned().flatten();
         let slot = ctx.allocate_local(param_name, param_type);
-        instructions.push(Instruction::LoadLocal(*tmp_slot));
+        instructions.push(Instruction::LoadLocal(tmp_slot));
         instructions.push(Instruction::StoreLocal(slot));
     }
 

@@ -1,12 +1,18 @@
 use super::*;
 
-/// Task #91 — inlinable metadata for a library function whose first
-/// parameter is a storage-pointer struct. `param_names[0]` is bound as a
-/// storage alias to the receiver's `StorageReference`; `param_names[1..]`
-/// are bound as locals populated from the call-site args. See
-/// `member_calls.rs::inline_library_storage_call`.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum SlotSource {
+    Keyed(usize),
+    Existing,
+    ArrayElement { wrapped: bool },
+}
+
+/// Storage parameters carry a symbolic path at the call site. Ordinary
+/// arguments retain their original positions in both parameter vectors.
 #[derive(Debug, Clone)]
 pub(crate) struct LibraryStorageBody {
+    pub(crate) storage_index: usize,
+    pub(crate) slot: Option<SlotSource>,
     pub(crate) param_names: Vec<String>,
     pub(crate) value_param_types: Vec<Option<ValueType>>,
     pub(crate) body: Statement,

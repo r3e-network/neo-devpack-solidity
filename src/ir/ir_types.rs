@@ -298,6 +298,8 @@ pub enum Instruction {
     LoadYulArrays,
     /// Native full-product remainder for nonnegative operands.
     NativeModMul,
+    /// Modular exponentiation of nonnegative integers with positive modulus.
+    NativeModPow,
     ArrayGet,
     ArraySet,
     /// NeoVM `HASKEY` opcode: pops `[collection, key]`, pushes `Boolean` — `true`

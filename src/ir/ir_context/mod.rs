@@ -18,5 +18,7 @@ mod helpers;
 pub(crate) use helpers::*;
 mod storage;
 pub(crate) use storage::*;
+mod slot_views;
+pub(crate) use slot_views::*;
 pub(super) mod builtins;
 pub(crate) use builtins::*;

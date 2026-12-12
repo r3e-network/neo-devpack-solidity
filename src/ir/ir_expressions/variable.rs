@@ -98,6 +98,7 @@ pub(crate) fn lower_variable_expression(
         // base slot does not materialize the struct value, so build it by reading each field.
         if let Some(vt @ ValueType::Struct { .. }) = state_type {
             let reference = StorageReference {
+                transparent: false,
                 state_index,
                 key_expressions: Vec::new(),
                 key_types: Vec::new(),

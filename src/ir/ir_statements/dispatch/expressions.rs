@@ -88,7 +88,7 @@ pub(crate) fn lower_variable_definition_statement(
 
             if let Some(initializer) = init {
                 if is_storage_reference {
-                    if let Some(mut reference) = resolve_storage_reference(initializer, ctx) {
+                    if let Some(mut reference) = storage_argument(initializer, ctx) {
                         if !capture_storage_keys(&mut reference, ctx, instructions) {
                             return false;
                         }

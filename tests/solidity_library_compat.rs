@@ -9,6 +9,187 @@ fn check_run(source: &str, expected: u64) {
     check_contract(source, "C", expected);
 }
 
+#[test]
+fn modexp_word_frame_handles_unsigned_operands_and_rejects_other_calls() {
+    let source = r#"
+        pragma solidity ^0.8.24;
+        contract C {
+            function power(uint x, uint n, uint d) private view returns (bool pass, uint word) {
+                assembly {
+                    let p := mload(64)
+                    mstore(p, 32)
+                    mstore(add(p,32),32)
+                    mstore(add(p,64),32)
+                    mstore(add(p,96),x)
+                    mstore(add(p,128),n)
+                    mstore(add(p,160),d)
+                    pass := staticcall(gas(),5,p,192,0,32)
+                    word := mload(0)
+                }
+            }
+            function run() external view returns (uint) {
+                (bool ok, uint value) = power(3, 4, 0);
+                require(ok && value == 0);
+                (, uint a) = power(type(uint256).max, 3, 97);
+                (, uint b) = power(2, (uint256(1) << 255) + 13, 97);
+                (, uint c) = power(123, 13, 1009);
+                (, uint d) = power(2, 3, type(uint256).max);
+                return a * 1000000 + b * 10000 + c * 10 + d;
+            }
+        }"#;
+    check_run(source, 78_855_058);
+    for edit in ["gas(),6,p,192", "gas(),5,p,191"] {
+        let changed = source.replace("gas(),5,p,192", edit);
+        let contracts = compile_contracts(&changed, false, 2).unwrap();
+        assert!(contracts[0]
+            .warnings
+            .iter()
+            .any(|w| w.message.contains("compiled as no-op")));
+    }
+}
+
+#[test]
+fn empty_calldata_resets_the_selected_slice_only() {
+    let source = r#"
+        pragma solidity ^0.8.24;
+        contract C {
+            function empty() internal pure returns(string calldata s) {
+                assembly { s.length := 0 s.offset := 0 }
+            }
+            function run(bytes calldata a, bytes calldata b) external pure returns(uint) {
+                assembly { a.offset := 0 a.length := 0 }
+                return a.length * 10 + b.length + bytes(empty()).length;
+            }
+        }"#;
+    use neo_devpack_solidity::runtime::types::StackItem;
+    for level in [0, 2] {
+        let contracts = compile_contracts(source, false, level).unwrap();
+        let art = &contracts[0];
+        assert!(!art
+            .warnings
+            .iter()
+            .any(|w| w.message.contains("compiled as no-op")));
+        let mut runtime = NeoRuntime::new(RuntimeConfig::default()).unwrap();
+        let args = [
+            StackItem::byte_array(vec![1, 2]),
+            StackItem::byte_array(vec![3, 4, 5]),
+        ];
+        let result = runtime
+            .call_method(&art.bytecode, &art.tokens, &art.manifest, "run", &args)
+            .unwrap();
+        assert!(result.success, "{:?}", result.exception);
+        assert_eq!(
+            BigUint::from_bytes_le(&result.return_data),
+            BigUint::from(3u8)
+        );
+    }
+}
+
+#[test]
+fn sequential_blocks_share_slots_without_clobbering_live_loop_values() {
+    let mut source = String::from(
+        "pragma solidity ^0.8.24; contract C {
+            function run() external pure returns (uint) {
+                uint32 result = 0;
+                for (uint32 i = 0; i < 2; ++i) { unchecked {",
+    );
+    for n in 1..=300 {
+        source.push_str(&format!("{{ uint32 x = {n}; result = result ^ (x + i); }}"));
+    }
+    source.push_str("} } return result; } }");
+    check_run(&source, 1 ^ 301);
+}
+
+#[test]
+fn a_computed_slot_is_not_mistaken_for_a_transparent_pointer() {
+    let source = r#"
+        pragma solidity ^0.8.24;
+        contract C {
+            struct Cell { uint value; }
+            function shifted(bytes32 key) internal pure returns (Cell storage ptr) {
+                assembly { ptr.slot := add(key, 1) }
+            }
+            function run() external view returns (uint) {
+                return shifted(bytes32(uint256(42))).value;
+            }
+        }"#;
+    let contracts = compile_contracts(source, false, 2).unwrap();
+    assert!(contracts[0]
+        .warnings
+        .iter()
+        .any(|w| w.code.as_deref() == Some("INVALID_STORAGE_RETURN")));
+}
+
+#[test]
+fn keyed_storage_views_capture_once_and_share_the_underlying_slot() {
+    check_run(
+        r#"
+        pragma solidity ^0.8.24;
+        library Views {
+            struct Counter { uint value; }
+            struct Other { uint amount; }
+            function counter(bytes32 k) internal pure returns (Counter storage p) {
+                assembly { p.slot := k }
+            }
+            function other(bytes32 k) internal pure returns (Other storage p) {
+                assembly { p.slot := k }
+            }
+        }
+        contract C {
+            using Views for bytes32;
+            uint calls;
+            function key() private returns(bytes32) {
+                calls++;
+                return bytes32(uint256(10));
+            }
+            function run() external returns (uint) {
+                bytes32 a = bytes32(uint256(10));
+                bytes32 b = bytes32(uint256(11));
+                Views.Counter storage s = Views.counter(key());
+                s.value = 35;
+                s.value += 7;
+                b.counter().value = 9;
+                Views.Other memory copy = Views.other(a);
+                delete Views.counter(b).value;
+                return calls * 10000 + copy.amount * 100 + a.other().amount + b.counter().value;
+            }
+        }"#,
+        14242,
+    );
+}
+
+#[test]
+fn borrowed_storage_views_write_through_scalar_and_indexed_arguments() {
+    check_run(
+        r#"
+        pragma solidity ^0.8.24;
+        library Views {
+            struct Text { string value; }
+            function borrow(string storage x) internal pure returns (Text storage p) {
+                assembly { p.slot := x.slot }
+            }
+            function set(string memory v, string storage x) internal {
+                borrow(x).value = v;
+            }
+        }
+        contract C {
+            string label;
+            mapping(uint => string) names;
+            function run() external returns (uint) {
+                string storage current = names[1];
+                Views.set("one", current);
+                current = label;
+                Views.set("alpha", current);
+                require(bytes(current).length == 5);
+                Views.Text storage peer = Views.borrow(names[2]);
+                peer.value = "xy";
+                return bytes(label).length * 100 + bytes(names[1]).length * 10 + bytes(names[2]).length;
+            }
+        }"#,
+        532,
+    );
+}
+
 fn check_contract(source: &str, name: &str, expected: u64) {
     for level in [0, 2] {
         let contracts = compile_contracts(source, false, level).expect("compile");

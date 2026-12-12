@@ -131,7 +131,7 @@ pub(crate) struct LoweringContext<'a> {
     /// Mapping from original method name to renamed super-method name.
     /// Used to resolve `super.method()` calls during IR lowering.
     pub(crate) super_method_map: &'a HashMap<String, String>,
-    /// Task #91 — library functions whose first parameter is `T storage`,
+    /// Library functions with a storage parameter or a slot return,
     /// keyed by (neo_name, arg_count). `member_calls.rs` inlines the body at
     /// the call site rather than emitting `CallFunction`, so storage writes
     /// (`d.x = v`) hit the caller's slot instead of a materialised copy.

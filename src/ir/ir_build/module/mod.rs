@@ -8,4 +8,5 @@ mod validation;
 pub(crate) use validation::*;
 mod struct_types;
 pub(crate) use struct_types::*;
+mod local_slots;
 mod module_impl;

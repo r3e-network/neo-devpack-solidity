@@ -39,6 +39,12 @@ pub(crate) fn lower_yul_block(
     let snapshot = instructions.len();
 
     let mut state = YulLoweringState::new();
+    if modexp::lower_words(block, ctx, instructions).is_some() {
+        return true;
+    }
+    if buffers::empty_calldata(block, ctx, instructions).is_some() {
+        return true;
+    }
     if arrays::retype_words(block, ctx, instructions).is_some() {
         return true;
     }
@@ -227,5 +233,6 @@ mod arrays;
 mod buffers;
 mod dispatch;
 pub(crate) use dispatch::*;
+mod modexp;
 mod opcodes;
 pub(crate) use opcodes::*;

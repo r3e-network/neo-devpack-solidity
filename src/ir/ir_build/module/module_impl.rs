@@ -4,7 +4,7 @@ impl Module {
     pub fn from_contract_with_warnings(
         metadata: &ContractMetadata,
     ) -> Result<(Self, Vec<crate::solidity::Diagnostic>), Vec<IrDiagnostic>> {
-        let state_variables: Vec<StateVariable> = metadata
+        let mut state_variables: Vec<StateVariable> = metadata
             .state_variables
             .iter()
             .map(StateVariable::from_metadata)
@@ -15,11 +15,6 @@ impl Module {
             .iter()
             .enumerate()
             .filter_map(|(index, state)| state.name.as_ref().map(|name| (name.clone(), index)))
-            .collect();
-
-        let state_types: Vec<ValueType> = state_variables
-            .iter()
-            .map(|state| state.ty.clone())
             .collect();
 
         let events: Vec<Event> = metadata.events.iter().map(Event::from_metadata).collect();
@@ -328,37 +323,35 @@ impl Module {
             })
             .collect();
 
-        // Task #91 — collect inlinable bodies for methods whose first
-        // parameter is `T storage` (a Solidity storage pointer). These are
-        // typically library functions merged from `using L for L.Data`;
-        // member-style calls against a struct state variable cannot pass
-        // the receiver by value, so `member_calls.rs` inlines the body.
+        // Storage templates are specialized at each call site.
         let library_storage_bodies: HashMap<(String, usize), LibraryStorageBody> = metadata
             .methods
             .iter()
             .filter_map(|method| {
-                let first_param = method.parameters.first()?;
-                let is_storage_pointer = first_param.storage.as_deref() == Some("storage");
-                let first_ty = first_param.neo_type.as_ref().map(ValueType::from_neotype)?;
-                if !is_storage_pointer
-                    || !(matches!(first_ty, ValueType::Struct { .. })
-                        || method.is_array_length_writer())
-                {
-                    return None;
-                }
+                let storage_index = method.storage_template_index()?;
+                let slot = if method.is_slot_accessor() {
+                    if method.parameters[0].storage.as_deref() == Some("storage") {
+                        Some(SlotSource::Existing)
+                    } else {
+                        Some(SlotSource::Keyed(register_slot_view(
+                            method,
+                            &mut state_variables,
+                        )?))
+                    }
+                } else {
+                    method
+                        .array_view_wrapper()
+                        .map(|wrapped| SlotSource::ArrayElement { wrapped })
+                };
                 let body = method.body.clone()?;
                 let param_names: Vec<String> = method
                     .parameters
                     .iter()
                     .map(|p| p.name.clone().unwrap_or_default())
                     .collect();
-                if param_names.iter().any(|n| n.is_empty()) {
-                    return None;
-                }
                 let value_param_types: Vec<Option<ValueType>> = method
                     .parameters
                     .iter()
-                    .skip(1)
                     .map(|p| p.neo_type.as_ref().map(ValueType::from_neotype))
                     .collect();
                 let return_type = method
@@ -368,6 +361,8 @@ impl Module {
                 Some((
                     (method.neo_name.clone(), method.parameters.len()),
                     LibraryStorageBody {
+                        storage_index,
+                        slot,
                         param_names,
                         value_param_types,
                         body,
@@ -379,6 +374,11 @@ impl Module {
                     },
                 ))
             })
+            .collect();
+
+        let state_types: Vec<_> = state_variables
+            .iter()
+            .map(|state| state.ty.clone())
             .collect();
 
         // Task #196 — collect zero-arg internal methods that trivially
@@ -545,6 +545,10 @@ impl Module {
 
         if !errors.is_empty() {
             return Err(errors);
+        }
+
+        for function in &mut functions {
+            super::local_slots::compact(function);
         }
 
         Ok((
