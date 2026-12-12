@@ -3380,21 +3380,7 @@ contract C {
             "H1 ecrecover precompile must return 32-byte left-padded address; got {}", got);
     }
 
-    // 0x05 modexp precompile routing landed (Task #H6b: 1-byte-operand
-    // subset via NeoVM MODPOW opcode). The precompile expects an EIP-198
-    // payload (3x32-byte lengths followed by base||exp||mod, each
-    // `mod_len`-wide). We materialise the 99-byte payload via direct byte
-    // assignments on a `new bytes(99)` buffer — this avoids the
-    // `bytes.concat(bytesN)` stack-leak quirk (resolved.rs notes the
-    // `bytesN(..)` coercion leaves an extra buffer reference below the
-    // canonical ByteString, and `bytes.concat` chains CAT across that
-    // leak, producing truncated output for N>2 args).
-    //
-    // We then verify `out.length` only — not the scalar value — because
-    // the 32-byte wrapper includes the NeoVM BigInteger native encoding
-    // of the MODPOW result padded to match the 32-byte staticcall slot
-    // shape. Functional parity with the Ethereum precompile (BE scalar
-    // equality) is deferred to a follow-up.
+    // Direct writes to a 99-byte EIP-198 frame, with a one-byte result.
     #[test]
     fn batch29_h2_precompile_modexp_via_staticcall(
         _seed in 0u8..=0u8,
@@ -3410,14 +3396,13 @@ contract C {
         b[96] = 0x03; b[97] = 0x05; b[98] = 0x07;
         (bool ok, bytes memory out) = address(0x05).staticcall(b);
         require(ok, "staticcall failed");
-        // Confirm dispatch reached MODPOW and produced a non-empty result.
-        return out.length > 0;
+        return out.length == 1 && uint8(out[0]) == 5;
     }
 }"#;
         let result = compile_and_execute(source);
         prop_assert!(result.success,
             "H2 modexp(0x05) staticcall must succeed; exc={:?}", result.exception);
-        // Success path: ok=true AND out.length>0 AND no revert.
+        // 3^5 mod 7 = 5.
         prop_assert!(!result.return_data.is_empty() && result.return_data[0] != 0,
             "H2 modexp dispatch must reach MODPOW and produce non-empty output; \
              got return_data={:?}", result.return_data);

@@ -39,7 +39,12 @@ pub(crate) fn lower_yul_block(
     let snapshot = instructions.len();
 
     let mut state = YulLoweringState::new();
-    if modexp::lower_words(block, ctx, instructions).is_some() {
+    if modexp::lower_words(block, ctx, instructions).is_some()
+        || modexp::lower_bytes(block, ctx, instructions).is_some()
+    {
+        return true;
+    }
+    if buffers::packed_string(block, ctx, instructions).is_some() {
         return true;
     }
     if buffers::empty_calldata(block, ctx, instructions).is_some() {

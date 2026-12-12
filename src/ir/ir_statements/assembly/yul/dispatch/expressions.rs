@@ -104,6 +104,11 @@ pub(crate) fn lower_yul_function_call_as_expression(
                 instructions.push(Instruction::ArrayGet);
                 return true;
             }
+            if let Some(ok) =
+                buffers::read_payload(&call.arguments[0], state, ctx, instructions, true)
+            {
+                return ok;
+            }
             arrays::indirect(&call.arguments[0], None, state, ctx, instructions)
                 .unwrap_or_else(|| lower_yul_mload(&call.arguments[0], state, ctx, instructions))
         }

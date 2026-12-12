@@ -4,6 +4,11 @@ pub(crate) fn fixed_len_bytes_be_from_hex_number(
     expr: &Expression,
     fixed_len: u16,
 ) -> Option<Vec<u8>> {
+    // Solidity permits the decimal literal 0 for any fixed-byte width.
+    // EQUAL is type-strict on a node, so bytes1(0) must compare to 0x00.
+    if decimal_zero(expr) {
+        return Some(vec![0; usize::from(fixed_len)]);
+    }
     let Expression::HexNumberLiteral(_, value, unit) = expr else {
         return None;
     };
@@ -36,6 +41,11 @@ pub(crate) fn fixed_len_bytes_be_from_hex_number(
     Some(out)
 }
 
+fn decimal_zero(expr: &Expression) -> bool {
+    matches!(expr, Expression::NumberLiteral(_, digits, exp, None)
+        if exp.is_empty() && digits.bytes().all(|b| matches!(b, b'0'|b'_')))
+}
+
 /// A `bytesN` operand that is INTEGER-backed at runtime: an inline hex-number
 /// literal, or a reference to a `bytesN constant FOO = 0x…;`. Both are pushed
 /// little-endian (pre-reversed), unlike a ByteArray-backed value (keccak/sha
@@ -51,6 +61,7 @@ pub(crate) fn is_integer_backed_bytesn_operand(expr: &Expression, ctx: &Lowering
     };
     match inner {
         Expression::HexNumberLiteral(..) => true,
+        expr if decimal_zero(expr) => true,
         Expression::Variable(id) => ctx
             .state_index_map
             .get(&id.name)

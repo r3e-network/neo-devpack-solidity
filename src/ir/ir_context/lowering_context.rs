@@ -59,6 +59,8 @@ pub(crate) struct LoweringContext<'a> {
     pub(crate) state_variables: &'a [StateVariableMetadata],
     pub(crate) state_index_map: &'a HashMap<String, usize>,
     pub(crate) state_types: &'a [ValueType],
+    /// Underlying types of user-defined value types, including Lib.T names.
+    pub(crate) value_types: &'a HashMap<String, ValueType>,
     /// Canonical struct type definitions available to the compilation unit.
     ///
     /// This enables resolving user-defined structs even when they are only used
@@ -256,6 +258,7 @@ impl<'a> LoweringContext<'a> {
         state_index_map: &'a HashMap<String, usize>,
         state_types: &'a [ValueType],
         defined_struct_types: &'a [ValueType],
+        value_types: &'a HashMap<String, ValueType>,
         struct_fixed_array_bounds: &'a HashMap<(String, String), u64>,
         event_index_map: &'a HashMap<String, usize>,
         event_signature_map: &'a HashMap<String, Vec<ManifestType>>,
@@ -294,6 +297,7 @@ impl<'a> LoweringContext<'a> {
             state_index_map,
             state_types,
             defined_struct_types,
+            value_types,
             struct_fixed_array_bounds,
             event_index_map,
             event_signature_map,

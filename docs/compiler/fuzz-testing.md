@@ -70,7 +70,7 @@ A GitHub Actions workflow (`.github/workflows/fuzz.yml`) runs the deep proptest 
 ### Runtime Verification (`compiler_props.rs`)
 
 - **Neo N3 native contracts**: Oracle, Policy, Ledger, RoleManagement, ContractManagement
-- **Precompile helpers**: sha256, ripemd160, identity, and the typed uint256 modexp helper are checked against reference implementations. The modexp helper is not full EIP-198 raw byte-payload parity, and Neo BLS12-381 adaptations for 0x06-0x08 are not Ethereum BN256 precompile parity.
+- **Precompile helpers** cover sha256, ripemd160, identity and modular exponentiation. The raw EIP-198 checks in `tests/modexp_bytes.rs` compare output bytes against `BigUint::modpow` and exercise padding, empty inputs and the EIP-7823 size limit. Neo BLS12-381 helpers use different curves from Ethereum BN256.
 - **EVM globals**: `gasleft()`, `block.timestamp`, `address.balance`, `selfdestruct`
 - **ABI encode/decode**: Roundtrip correctness (test-runtime only; see P0 warning)
 
@@ -110,7 +110,7 @@ A GitHub Actions workflow (`.github/workflows/fuzz.yml`) runs the deep proptest 
 - **SHA-256** (0x02): digest matches Rust sha2 reference
 - **RIPEMD-160** (0x03): digest matches Rust ripemd reference
 - **Identity** (0x04): data passthrough roundtrip
-- **ModExp** (0x05): compilation and dispatch verification
+- **ModExp** (0x05) checks all 32 result bytes of a call built with Solidity `abi.encode`.
 - **BLS12-381 adaptations** (0x06-0x08): Neo-native curve helpers only; not Ethereum BN256/alt_bn128 parity
 - **BLAKE2f** (0x09): unavailable on Neo N3 and expected to revert if called through the devpack helper
 

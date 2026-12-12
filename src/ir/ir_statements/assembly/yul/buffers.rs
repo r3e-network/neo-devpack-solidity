@@ -52,22 +52,110 @@ pub(super) fn empty_calldata(
     Some(())
 }
 
-fn payload<'a>(
-    expr: &'a Expr,
-    state: &YulLoweringState,
-    ctx: &LoweringContext,
-) -> Option<(&'a Expr, Option<&'a Expr>)> {
-    let (base, index) = if let Some(base) = offset(expr, 32) {
-        (base, None)
-    } else {
-        let [head, index] = args(expr, "add")? else {
-            return None;
-        };
-        (offset(head, 32)?, Some(index))
-    };
-    let name = variable(base)?;
-    if state.yul_locals.contains_key(name) || ctx.storage_alias(name).is_some() {
+/// Model a length update and a write at the start of a memory bytes object.
+pub(super) fn replace_prefix(
+    buffer: usize,
+    result: usize,
+    bytes: usize,
+    ctx: &mut LoweringContext,
+    out: &mut Vec<Instruction>,
+) {
+    use Instruction::{BinaryOp, GetSize, JumpIf, Label, LoadLocal, MemCpy, NewBuffer, StoreLocal};
+    let dst = ctx.allocate_local("#prefix_out".into(), None);
+    let copy = ctx.allocate_local("#prefix_copy".into(), None);
+    // A short response overwrites only its own bytes. Retain the input
+    // suffix and zero-fill any extension before adjusting the length.
+    out.extend([LoadLocal(bytes), NewBuffer, StoreLocal(dst)]);
+    for source in [buffer, result] {
+        let ready = ctx.next_label();
+        out.extend([
+            LoadLocal(bytes),
+            StoreLocal(copy),
+            LoadLocal(source),
+            GetSize,
+            LoadLocal(bytes),
+            BinaryOp(BinaryOperator::Lt),
+            JumpIf { target: ready },
+            LoadLocal(source),
+            GetSize,
+            StoreLocal(copy),
+            Label(ready),
+            LoadLocal(dst),
+            int(0),
+            LoadLocal(source),
+            int(0),
+            LoadLocal(copy),
+            MemCpy,
+        ]);
+    }
+    out.extend([LoadLocal(dst), StoreLocal(buffer)]);
+}
+
+/// ShortStrings writes the length followed by the packed bytes32 word.
+/// The low length byte of the word is outside the visible string.
+pub(super) fn packed_string(
+    block: &YulBlock,
+    ctx: &mut LoweringContext,
+    out: &mut Vec<Instruction>,
+) -> Option<()> {
+    let [Stmt::FunctionCall(first), Stmt::FunctionCall(second)] = block.statements.as_slice()
+    else {
         return None;
+    };
+    let [dest, len] = first.arguments.as_slice() else {
+        return None;
+    };
+    let [address, word] = second.arguments.as_slice() else {
+        return None;
+    };
+    let name = variable(dest)?;
+    if first.id.name != "mstore"
+        || second.id.name != "mstore"
+        || variable(offset(address, 32)?)? != name
+    {
+        return None;
+    }
+    let buffer = ctx.resolve_local(name)?;
+    let bytes = ctx.resolve_local(variable(len)?)?;
+    let source = variable(word)?;
+    if ctx.storage_alias(name).is_some()
+        || !matches!(
+            ctx.local_type(buffer)?,
+            ValueType::String | ValueType::ByteArray { fixed_len: None }
+        )
+        || !matches!(
+            ctx.local_type(bytes)?,
+            ValueType::Integer { signed: false, .. }
+        )
+    {
+        return None;
+    }
+    let (ty, load) = if let Some(&index) = ctx.param_index_map.get(source) {
+        (
+            ctx.parameter_type(source)?,
+            Instruction::LoadParameter(index),
+        )
+    } else {
+        let index = ctx.resolve_local(source)?;
+        (ctx.local_type(index)?, Instruction::LoadLocal(index))
+    };
+    if !matches!(
+        ty,
+        ValueType::ByteArray {
+            fixed_len: Some(32)
+        }
+    ) {
+        return None;
+    }
+    let result = ctx.allocate_local("#packed_word".into(), None);
+    out.extend([load, Instruction::StoreLocal(result)]);
+    replace_prefix(buffer, result, bytes, ctx, out);
+    Some(())
+}
+
+fn memory_bytes(name: &str, state: &YulLoweringState, ctx: &LoweringContext) -> bool {
+    if state.yul_locals.contains_key(name) || ctx.storage_alias(name).is_some() {
+        return false;
     }
     let ty = ctx
         .parameter_type(name)
@@ -76,7 +164,96 @@ fn payload<'a>(
         ty,
         Some(ValueType::String | ValueType::ByteArray { fixed_len: None })
     )
-    .then_some((base, index))
+}
+
+pub(super) enum Position<'a> {
+    Constant(usize),
+    Index(&'a Expr),
+}
+
+impl Position<'_> {
+    pub(super) fn emit(
+        self,
+        state: &mut YulLoweringState,
+        ctx: &mut LoweringContext,
+        out: &mut Vec<Instruction>,
+    ) -> bool {
+        match self {
+            Self::Constant(n) => {
+                out.push(int(n));
+                true
+            }
+            Self::Index(expr) => lower_yul_expression(expr, state, ctx, out),
+        }
+    }
+}
+
+/// Resolve a Solidity payload address, keeping the length word out of
+/// NeoVM offsets. Accept both operand orders and folded constant offsets.
+pub(super) fn payload<'a>(
+    expr: &'a Expr,
+    state: &YulLoweringState,
+    ctx: &LoweringContext,
+) -> Option<(&'a Expr, Position<'a>)> {
+    fn literal(e: &Expr) -> Option<usize> {
+        match e {
+            Expr::NumberLiteral(_, value, exp, _) if exp.is_empty() => value.parse().ok(),
+            Expr::HexNumberLiteral(_, value, _) => {
+                usize::from_str_radix(value.trim_start_matches("0x"), 16).ok()
+            }
+            _ => None,
+        }
+    }
+    let [a, b] = args(expr, "add")? else {
+        return None;
+    };
+    let typed = |e| variable(e).is_some_and(|name| memory_bytes(name, state, ctx));
+    for (base, index) in [(a, b), (b, a)] {
+        if typed(base) {
+            if let Some(pos) = literal(index).and_then(|n| n.checked_sub(32)) {
+                return Some((base, Position::Constant(pos)));
+            }
+        }
+        if let Some([x, y]) = args(base, "add") {
+            for (ptr, head) in [(x, y), (y, x)] {
+                if typed(ptr) && literal(head) == Some(32) {
+                    return Some((ptr, Position::Index(index)));
+                }
+            }
+        }
+    }
+    None
+}
+
+/// NeoVM literals are immutable. Convert once and retain the mutable
+/// reference in the Solidity variable. Existing Buffers keep their identity.
+pub(super) fn writable(
+    base: &Expr,
+    state: &mut YulLoweringState,
+    ctx: &mut LoweringContext,
+    out: &mut Vec<Instruction>,
+) -> bool {
+    let Some(name) = variable(base) else {
+        return false;
+    };
+    let store = if let Some(&slot) = ctx.param_index_map.get(name) {
+        Instruction::StoreParameter(slot)
+    } else if let Some(slot) = ctx.resolve_local(name) {
+        Instruction::StoreLocal(slot)
+    } else {
+        return false;
+    };
+    if !lower_yul_expression(base, state, ctx, out) {
+        return false;
+    }
+    out.extend([
+        Instruction::Convert {
+            target: ConvertTarget::Buffer,
+        },
+        Instruction::Dup,
+        store,
+    ]);
+    true
 }
 
 /// Copy up to a word from the byte payload without converting it through
@@ -101,6 +278,25 @@ pub(super) fn read_word(
     let [addr] = args(expr, "mload")? else {
         return None;
     };
+    read_payload(addr, state, ctx, out, false)
+}
+
+/// A numeric mload reads a big-endian word. Only reverse the fresh copy,
+/// never the source buffer shared with its Solidity caller.
+pub(super) fn read_payload(
+    addr: &Expr,
+    state: &mut YulLoweringState,
+    ctx: &mut LoweringContext,
+    out: &mut Vec<Instruction>,
+    numeric: bool,
+) -> Option<bool> {
+    if numeric && variable(addr).is_some_and(|name| memory_bytes(name, state, ctx)) {
+        if !lower_yul_expression(addr, state, ctx, out) {
+            return Some(false);
+        }
+        out.push(Instruction::GetSize);
+        return Some(true);
+    }
     let (base, index) = payload(addr, state, ctx)?;
     let id = ctx.next_label();
     let src = ctx.allocate_local(format!("__word_src_{id}"), None);
@@ -109,12 +305,8 @@ pub(super) fn read_word(
         return Some(false);
     }
     out.push(Instruction::StoreLocal(src));
-    if let Some(index) = index {
-        if !lower_yul_expression(index, state, ctx, out) {
-            return Some(false);
-        }
-    } else {
-        out.push(int(0));
+    if !index.emit(state, ctx, out) {
+        return Some(false);
     }
     let copy = ctx.next_label();
     let done = ctx.next_label();
@@ -144,10 +336,20 @@ pub(super) fn read_word(
         Instruction::Label(copy),
         Instruction::MemCpy,
         Instruction::Label(done),
-        Instruction::Convert {
-            target: ConvertTarget::ByteArray,
-        },
     ]);
+    if numeric {
+        out.extend([
+            Instruction::Dup,
+            Instruction::ReverseItems,
+            Instruction::Convert {
+                target: ConvertTarget::Integer,
+            },
+        ]);
+    } else {
+        out.push(Instruction::Convert {
+            target: ConvertTarget::ByteArray,
+        });
+    }
     Some(true)
 }
 
@@ -176,16 +378,12 @@ pub(super) fn bind_cursor(
         ctx.allocate_local(format!("__yul_buffer_{slot}"), None)
     };
     let mut code = Vec::new();
-    if !lower_yul_expression(base, state, ctx, &mut code) {
+    if !writable(base, state, ctx, &mut code) {
         return Some(false);
     }
     code.push(Instruction::StoreLocal(buffer));
-    if let Some(index) = index {
-        if !lower_yul_expression(index, state, ctx, &mut code) {
-            return Some(false);
-        }
-    } else {
-        code.push(int(0));
+    if !index.emit(state, ctx, &mut code) {
+        return Some(false);
     }
     code.push(Instruction::StoreLocal(slot));
     ctx.yul_buffer_pointers.insert(slot, buffer);
@@ -201,15 +399,8 @@ pub(super) fn store_byte(
     out: &mut Vec<Instruction>,
 ) -> Option<bool> {
     if let Some((base, index)) = payload(addr, state, ctx) {
-        if !lower_yul_expression(base, state, ctx, out) {
+        if !writable(base, state, ctx, out) || !index.emit(state, ctx, out) {
             return Some(false);
-        }
-        if let Some(index) = index {
-            if !lower_yul_expression(index, state, ctx, out) {
-                return Some(false);
-            }
-        } else {
-            out.push(int(0));
         }
     } else {
         let name = variable(addr)?;

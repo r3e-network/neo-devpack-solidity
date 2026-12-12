@@ -300,6 +300,8 @@ pub enum Instruction {
     NativeModMul,
     /// Modular exponentiation of nonnegative integers with positive modulus.
     NativeModPow,
+    /// Pop the count, then pop that many items in order into a new array.
+    Pack,
     ArrayGet,
     ArraySet,
     /// NeoVM `HASKEY` opcode: pops `[collection, key]`, pushes `Boolean` — `true`
@@ -389,6 +391,7 @@ pub enum ConvertTarget {
     Boolean,
     Integer,
     ByteArray,
+    Buffer,
     Array,
     Map,
 }
@@ -569,10 +572,7 @@ pub enum BuiltinCall {
     /// Takes one argument: the 128-byte `bytes memory` payload
     /// `abi.encode(hash, v, r, s)`.
     PrecompileEcrecover,
-    /// Task #H6b: route `address(0x05).staticcall(abiPayload)` to the NeoVM
-    /// MODPOW opcode. Takes one argument: an ABI payload laid out as
-    /// `base_len || exp_len || mod_len || base || exp || mod` (Ethereum 0x05
-    /// modexp contract). Produces a `mod_len`-wide big-endian byte string
-    /// left-padded into a 32-byte slot when `mod_len <= 32`.
+    /// EIP-198 output bytes only, with exactly the modulus width. The
+    /// staticcall path also needs the success flag and uses MODEXP directly.
     PrecompileModexp,
 }

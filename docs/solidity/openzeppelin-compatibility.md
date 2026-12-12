@@ -9,8 +9,8 @@ must have an ABI method list with offsets inside the script.
 
 | OpenZeppelin | v0.32.1 | v0.33.0 | Current | Skipped assembly in v0.33.0 | Skipped assembly now | Runtime trap now |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 5.4.0 | 240 / 291 | 291 / 291 | 291 / 291 | 101 | 55 | 0 |
-| 5.6.1 | 244 / 312 | 312 / 312 | 312 / 312 | 141 | 120 | 0 |
+| 5.4.0 | 240 / 291 | 291 / 291 | 291 / 291 | 101 | 35 | 0 |
+| 5.6.1 | 244 / 312 | 312 / 312 | 312 / 312 | 141 | 97 | 0 |
 
 Counts include libraries, interfaces, and abstract contracts. Each warning
 column counts entry files with at least one matching diagnostic anywhere in
@@ -33,11 +33,26 @@ Check the actual execution paths of a port before relying on its behavior.
   to ensure indices are in range. Other EVM slot calculations need review.
 - Assigning zero to both the offset and length of one calldata bytes or
   string variable in an isolated assembly block produces an empty value.
-- The fixed six-word input frame used by `Math.tryModExp(uint256,uint256,uint256)`
-  uses NeoVM `MODPOW` for nonnegative words and unsigned modular multiplication
-  when bit 255 is set. The latter can cost substantially more GAS. The
-  arbitrary-length bytes overload still contains unsupported assembly.
-  The compiler can include both overloads when one name is referenced.
+- User-defined value types retain their underlying fixed-byte order through
+  local declarations, `wrap`, `unwrap` and conversion to an integer. The
+  compiler recognizes the length and payload stores used by `ShortStrings`.
+  A numeric Yul `mload` can read a typed bytes object's length or a word
+  of its payload, padding partial reads on the right. Typed `mstore` writes
+  update the visible bytes of a memory buffer. NeoVM does not retain any
+  bytes written past the declared length in the EVM padding area.
+- Both `Math.tryModExp` overloads and direct calls to `address(5).staticcall`
+  are supported. The variable-width path uses the
+  [EIP-198](https://eips.ethereum.org/EIPS/eip-198) input layout and the
+  [EIP-7823](https://eips.ethereum.org/EIPS/eip-7823) limit of 1,024 bytes
+  per operand. A raw call returns exactly as many bytes as declared for
+  the modulus, including leading zeroes. Extra input is ignored and
+  missing input is zero-filled. Oversized fields return `(false, "")`.
+  OpenZeppelin checks for a zero modulus before calling the precompile.
+- The compiler uses NeoVM `MODPOW` for values that fit in positive signed
+  integers. The wide bytes path multiplies and divides in 120-bit limbs.
+  These private helpers are emitted once per script when referenced.
+  NeoVM charges for the operations actually executed. A long exponent or
+  large modulus can exceed the available GAS even within the size limit.
 - The compiler reuses NeoVM local slots across disjoint lifetimes. It
   follows branches and loop back edges and preserves values needed by
   exception handlers. The seven most frequently accessed slots receive
@@ -149,6 +164,23 @@ have no constructor and start with empty storage. The Neo Express tests
 read the same expected return values. The Trace256 case runs only when
 the installed Checkpoints library declares that type.
 
+## Modular exponentiation benchmark
+
+With Python 3.9 or newer and Neo Express installed, build the optimized
+compiler and run the reproducible probe in a temporary local chain.
+
+```sh
+cargo build --locked --release --bin neo-solc
+python scripts/check_modexp_neoxp.py target/release/neo-solc target/compat-new/node_modules
+```
+
+On Windows, append `.exe` to the compiler path. The probe imports the
+original OpenZeppelin Math library, uses exponent 65,537 and tests nine
+widths from 32 through 1,024 bytes. Each call checks the length and
+Keccak-256 digest against a Python `pow` result before reporting GAS.
+These figures include the digest checks and depend on the input and
+chain configuration. They are not cost estimates for arbitrary exponents.
+
 ## Local chain checks
 
 With Neo-Express installed, set `NEO_SOL_OZ_INSTALL_DIR` to the absolute
@@ -179,6 +211,10 @@ operations within individual invocations on temporary Neo Express chains.
 | WideHistory | Trace256 with keys above 2^240 when the installed package provides it |
 | PersistentSlots | Keyed and borrowed storage, deletion, aliasing, key evaluation and empty calldata |
 | Powers | Integer modular exponentiation, zero modulus, zero exponent and high-bit operands |
+| BytePowers | Raw precompile calls, leading zeroes, empty inputs and a 257-bit modulus |
+| MaxBytePowers | 1,024-byte base and modulus with exponent 65,537 and a full output digest check |
+| MemoryWords | Shared buffers, numeric and fixed-byte writes, partial words and string literals |
+| ShortText | Short and empty strings, a 32-byte fallback, and preserving the saved value |
 | Set snapshots | Copy, clear, reinsert and retain independent values under two mapping keys |
 | Initializable | Initial version, onlyInitializing, initializer, reinitializer and version transitions |
 | MessageHashUtils | EIP-191 and EIP-712 digests against independent Keccak-256 vectors |

@@ -10,6 +10,60 @@ fn check_run(source: &str, expected: u64) {
 }
 
 #[test]
+fn assembly_writes_are_visible_to_solidity_aliases_and_later_blocks() {
+    check_contract(
+        include_str!("fixtures/solidity_compat/MemoryWords.sol"),
+        "MemoryWords",
+        4865,
+    );
+}
+
+#[test]
+fn value_type_wrap_and_unwrap_preserve_fixed_byte_order() {
+    check_run(
+        r#"
+        pragma solidity ^0.8.24;
+        type Prefix is bytes2;
+        library Kinds { type Word is bytes4; }
+        contract C {
+            function run() external pure returns (uint) {
+                Prefix p = Prefix.wrap(0x1234);
+                Kinds.Word w = Kinds.Word.wrap(0x89abcdef);
+                require(uint16(Prefix.unwrap(p)) == 4660);
+                return uint32(Kinds.Word.unwrap(w));
+            }
+        }"#,
+        0x89abcdef,
+    );
+}
+
+#[test]
+fn dynamic_memory_words_read_length_and_pad_without_mutating_source() {
+    check_run(
+        r#"
+        pragma solidity ^0.8.24;
+        contract C {
+            function run() external pure returns (uint) {
+                bytes memory data = hex"010203ff";
+                uint n;
+                uint first;
+                uint last;
+                uint afterEnd;
+                assembly {
+                    n := mload(data)
+                    first := byte(0, mload(add(data, 32)))
+                    last := byte(0, mload(add(add(data, 32), 3)))
+                    afterEnd := mload(add(add(data, 32), 4))
+                }
+                require(data[0] != 0 && uint8(data[3]) == 255);
+                return n*10000 + first*1000 + last + afterEnd;
+            }
+        }"#,
+        41255,
+    );
+}
+
+#[test]
 fn modexp_word_frame_handles_unsigned_operands_and_rejects_other_calls() {
     let source = r#"
         pragma solidity ^0.8.24;

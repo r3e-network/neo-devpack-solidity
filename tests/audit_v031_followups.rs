@@ -205,8 +205,8 @@ fn setitem_on_buffer_still_roundtrips() {
     ];
     assert_eq!(
         run(&code),
-        Ok(vec![7]),
-        "compiler-emitted NEWBUFFER + SETITEM writes must keep working (PICKITEM yields a 1-byte ByteString)"
+        Ok(7i64.to_le_bytes().to_vec()),
+        "PICKITEM on a buffer returns an unsigned byte as an Integer"
     );
 }
 

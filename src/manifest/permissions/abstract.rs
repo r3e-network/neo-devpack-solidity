@@ -177,6 +177,16 @@ pub(crate) fn apply_instruction(
             pop_value(&mut state.stack)?;
             state.stack.push(AbstractValue::Unknown);
         }
+        ir::Instruction::Pack => {
+            let value = pop_value(&mut state.stack)?;
+            let [AbstractAtom::Literal(ir::LiteralValue::Integer(count))] =
+                value.atoms().ok_or(())?
+            else {
+                return Err(());
+            };
+            pop_n(&mut state.stack, usize::try_from(count).map_err(|_| ())?)?;
+            state.stack.push(AbstractValue::Unknown);
+        }
         NewArray { .. } => {
             pop_value(&mut state.stack)?;
             state.stack.push(AbstractValue::Unknown);

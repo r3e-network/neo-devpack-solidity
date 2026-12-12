@@ -132,6 +132,14 @@ pub(crate) fn try_lower_member_call(
         // `TypeName.wrap(value)` and `TypeName.unwrap(value)` are identity operations
         // on NeoVM since user-defined value types are transparent type aliases.
         if (member.name == "wrap" || member.name == "unwrap") && args.len() == 1 {
+            // Preserve fixed-byte literal order at the alias boundary too.
+            if member.name == "wrap" {
+                if let Some(ty) = value_type_alias(inner, ctx) {
+                    if try_lower_bytesn_literal_canonical(&args[0], &ty, ctx, instructions) {
+                        return Some(true);
+                    }
+                }
+            }
             if let Expression::MemberAccess(_, owner, alias) = inner.as_ref() {
                 if let Some(base) = resolve_static_library_base(owner, ctx) {
                     if ctx

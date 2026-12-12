@@ -54,7 +54,8 @@ impl ExecutionContext {
                 bytes
                     .borrow()
                     .get(index)
-                    .map(|b| StackItem::byte_array(vec![*b]))
+                    // NeoVM indexes byte strings and buffers as unsigned integers.
+                    .map(|b| StackItem::Integer(i64::from(*b)))
                     .ok_or_else(|| RuntimeError::ExecutionError {
                         message: "PICKITEM: index out of bounds".to_string(),
                     })

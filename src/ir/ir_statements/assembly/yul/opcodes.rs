@@ -306,143 +306,99 @@ pub(crate) fn lower_yul_mcopy(
     true
 }
 
-/// Emit `mstore(offset, value)` — copy the 32 big-endian bytes of `value`
-/// into `__yul_memory[offset .. offset+32]`.
+/// Encode the source word once, then copy it into the same address space
+/// used by mload. Typed memory buffers do not contain a length prefix.
 pub(crate) fn lower_yul_mstore(
     offset_expr: &solang_parser::pt::YulExpression,
     value_expr: &solang_parser::pt::YulExpression,
     state: &mut YulLoweringState,
     ctx: &mut LoweringContext,
-    instructions: &mut Vec<Instruction>,
+    out: &mut Vec<Instruction>,
 ) -> bool {
-    let mem_local = state.ensure_memory(ctx);
-
-    // Fixed bytes and Yul string literals are left aligned in memory.
-    // Copy them in source order, including trailing zeros. Reversing them
-    // through the integer path would change the hash of overlapping writes.
     use solang_parser::pt::YulExpression as Expr;
+    use Instruction::{
+        BinaryOp, Convert, Drop, Dup, GetSize, JumpIf, Label, LoadLocal, MemCpy, StoreLocal,
+    };
+    let int = |n: u32| Instruction::PushLiteral(LiteralValue::Integer(n.into()));
     let literal = match value_expr {
         Expr::HexStringLiteral(part, _) => decode_hex_segments(std::slice::from_ref(part)),
         Expr::StringLiteral(part, _) => Some(string_literal_bytes(std::slice::from_ref(part))),
         _ => None,
     };
-    let fixed = match value_expr {
-        Expr::Variable(id) if !state.yul_locals.contains_key(&id.name) => matches!(
-            ctx.variable_type(&id.name),
-            Some(ValueType::ByteArray {
-                fixed_len: Some(32)
-            })
-        ),
-        _ => false,
-    };
-    if literal.is_some() || fixed {
-        instructions.push(Instruction::LoadLocal(mem_local));
-        if !lower_yul_expression(offset_expr, state, ctx, instructions) {
+    let width = arrays::variable(value_expr)
+        .filter(|name| !state.yul_locals.contains_key(*name))
+        .and_then(|name| match ctx.variable_type(name) {
+            Some(ValueType::ByteArray { fixed_len }) => fixed_len,
+            _ => None,
+        });
+    if let Some(mut bytes) = literal {
+        if bytes.len() > 32 {
             return false;
         }
-        if let Some(mut bytes) = literal {
-            if bytes.len() > 32 {
-                return false;
+        bytes.resize(32, 0);
+        out.push(Instruction::PushLiteral(LiteralValue::ByteArray(bytes)));
+    } else {
+        if !lower_yul_expression(value_expr, state, ctx, out) {
+            return false;
+        }
+        // Fixed bytes are left-aligned. Integers need big-endian encoding.
+        if width != Some(32) {
+            if width.is_none() {
+                out.push(Convert {
+                    target: ConvertTarget::ByteArray,
+                });
             }
-            bytes.resize(32, 0);
-            instructions.push(Instruction::PushLiteral(LiteralValue::ByteArray(bytes)));
-        } else if !lower_yul_expression(value_expr, state, ctx, instructions) {
+            coerce_to_fixed_bytes(32, width.is_none(), ctx, out);
+        }
+    }
+    let id = ctx.next_label();
+    let word = ctx.allocate_local(format!("__mstore_word_{id}"), None);
+    out.push(StoreLocal(word));
+    let Some((base, index)) = buffers::payload(offset_expr, state, ctx) else {
+        out.push(LoadLocal(state.ensure_memory(ctx)));
+        if !lower_yul_expression(offset_expr, state, ctx, out) {
             return false;
         }
-        instructions.extend([
-            Instruction::PushLiteral(LiteralValue::Integer(BigInt::zero())),
-            Instruction::PushLiteral(LiteralValue::Integer(32.into())),
-            Instruction::MemCpy,
-        ]);
+        out.extend([LoadLocal(word), int(0), int(32), MemCpy]);
         return true;
-    }
-
-    // Evaluate value first and stash it in a local so BE-encoding can work
-    // without juggling offset on the stack at the same time.
-    if !lower_yul_expression(value_expr, state, ctx, instructions) {
+    };
+    if !buffers::writable(base, state, ctx, out) {
         return false;
     }
-    let tmp_id = ctx.next_label();
-    let value_local = ctx.allocate_local(format!("__yul_mstore_value_{tmp_id}"), None);
-    instructions.push(Instruction::StoreLocal(value_local));
-
-    // Evaluate offset into its own local (kept as a NeoVM integer).
-    if !lower_yul_expression(offset_expr, state, ctx, instructions) {
+    let dst = ctx.allocate_local(format!("__mstore_dst_{id}"), None);
+    let pos = ctx.allocate_local(format!("__mstore_pos_{id}"), None);
+    out.push(StoreLocal(dst));
+    if !index.emit(state, ctx, out) {
         return false;
     }
-    let offset_local = ctx.allocate_local(format!("__yul_mstore_offset_{tmp_id}"), None);
-    instructions.push(Instruction::StoreLocal(offset_local));
-
-    // Build the 32-byte BE encoding of `value` in a scratch buffer. Mirror
-    // the well-worn `coerce_to_fixed_bytes(32, reverse=true)` recipe used by
-    // bytesN(..) casts: LE bytes from Convert→ByteArray, MEMCPY into a
-    // fresh 32-byte zero buffer at offset 0, then REVERSEITEMS in place.
-    instructions.push(Instruction::LoadLocal(value_local));
-    instructions.push(Instruction::Convert {
-        target: ConvertTarget::ByteArray,
-    });
-    let src_local = ctx.allocate_local(format!("__yul_mstore_src_{tmp_id}"), None);
-    instructions.push(Instruction::StoreLocal(src_local));
-
-    let scratch_local = ctx.allocate_local(format!("__yul_mstore_scratch_{tmp_id}"), None);
-    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
-        BigInt::from(32u64),
-    )));
-    instructions.push(Instruction::NewBuffer);
-    instructions.push(Instruction::StoreLocal(scratch_local));
-
-    // count = min(src.len(), 32)
-    let size_local = ctx.allocate_local(format!("__yul_mstore_size_{tmp_id}"), None);
-    let count_local = ctx.allocate_local(format!("__yul_mstore_count_{tmp_id}"), None);
-    instructions.push(Instruction::LoadLocal(src_local));
-    instructions.push(Instruction::GetSize);
-    instructions.push(Instruction::StoreLocal(size_local));
-
-    let ge_label = ctx.next_label();
-    let end_label = ctx.next_label();
-    instructions.push(Instruction::LoadLocal(size_local));
-    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
-        BigInt::from(32u64),
-    )));
-    instructions.push(Instruction::BinaryOp(BinaryOperator::Lt));
-    instructions.push(Instruction::JumpIf { target: ge_label });
-    instructions.push(Instruction::LoadLocal(size_local));
-    instructions.push(Instruction::StoreLocal(count_local));
-    instructions.push(Instruction::Jump { target: end_label });
-    instructions.push(Instruction::Label(ge_label));
-    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
-        BigInt::from(32u64),
-    )));
-    instructions.push(Instruction::StoreLocal(count_local));
-    instructions.push(Instruction::Label(end_label));
-
-    // Copy LE bytes into scratch[0 .. count].
-    instructions.push(Instruction::LoadLocal(scratch_local));
-    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
-        BigInt::zero(),
-    )));
-    instructions.push(Instruction::LoadLocal(src_local));
-    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
-        BigInt::zero(),
-    )));
-    instructions.push(Instruction::LoadLocal(count_local));
-    instructions.push(Instruction::MemCpy);
-    // Real NeoVM MEMCPY: Pop 5, Push 0. Load scratch explicitly.
-    instructions.push(Instruction::LoadLocal(scratch_local));
-    instructions.push(Instruction::ReverseItems);
-
-    // Copy scratch → __yul_memory[offset .. offset+32].
-    instructions.push(Instruction::LoadLocal(mem_local));
-    instructions.push(Instruction::LoadLocal(offset_local));
-    instructions.push(Instruction::LoadLocal(scratch_local));
-    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
-        BigInt::zero(),
-    )));
-    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
-        BigInt::from(32u64),
-    )));
-    instructions.push(Instruction::MemCpy);
-    // Real NeoVM MEMCPY: Pop 5, Push 0. Nothing to discard.
+    // The last word can extend into ABI padding. Copy only visible bytes.
+    let copy = ctx.next_label();
+    let end = ctx.next_label();
+    out.extend([
+        StoreLocal(pos),
+        LoadLocal(pos),
+        LoadLocal(dst),
+        GetSize,
+        BinaryOp(BinaryOperator::Lt),
+        JumpIf { target: end },
+        LoadLocal(dst),
+        LoadLocal(pos),
+        LoadLocal(word),
+        int(0),
+        LoadLocal(dst),
+        GetSize,
+        LoadLocal(pos),
+        BinaryOp(BinaryOperator::Sub),
+        Dup,
+        int(32),
+        BinaryOp(BinaryOperator::Gt),
+        JumpIf { target: copy },
+        Drop(ValueType::Any),
+        int(32),
+        Label(copy),
+        MemCpy,
+        Label(end),
+    ]);
     true
 }
 

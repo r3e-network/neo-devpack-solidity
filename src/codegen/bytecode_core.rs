@@ -256,12 +256,24 @@ pub(crate) fn generate_contract_bytecode(
                 .into_iter()
                 .filter(|(name, _)| needed(name))
                 .map(|(name, op)| ir::yul_arithmetic_helper(name, op)),
-        );
+        )
+        .chain(
+            needed(ir::MODEXP)
+                .then(ir::modexp_helpers)
+                .into_iter()
+                .flatten(),
+        )
+        .collect::<Vec<_>>();
     for helper in helpers {
         let (bytes, calls, tokens) =
             emit_ir_function(&helper, ir_module, helper.parameters.len(), use_callt)?;
-        debug_assert!(calls.is_empty() && tokens.is_empty());
-        offset_map.insert(helper.name, bytecode.len() as u32);
+        debug_assert!(tokens.is_empty());
+        let base = bytecode.len();
+        call_fixups.extend(calls.into_iter().map(|mut patch| {
+            patch.position += base;
+            patch
+        }));
+        offset_map.insert(helper.name, base as u32);
         bytecode.extend(bytes);
     }
 

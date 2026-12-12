@@ -710,12 +710,10 @@ contract RequireDynCatch {
 }
 
 #[test]
-fn modexp_precompile_faults_on_unsupported_multibyte_shape() {
-    // The 0x05 precompile is the 1-byte-operand variant. A multi-byte shape
-    // (base_len=2 here) must FAULT loudly via the length-header gate, instead
-    // of silently mis-reading operand bytes and returning a wrong result.
+fn modexp_precompile_respects_declared_lengths() {
+    // 258^3 mod 5 = 2. The exponent begins after both base bytes.
     let mut input = vec![0u8; 96];
-    input[31] = 2; // base_len = 2 (unsupported)
+    input[31] = 2; // base_len = 2
     input[63] = 1; // exp_len = 1
     input[95] = 1; // mod_len = 1
     input.extend_from_slice(&[0x01, 0x02, 0x03, 0x05]); // base(2) exp(1) mod(1)
@@ -727,14 +725,16 @@ contract C {{
     function check() public view returns (uint256) {{
         bytes memory input = hex"{hexstr}";
         (bool ok, bytes memory out) = address(0x05).staticcall(input);
-        return ok ? out.length : 999;
+        return ok && out.length == 1 ? uint8(out[0]) : 999;
     }}
 }}"#
     );
     let result = compile_and_execute(&src);
     assert!(
-        !result.success,
-        "a multi-byte modexp shape must fault, not silently mis-read operands"
+        result.success && result.return_data == 2i64.to_le_bytes(),
+        "wrong multi-byte base result: {:?}, {:?}",
+        result.exception,
+        result.return_data
     );
 
     // The supported 1-byte shape still computes: 3^2 mod 7 = 2.
@@ -751,7 +751,7 @@ contract C {{
     function check() public view returns (bool) {{
         bytes memory input = hex"{ok_hex}";
         (bool ok, bytes memory out) = address(0x05).staticcall(input);
-        return ok && out.length == 32 && uint8(out[31]) == 2;
+        return ok && out.length == 1 && uint8(out[0]) == 2;
     }}
 }}"#
     );

@@ -216,6 +216,7 @@ pub(crate) fn emit_ir_function(
                         *arg_count,
                         use_callt,
                         &mut token_patches,
+                        &mut call_patches,
                     );
                 }
                 ir::Instruction::CallFunction { name, arg_count } => {
@@ -296,6 +297,7 @@ pub(crate) fn emit_ir_function(
                 ir::Instruction::NativeModPow => local.push(OpCode::MODPOW.byte()),
                 ir::Instruction::NativeModMul => local.push(OpCode::MODMUL.byte()),
                 ir::Instruction::LoadYulArrays => local.push(OpCode::LDSFLD2.byte()),
+                ir::Instruction::Pack => local.push(OpCode::PACK.byte()),
                 ir::Instruction::ArrayGet => emit_array_get(&mut local),
                 ir::Instruction::ArraySet => emit_array_set(&mut local),
                 ir::Instruction::HasKey => local.push(OpCode::HASKEY.byte()),

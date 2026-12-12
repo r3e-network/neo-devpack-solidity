@@ -9,7 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Compile keyed and borrowed storage views, array bounds and checkpoint lookups from unmodified OpenZeppelin libraries.
 - Reuse local slots across disjoint lifetimes so larger inlined functions can fit in a NeoVM frame.
-- Lower empty calldata slices and fixed-width modular exponentiation. Keep diagnostics for unsupported assembly shapes.
+- Lower empty calldata slices, typed memory word reads and writes and OpenZeppelin ShortStrings. Preserve fixed-byte order through user-defined value types.
+- Support both OpenZeppelin modular exponentiation overloads and raw EIP-198 payloads up to 1,024 bytes per operand. Direct `address(5).staticcall` results now use the declared modulus length. Update callers that assumed a fixed 32-byte result for shorter moduli.
+- Return an integer for byte indexing in the simulator and handle wide integer operands for `MODPOW`.
+- Add a repeatable Neo Express benchmark for modular exponentiation and remove two unused Rust dependencies.
 - Exercise the new paths on Neo Express with OpenZeppelin 5.4.0 and 5.6.1. Trace256 coverage uses 5.6.1.
 
 ## [v0.33.0] - 2026-12-12

@@ -21,6 +21,8 @@ mod ir_deploy;
 mod ir_expressions;
 mod ir_statements;
 mod ir_types;
+mod modexp;
+pub(crate) use modexp::{modexp_helpers, MODEXP};
 
 pub(crate) use ir_build::*;
 pub(crate) use ir_context::*;

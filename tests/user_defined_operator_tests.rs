@@ -90,3 +90,18 @@ contract C {
         "`a * b` must dispatch to mulI(a,b)=5, not raw multiply=6"
     );
 }
+
+#[test]
+fn udo_parenthesized_unwrap_uses_builtin_addition() {
+    let src = r#"pragma solidity ^0.8.24;
+type Int is int256;
+using {sum as +} for Int global;
+function sum(Int a, Int b) pure returns (Int) {
+    return Int.wrap((Int.unwrap(a)) + (Int.unwrap(b)) - 1);
+}
+contract C {
+    function f(Int a, Int b) external pure returns (Int) { return a + b; }
+}"#;
+    let rd = run(src, "f", &[int(9), int(3)]);
+    assert_eq!(i64::from_le_bytes(rd[..8].try_into().unwrap()), 11);
+}

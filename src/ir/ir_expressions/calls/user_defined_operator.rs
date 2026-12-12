@@ -45,6 +45,22 @@ pub(crate) fn try_lower_user_defined_operator(
         return None;
     }
 
+    // Unwrap explicitly leaves the nominal type. Its underlying integer
+    // still has the same ABI signature, but must use the built-in operator,
+    // especially inside the bound function itself.
+    for mut operand in [left, right] {
+        while let Expression::Parenthesis(_, inner) = operand {
+            operand = inner;
+        }
+        if let Expression::FunctionCall(_, func, _) = operand {
+            if matches!(func.as_ref(), Expression::MemberAccess(_, _, id) if id.name == "unwrap")
+                && value_type_alias(operand, ctx).is_some()
+            {
+                return None;
+            }
+        }
+    }
+
     // Infer the left operand's type signature (the UDT target).
     let left_sig = infer_type_from_expression(left, ctx)
         .map(|ty| normalize_solidity_like_type_signature(&value_type_signature(&ty)));

@@ -186,3 +186,85 @@ pub(super) fn lower_words(
     ]);
     Some(())
 }
+
+/// OpenZeppelin's variable length call uses the bytes object itself for
+/// input and output. Check the pointer, both stores and every length source.
+pub(super) fn lower_bytes(
+    block: &YulBlock,
+    ctx: &mut LoweringContext,
+    out: &mut Vec<Instruction>,
+) -> Option<()> {
+    let [Stmt::VariableDeclaration(_, ids, Some(init)), call, Stmt::FunctionCall(resize), Stmt::FunctionCall(free)] =
+        block.statements.as_slice()
+    else {
+        return None;
+    };
+    let [id] = ids.as_slice() else { return None };
+    let ptr = id.id.name.as_str();
+    let name = variable(offset(init, 32)?)?;
+    let (success, invocation) = assignment(call)?;
+    let [gas, address, input, len, dest, size] = args(invocation, "staticcall")? else {
+        return None;
+    };
+    let [location] = args(len, "mload")? else {
+        return None;
+    };
+    let [obj, count] = resize.arguments.as_slice() else {
+        return None;
+    };
+    let [head, end] = free.arguments.as_slice() else {
+        return None;
+    };
+    let [start, width] = args(end, "add")? else {
+        return None;
+    };
+    let length = variable(size)?;
+    if !args(gas, "gas")?.is_empty()
+        || !number(address, 5)
+        || variable(input)? != ptr
+        || variable(dest)? != ptr
+        || variable(location)? != name
+        || resize.id.name != "mstore"
+        || variable(obj)? != name
+        || variable(count)? != length
+        || free.id.name != "mstore"
+        || !number(head, 64)
+        || variable(start)? != ptr
+        || variable(width)? != length
+        || [success, name, length].contains(&ptr)
+    {
+        return None;
+    }
+    let ok = ctx.resolve_local(success)?;
+    let buffer = ctx.resolve_local(name)?;
+    let bytes = ctx.resolve_local(length)?;
+    if ctx.local_type(ok)? != &ValueType::Boolean
+        || ctx.local_type(bytes)? != &WORD
+        || !matches!(
+            ctx.local_type(buffer)?,
+            ValueType::ByteArray { fixed_len: None }
+        )
+    {
+        return None;
+    }
+
+    use Instruction::{ArrayGet, CallFunction, Dup, LoadLocal, PushLiteral, StoreLocal};
+    let int = |v: i32| PushLiteral(LiteralValue::int(v));
+    let result = ctx.allocate_local("#modexp_data".into(), None);
+    out.extend([
+        LoadLocal(buffer),
+        CallFunction {
+            name: MODEXP.to_owned(),
+            arg_count: 1,
+        },
+        Dup,
+        int(0),
+        ArrayGet,
+        StoreLocal(ok),
+        int(1),
+        ArrayGet,
+        StoreLocal(result),
+    ]);
+    buffers::replace_prefix(buffer, result, bytes, ctx, out);
+    Some(())
+}

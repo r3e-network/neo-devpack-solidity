@@ -1,7 +1,11 @@
 {
   "Bounds": 416,
+  "BytePowers": 3324,
   "History": 2631,
+  "MaxBytePowers": 1024,
+  "MemoryWords": 4865,
   "PersistentSlots": 4252,
   "Powers": 505,
+  "ShortText": 3206,
   "WideHistory": 1752
 }

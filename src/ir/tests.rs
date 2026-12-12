@@ -52,6 +52,7 @@ fn lower_emit_pushes_event_name_before_args() {
     let void_functions = HashSet::new();
     let externally_callable_functions: HashSet<(String, usize)> = HashSet::new();
     let state_types: Vec<ValueType> = Vec::new();
+    let value_types = HashMap::new();
     let defined_struct_types: Vec<ValueType> = Vec::new();
     let struct_fixed_array_bounds: HashMap<(String, String), u64> = HashMap::new();
     let super_method_map: HashMap<String, String> = HashMap::new();
@@ -71,6 +72,7 @@ fn lower_emit_pushes_event_name_before_args() {
         &state_index_map,
         &state_types,
         &defined_struct_types,
+        &value_types,
         &struct_fixed_array_bounds,
         &event_index_map,
         &event_signature_map,

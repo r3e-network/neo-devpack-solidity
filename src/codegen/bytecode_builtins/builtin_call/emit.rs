@@ -7,6 +7,7 @@ pub(crate) fn emit_builtin_call(
     arg_count: usize,
     use_callt: bool,
     token_patches: &mut Vec<MethodTokenPatch>,
+    call_patches: &mut Vec<CallPatch>,
 ) {
     match builtin {
         ir::BuiltinCall::RuntimeNotify => {
@@ -18,7 +19,16 @@ pub(crate) fn emit_builtin_call(
         ir::BuiltinCall::PrecompileEcrecover => {
             emit_precompile_ecrecover(bytecode, use_callt, token_patches)
         }
-        ir::BuiltinCall::PrecompileModexp => emit_precompile_modexp(bytecode, use_callt),
+        ir::BuiltinCall::PrecompileModexp => {
+            bytecode.push(OpCode::CALL_L.byte());
+            call_patches.push(CallPatch {
+                position: bytecode.len(),
+                target: ir::MODEXP.to_owned(),
+                kind: CallPatchKind::CallRelative,
+            });
+            bytecode.extend_from_slice(&[0; 4]);
+            bytecode.extend([OpCode::PUSH1.byte(), OpCode::PICKITEM.byte()]);
+        }
         ir::BuiltinCall::StorageFind => emit_storage_find(bytecode, arg_count),
         ir::BuiltinCall::StoragePut => emit_storage_put(bytecode),
         ir::BuiltinCall::StorageGet => emit_storage_get(bytecode),

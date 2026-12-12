@@ -1103,13 +1103,9 @@ contract ModexpPrecompile {{
         let result = rt.call_method(&art.bytecode, &art.tokens, &art.manifest, &fn_name,
             &[StackItem::byte_array(payload)]).expect("call");
         prop_assert!(result.success, "modexp execution failed: {:?}", result.exception);
-        // emit_precompile_modexp now produces a conformant 32-byte BE slot: a
-        // real node's CONVERT→ByteString of the MODPOW result is the MINIMAL
-        // encoding (1 byte, or empty for zero), which the precompile left-pads
-        // to 32 bytes. The 1-byte operand result therefore sits in byte 31.
-        prop_assert_eq!(result.return_data.len(), 32,
-            "modexp output must be a 32-byte BE slot; got {}", result.return_data.len());
-        let got = BigUint::from(result.return_data[31]);
+        // EIP-198 returns exactly mod_len bytes, including a zero result.
+        prop_assert_eq!(result.return_data.len(), 1);
+        let got = BigUint::from(result.return_data[0]);
         prop_assert_eq!(got, expected,
             "modexp output mismatch (base={} exp={} mod={})", base, exp, modulus);
     }

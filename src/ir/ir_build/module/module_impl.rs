@@ -300,6 +300,17 @@ impl Module {
             }
         }
 
+        // Preserve the underlying type across wrap/unwrap and local
+        // declarations, including library-qualified value types.
+        let value_types: HashMap<_, _> = metadata
+            .type_aliases
+            .iter()
+            .filter_map(|(name, ty)| {
+                let underlying =
+                    crate::type_system::NeoType::from_solidity(ty, &[], &[], &[]).ok()?;
+                Some((name.clone(), ValueType::from_neotype(&underlying)))
+            })
+            .collect();
         let defined_struct_types = build_defined_struct_types(
             &metadata.structs,
             &metadata.enums,
@@ -444,6 +455,7 @@ impl Module {
                 &state_index_map,
                 &state_types,
                 &defined_struct_types,
+                &value_types,
                 &struct_fixed_array_bounds,
                 &event_index_map,
                 &event_signature_map,
@@ -492,6 +504,7 @@ impl Module {
                 &state_index_map,
                 &state_types,
                 &defined_struct_types,
+                &value_types,
                 &struct_fixed_array_bounds,
                 &event_index_map,
                 &event_signature_map,

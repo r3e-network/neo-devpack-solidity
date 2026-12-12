@@ -296,6 +296,13 @@ pub(crate) fn precompile_index_from_target(expr: &Expression) -> Option<u8> {
         Expression::Parenthesis(_, inner) => return precompile_index_from_target(inner),
         Expression::FunctionCall(_, func, args) if args.len() == 1 => match func.as_ref() {
             Expression::Type(_, PtType::Address) | Expression::Type(_, PtType::AddressPayable) => {
+                if let Expression::NumberLiteral(_, number, exp, None) = &args[0] {
+                    if exp.is_empty() {
+                        return parse_decimal_bigint(number)?
+                            .to_u8()
+                            .filter(|i| (1..=9).contains(i));
+                    }
+                }
                 address_bytes_le_from_expression(&args[0])?
             }
             _ => return None,
@@ -474,8 +481,7 @@ pub(crate) fn record_unsupported_precompile_error(
 /// Emit an `(ok, data)` tuple where `data` is the result of routing a
 /// precompile-address staticcall to its CryptoLib / StdLib native
 /// equivalent. Covers 0x02 sha256, 0x03 ripemd160, 0x04 identity (Task #H5),
-/// 0x01 ecrecover (Task #H6a), and 0x05 modexp (Task #H6b, 1-byte-operand
-/// subset). Returns `true` if the index was handled and `false` if lowering
+/// 0x01 ecrecover (Task #H6a), and 0x05 modular exponentiation. Returns `true` if the index was handled and `false` if lowering
 /// the payload failed. Unsupported precompiles must be rejected by the caller
 /// before this helper is reached.
 pub(crate) fn emit_precompile_staticcall(
@@ -484,14 +490,19 @@ pub(crate) fn emit_precompile_staticcall(
     ctx: &mut LoweringContext,
     instructions: &mut Vec<Instruction>,
 ) -> Option<bool> {
-    // Task #H6a / #H6b: 0x01 ecrecover and 0x05 modexp route to dedicated
-    // bytecode builtins that decode the ABI payload inline (SUBSTR-based).
-    // Emit the `(true, result32)` tuple directly here and short-circuit.
-    if matches!(index, 0x01 | 0x05) {
-        let builtin = match index {
-            0x01 => BuiltinCall::PrecompileEcrecover,
-            _ => BuiltinCall::PrecompileModexp,
-        };
+    if index == 0x05 {
+        if !lower_expression(payload, ctx, instructions) {
+            return Some(false);
+        }
+        instructions.push(Instruction::CallFunction {
+            name: MODEXP.to_owned(),
+            arg_count: 1,
+        });
+        return Some(true);
+    }
+
+    if index == 0x01 {
+        let builtin = BuiltinCall::PrecompileEcrecover;
         let tuple_local = ctx.allocate_local("__call_tuple".to_string(), None);
         instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
             BigInt::from(2u8),

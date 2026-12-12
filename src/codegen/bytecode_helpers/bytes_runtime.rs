@@ -14,6 +14,7 @@ pub(crate) fn stack_item_type_code(target: ir::ConvertTarget) -> u8 {
         ir::ConvertTarget::Boolean => 0x20,
         ir::ConvertTarget::Integer => 0x21,
         ir::ConvertTarget::ByteArray => 0x28,
+        ir::ConvertTarget::Buffer => 0x30,
         ir::ConvertTarget::Array => 0x40,
         ir::ConvertTarget::Map => 0x48,
     }

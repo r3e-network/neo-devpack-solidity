@@ -71,6 +71,8 @@ impl ExecutionContext {
                     Ok(StackItem::byte_array(bytes))
                 }
             }
+            // CONVERT to the existing Buffer type preserves object identity.
+            0x30 if item.is_buffer() => Ok(item),
             0x28 | 0x30 => {
                 // NeoVM CONVERT→ByteString/Buffer of an Integer yields the
                 // MINIMAL two's-complement little-endian encoding (zero ⇒ empty

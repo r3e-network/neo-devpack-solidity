@@ -295,12 +295,7 @@ contract C {
     );
 }
 
-// XXX5 — modexp precompile (address 0x05) compilation verification.
-// Verifies the modexp precompile path compiles correctly. The actual
-// modular exponentiation depends on the runtime's MODPOW implementation;
-// the key invariant is that the low-level staticcall to address(0x05) is
-// recognized and lowered by the compiler.
-// Single-shot — deterministic.
+// A full-width EIP-198 frame assembled with ordinary abi.encode.
 #[test]
 fn batch100_xxx5_modexp_precompile_compiles() {
     let src = r#"// SPDX-License-Identifier: MIT
@@ -310,13 +305,15 @@ contract C {
         uint256 base,
         uint256 exp,
         uint256 mod_
-    ) external view returns (bool, bytes memory) {
+    ) external view returns (bytes memory) {
         // modexp input: [baseLen(32)][expLen(32)][modLen(32)][base][exp][mod]
         bytes memory input = abi.encode(
             uint256(32), uint256(32), uint256(32),
             base, exp, mod_
         );
-        return address(0x05).staticcall(input);
+        (bool ok, bytes memory out) = address(0x05).staticcall(input);
+        require(ok);
+        return out;
     }
 }"#;
     let arts = compile_contracts(src, false, 2).unwrap_or_else(|e| {
@@ -344,16 +341,10 @@ contract C {
             ],
         )
         .expect("XXX5 modexpCall() host-level");
-    // The call may fail if the modexp runtime has issues, but the function
-    // itself should not host-fault. Accept either success or a revert.
-    // The key invariant is that the compiler correctly lowered the
-    // address(0x05).staticcall path.
-    assert!(
-        r.return_data.len() > 0 || r.exception.is_some(),
-        "XXX5 modexpCall() must either return data or have an exception; \
-         got empty return and no exception. If neither, the modexp dispatch \
-         path produced no output at all."
-    );
+    assert!(r.success, "XXX5 modexp failed: {:?}", r.exception);
+    let mut expected = vec![0; 32];
+    expected[31] = 5;
+    assert_eq!(r.return_data, expected);
 }
 
 #[test]

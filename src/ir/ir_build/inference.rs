@@ -187,10 +187,44 @@ pub(crate) fn infer_type_from_expression(
     })
 }
 
+/// Resolve only declared type names. An instance method named wrap or
+/// unwrap has its own signature and must still use normal call resolution.
+pub(crate) fn value_type_alias(expr: &Expression, ctx: &LoweringContext) -> Option<ValueType> {
+    if ctx.value_types.is_empty() {
+        return None;
+    }
+    let type_expr = match expr {
+        Expression::FunctionCall(_, func, args) if args.len() == 1 => match func.as_ref() {
+            Expression::MemberAccess(_, base, id)
+                if matches!(id.name.as_str(), "wrap" | "unwrap") =>
+            {
+                base.as_ref()
+            }
+            _ => return None,
+        },
+        _ => expr,
+    };
+    match type_expr {
+        Expression::Variable(id) => ctx
+            .value_types
+            .get(&id.name)
+            .filter(|_| ctx.variable_type(&id.name).is_none())
+            .cloned(),
+        Expression::MemberAccess(_, owner, id) => {
+            let lib = resolve_static_library_base(owner, ctx)?;
+            ctx.value_types.get(&format!("{lib}.{}", id.name)).cloned()
+        }
+        _ => None,
+    }
+}
+
 pub(crate) fn infer_type_from_expression_inner(
     expr: &Expression,
     ctx: &LoweringContext,
 ) -> Option<ValueType> {
+    if let Some(ty) = value_type_alias(expr, ctx) {
+        return Some(ty);
+    }
     // Preserve the declaring library through nested calls. A bare
     // (name, arity) lookup would use the last peer's return type.
     if let Expression::FunctionCall(_, func, args) = expr {

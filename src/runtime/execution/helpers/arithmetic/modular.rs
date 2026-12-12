@@ -130,9 +130,52 @@ impl ExecutionContext {
                 }
                 Ok(StackItem::UnsignedInteger(result as u64))
             }
-            _ => Err(RuntimeError::ExecutionError {
-                message: "Invalid operands for MODPOW".to_string(),
-            }),
+            (b, e, m) => {
+                use num_bigint::{BigInt, Sign};
+                let number = |item: &StackItem| {
+                    if matches!(item, StackItem::ByteArray { data, .. } if data.borrow().len() > 32)
+                    {
+                        return Err(RuntimeError::ExecutionError {
+                            message: "MODPOW integer exceeds 32 bytes".to_string(),
+                        });
+                    }
+                    self.coerce_item_to_bigint(item)
+                        .ok_or_else(|| RuntimeError::ExecutionError {
+                            message: "Invalid operands for MODPOW".to_string(),
+                        })
+                };
+                let (base, exponent, modulus) = (number(&b)?, number(&e)?, number(&m)?);
+                if modulus.sign() == Sign::NoSign {
+                    return Err(RuntimeError::ExecutionError {
+                        message: "MODPOW modulus cannot be zero".to_string(),
+                    });
+                }
+                let modulus = BigInt::from(modulus.magnitude().clone());
+                if exponent == BigInt::from(-1) {
+                    return base
+                        .modinv(&modulus)
+                        .map(Self::bigint_to_stack_item)
+                        .ok_or_else(|| RuntimeError::ExecutionError {
+                            message: "MODPOW: base has no inverse modulo m".to_string(),
+                        });
+                }
+                if exponent.sign() == Sign::Minus {
+                    return Err(RuntimeError::ExecutionError {
+                        message: "MODPOW exponent must be non-negative or -1".to_string(),
+                    });
+                }
+                let magnitude = base
+                    .magnitude()
+                    .modpow(exponent.magnitude(), modulus.magnitude());
+                let sign = if base.sign() == Sign::Minus && exponent.bit(0) {
+                    Sign::Minus
+                } else {
+                    Sign::Plus
+                };
+                Ok(Self::bigint_to_stack_item(BigInt::from_biguint(
+                    sign, magnitude,
+                )))
+            }
         }
     }
 }
