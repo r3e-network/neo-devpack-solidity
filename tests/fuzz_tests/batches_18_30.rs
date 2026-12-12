@@ -1669,14 +1669,8 @@ contract C { function f() external pure returns (bytes32) {
 //        UTF-8 string, as expected. First non-gap in batch #22 — `type(C).name`
 //        is CORRECT. ACTIVE harness pins this.
 //
-//   (H2 observed) Execution SUCCEEDS but returns ZERO bytes. The Neo DevPack for Solidity
-//        lowering is a deliberate compatibility stub (returns an empty
-//        ByteArray literal) because Neo deployment does not consume EVM
-//        bytecode blobs. This makes every Uniswap V2-style
-//        `keccak256(abi.encodePacked(type(C).creationCode, ...))` produce
-//        the SAME hash regardless of `C` — any address derived from
-//        `creationCode` collides. ACTIVE harness; asserts the current
-//        empty-bytes behavior and documents the gap.
+//   (H2) The linked creation NEF includes the referenced contract name
+//        and the compiled child script. Different names must hash differently.
 //
 //   (H3 observed) Execution SUCCEEDS, returns 8 LE bytes = 0 (uint256 0).
 //        `delete v` on a uint256 storage variable DOES correctly zero the
@@ -1741,23 +1735,7 @@ contract Foo { function f() external pure returns (string memory) { return type(
             result.return_data.len(), hex::encode(&result.return_data));
     }
 
-    // Harness #2 — `type(Child).creationCode` returns a unique non-empty
-    // envelope per contract name, preserving CREATE2 determinism.
-    //
-    // Solidity spec (EVM): `type(C).creationCode` evaluates to the
-    // deployment bytecode of contract `C`. Critical for CREATE2 factory
-    // patterns — e.g. Uniswap V2 pair deployment, EIP-1167 minimal proxy
-    // clones, and any deterministic-address scheme of the form
-    // `keccak256(abi.encodePacked(0xff, sender, salt, keccak256(type(C).creationCode)))`.
-    //
-    // Neo DevPack for Solidity behavior (post-fix, Task #60): emits a deterministic NEF3-
-    // shaped envelope whose script payload is `keccak256("creationCode:<name>")`
-    // so every contract name yields a distinct blob. Neo deployment does not
-    // consume this (it is an off-chain compatibility artefact used only for
-    // hashing) but `keccak256(type(A).creationCode) !=
-    // keccak256(type(B).creationCode)` — preserving CREATE2 semantics.
-    //
-    // Status: ACTIVE — emits stable, non-empty, unique bytes per contract.
+    // The creation NEF carries a distinct source label for each child.
     #[test]
     fn type_contract_creation_code_compiles_or_errors(
         _seed in 0u32..=0u32,

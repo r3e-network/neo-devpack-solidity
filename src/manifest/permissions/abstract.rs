@@ -194,7 +194,13 @@ pub(crate) fn apply_instruction(
         crate::ir::Instruction::StoreReturnData => {
             pop_value(&mut state.stack)?;
         }
-        crate::ir::Instruction::NewMap
+        crate::ir::Instruction::Create2 { .. } => {
+            pop_n(&mut state.stack, 2)?;
+            state.stack.push(AbstractValue::Unknown);
+        }
+        crate::ir::Instruction::ContractCode { .. }
+        | crate::ir::Instruction::LoadFactorySender
+        | crate::ir::Instruction::NewMap
         | LoadTransientMap
         | crate::ir::Instruction::LoadDeploymentFlag
         | crate::ir::Instruction::LoadYulArrays

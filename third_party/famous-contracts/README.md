@@ -20,7 +20,7 @@ Use a new directory for the first run. Omit `--prepare` to reuse it offline.
 
 ```sh
 cargo build --release --locked --bin neo-solc
-python scripts/check_famous_dependencies.py target/release/neo-solc target/famous-cache --prepare --min-passed 91 --min-nef-fit 91 --min-tx-fit 89 --min-script-fit 88 --max-skipped-assembly 22 --max-skipped-functions 38 --fail-on-runtime-trap > target/famous-check.json
+python scripts/check_famous_dependencies.py target/release/neo-solc target/famous-cache --prepare --min-passed 91 --min-nef-fit 91 --min-tx-fit 89 --min-script-fit 88 --max-skipped-assembly 21 --max-skipped-functions 37 --fail-on-runtime-trap > target/famous-check.json
 ```
 
 The script checks the SHA-256 digests of the package tarballs listed in
@@ -54,14 +54,14 @@ warnings. These report unsupported call paths or assembly in the compilation
 including imported sources, even when the path is never executed.
 Keep its results separate from the vendored-only smoke test.
 
-The two compilation modes currently report skipped assembly in 22 entries and low-level call traps in 24 entries. Eight entries appear in both groups. The check covers imported code too. Use `--max-skipped-assembly 22` to enforce the entry count. The `--max-skipped-functions 38` limit counts each distinct function name once per entry, so adding another skipped function to an already affected contract also counts. Use `--baseline PATH --fail-on-new-skipped-assembly` to detect new skipped functions in entries that both compilers produced.
+The two compilation modes currently report skipped assembly in 21 entries and low-level call traps in 24 entries. Eight entries appear in both groups. The check covers imported code too. Use `--max-skipped-assembly 21` to enforce the entry count. The `--max-skipped-functions 37` limit counts each distinct function name once per entry, so adding another skipped function to an already affected contract also counts. Use `--baseline PATH --fail-on-new-skipped-assembly` to detect new skipped functions in entries that both compilers produced.
 
 ## Reference checks for library behavior
 
 With the same cache and the solc and EthereumJS packages used by the differential CI job, run these commands from the repository root.
 
 ```sh
-npm install --prefix target/evm --no-save --ignore-scripts solc@0.8.30 solc826@npm:solc@0.8.26 @ethereumjs/evm@10.1.3 @ethereumjs/util@10.1.3 @ethereumjs/common@10.1.3
+npm install --prefix target/evm --no-save --ignore-scripts solc@0.8.30 solc826@npm:solc@0.8.26 solc516@npm:solc@0.5.16 @ethereumjs/evm@10.1.3 @ethereumjs/util@10.1.3 @ethereumjs/common@10.1.3
 node scripts/check_famous_math.mjs target/evm target/famous-cache target/routes.json
 NEO_SOLC="$PWD/target/release/neo-solc" NEO_SOL_FAMOUS_INSTALL_DIR="$PWD/target/famous-cache/node_modules" \
   cargo test --locked --features neoxp-diff --test neoxp_differential pinned_library_semantics_on_neoxp -- --ignored
@@ -76,6 +76,18 @@ To repeat the transfer, NFT callback and StdLib checks at all four optimization 
 ```sh
 python scripts/check_famous_deployments.py target/release/neo-solc target/famous-cache --transfer-matrix
 ```
+
+### Uniswap V2 factory and liquidity
+
+The [V2 sequence](../../tests/fixtures/solidity_compat/pair_flow.json) uses the original factory, pair and LP token, plus two faucet tokens and [a client](../../tests/fixtures/solidity_compat/PairProbe.sol). EthereumJS deploys the factory compiled by solc 0.5.16. Neo Express deploys the same source at every optimization level with CALLT off and on.
+
+```sh
+python scripts/check_famous_deployments.py target/release/neo-solc target/famous-cache --factory-matrix
+```
+
+Each chain creates two pairs, rejects four invalid factory or initialization calls, mints LP tokens, rejects excess output, swaps in both directions, exercises a flash swap, skims, syncs and burns. Each row compares the return value or the Keccak hash of the full revert payload. The snapshot records both reserves, total LP supply and the client's LP balance. Neo Express also checks notification order. [FactoryWords](../../tests/fixtures/solidity_compat/FactoryWords.sol) separately checks a modified image, integer and bytes32 salt equivalence, reuse across transactions and a failing constructor. See the [native deployment limits](../../docs/additional-material/yul.md#linked-child-contracts).
+
+### Uniswap V4 PoolManager
 
 The upstream PoolManager pins solc 0.8.26. The reference job uses the `solc826` npm alias for this source and keeps solc 0.8.30 for the other probes. The default deployment check and EthereumJS both exercise [nine price inputs](../../tests/fixtures/solidity_compat/pool_init.json), including both excluded bounds and the tick immediately below one. They initialize a pool with no hook, compare the pool ID, topics and data in the Initialize event, reject a duplicate, and retry with changed fee and spacing. Neo Express checks the committed event and the VM state for the duplicate. It does not compare the raw revert payload for this transaction.
 

@@ -12,6 +12,83 @@ const UINT: ValueType = ValueType::Integer {
     bits: 256,
 };
 
+/// Only bind the complete buffer of a directly initialized creation image.
+/// Arbitrary initcode, value transfers and partial buffers are not Neo deployments.
+pub(super) fn create2(
+    call: &[Expr],
+    state: &mut YulLoweringState,
+    ctx: &mut LoweringContext,
+    out: &mut Vec<Instruction>,
+) -> Option<()> {
+    let [value, start, size, salt] = call else {
+        return None;
+    };
+    let buffer = variable(offset(start, 32)?)?;
+    let [length_of] = args(size, "mload")? else {
+        return None;
+    };
+    if ctx.is_safe
+        || !number(value, 0)
+        || variable(length_of)? != buffer
+        || state.yul_locals.contains_key(buffer)
+    {
+        return None;
+    }
+    let slot = ctx.resolve_local(buffer)?;
+    let mut stores = out
+        .iter()
+        .enumerate()
+        .filter(|(_, op)| **op == StoreLocal(slot));
+    let (index, _) = stores.next()?;
+    let [.., Instruction::ContractCode {
+        name,
+        runtime: false,
+    }, Convert {
+        target: ConvertTarget::Buffer,
+    }] = &out[..index]
+    else {
+        return None;
+    };
+    if stores.next().is_some() {
+        return None;
+    }
+    let name = name.clone();
+    out.push(LoadLocal(slot));
+    if !lower_yul_expression(salt, state, ctx, out) {
+        return None;
+    }
+    // CREATE2 salts occupy one EVM word. Normalize integers (including
+    // Neo's negative representation of the high half of uint256) so a
+    // numeric salt and the equivalent bytes32 select the same identity.
+    let salt_ty = variable(salt)
+        .filter(|n| !state.yul_locals.contains_key(*n))
+        .and_then(|n| ctx.variable_type(n));
+    match salt_ty {
+        Some(ty @ (ValueType::ByteArray { fixed_len: Some(_) } | ValueType::Address)) => {
+            emit_expr_static_abi_slot_for_value_type(&ty, ctx, out)?;
+        }
+        _ => {
+            let done = ctx.next_label();
+            out.push(Instruction::Dup);
+            out.push(Instruction::IsType {
+                target: ConvertTarget::Integer,
+            });
+            out.push(Instruction::JumpIf { target: done });
+            emit_expr_static_abi_slot_for_value_type(
+                &ValueType::Integer {
+                    signed: true,
+                    bits: 256,
+                },
+                ctx,
+                out,
+            )?;
+            out.push(Instruction::Label(done));
+        }
+    }
+    out.push(Instruction::Create2 { name });
+    Some(())
+}
+
 /// CALL with no input or output and a value operand is the Yul form of
 /// address.send. Use the same native GAS units as Solidity send/transfer.
 pub(super) fn native(

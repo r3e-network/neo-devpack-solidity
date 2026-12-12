@@ -376,6 +376,10 @@ pub(crate) fn coerce_to_fixed_bytes(
     ctx: &mut LoweringContext,
     instructions: &mut Vec<Instruction>,
 ) {
+    if reverse && len == 32 {
+        emit_abi_fixed_buffer_signed(ctx, instructions, len);
+        return;
+    }
     let tmp_id = ctx.next_label();
     let src_local = ctx.allocate_local(format!("__bytes_cast_src_{tmp_id}"), None);
     let dst_local = ctx.allocate_local(format!("__bytes_cast_dst_{tmp_id}"), None);

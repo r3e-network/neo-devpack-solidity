@@ -213,3 +213,87 @@ fn hook_address_flags_preserve_the_program_and_use_the_final_nef() {
         assert_eq!(json["nef"]["image"], hex::encode(&image));
     }
 }
+
+#[cfg(feature = "runtime")]
+#[test]
+fn linked_image_and_runtime_match_the_compiled_child() {
+    use neo_devpack_solidity::neo::parse_nef;
+    use neo_devpack_solidity::runtime::{NeoRuntime, RuntimeConfig};
+    let source = r#"
+    pragma solidity ^0.8.24;
+    contract Parent {
+        function image() external pure returns (bytes memory) { return type(Child).creationCode; }
+        function script() external pure returns (bytes memory) { return type(Child).runtimeCode; }
+        function values() public pure returns (uint112, uint112, uint32) { return (1000000, 990129, 7); }
+        function read() external pure returns (uint) {
+            (uint112 a, uint112 b,) = values();
+            return a - b;
+        }
+    }
+    contract Child { function answer() external pure returns (uint) { return 42; } }
+    "#;
+    for level in 0..=3 {
+        let artifacts = compile_contracts(source, false, level).unwrap();
+        let parent = &artifacts[0];
+        let child = &artifacts[1];
+        let invoke = |name| {
+            let mut rt = NeoRuntime::new(RuntimeConfig::default()).unwrap();
+            let result = rt
+                .call_method(
+                    &parent.bytecode,
+                    &parent.tokens,
+                    &parent.manifest,
+                    name,
+                    &[],
+                )
+                .unwrap();
+            assert!(result.success, "{name} at -O{level}");
+            result.return_data
+        };
+        let image = parse_nef(&invoke("image")).unwrap();
+        assert_eq!(image.source, "creationCode:Child");
+        assert_eq!(image.script, child.bytecode);
+        let rebuilt = neo_devpack_solidity::neo::build_nef_with_tokens(
+            &child.bytecode,
+            &image.compiler,
+            &image.source,
+            &child.tokens,
+        )
+        .unwrap();
+        assert_eq!(invoke("image"), rebuilt);
+        assert_eq!(invoke("script"), child.bytecode);
+        assert_eq!(
+            num_bigint::BigUint::from_bytes_le(&invoke("read")),
+            9871u32.into()
+        );
+    }
+}
+
+#[test]
+fn contract_code_rejects_cycles_and_incompatible_constructors() {
+    for (source, message) in [
+        (
+            r#"
+        contract A { function a() external pure returns (bytes memory) { return type(B).runtimeCode; } }
+        contract B { function b() external pure returns (bytes memory) { return type(A).creationCode; } }
+        "#,
+            "circular contract code reference",
+        ),
+        (
+            r#"
+        contract Child { constructor(uint value) {} }
+        contract Parent {
+            function deploy(bytes32 salt) public returns (address child) {
+                bytes memory code = type(Child).creationCode;
+                assembly { child := create2(0, add(code, 32), mload(code), salt) }
+            }
+        }
+        "#,
+            "zero-argument constructor",
+        ),
+    ] {
+        let err = compile_contracts(&format!("pragma solidity ^0.8.24; {source}"), false, 2)
+            .expect_err("invalid link should fail");
+        assert!(format!("{err:?}").contains(message), "{err:?}");
+    }
+}

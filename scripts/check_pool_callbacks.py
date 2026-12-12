@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Replay the V4 callback fixtures with a precompiled manager on a disposable Neo Express chain."""
+"""Replay V2 factory or V4 callback fixtures on a disposable Neo Express chain."""
 
 import argparse
 import base64
@@ -30,13 +30,10 @@ def create_chain(work):
     return run, xp
 
 
-def check_callbacks(compiler, work, run, xp, manager, level, callt, fixtures):
-    """Run the same unmodified PoolManager callback cases as the EVM oracle."""
+def probe_helpers(compiler, work, run, xp, level, callt, fixtures):
     invoke = work / "callback.neo-invoke.json"
 
-    sender = None
-
-    def deploy(name, args, source="CallbackProbe.sol", *, flags=None):
+    def deploy(name, args, source="CallbackProbe.sol", *, flags=None, sender=None):
         prefix = work / name
         options = []
         if flags is not None:
@@ -63,6 +60,56 @@ def check_callbacks(compiler, work, run, xp, manager, level, callt, fixtures):
             raise ValueError(f"{method}{args} expected {expected}, got {log}")
         return log
 
+    return deploy, check
+
+
+def check_factory(compiler, work, run, xp, factory, level, callt, fixtures):
+    """Replay the original V2 factory and both created pairs on one chain."""
+    deploy, check = probe_helpers(compiler, work, run, xp, level, callt, fixtures)
+    coins = sorted(deploy(name, [])[0] for name in ("Coin", "OtherCoin"))
+    probe, _ = deploy("PairProbe", [factory, *coins], "PairProbe.sol")
+    rows = json.loads((fixtures / "pair_flow.json").read_text(encoding="utf-8"))
+    events = {
+        0: ["Deploy", "PairCreated"], 8: ["Deploy", "PairCreated"],
+        1: ["Transfer", "Transfer", "Sync", "Mint"], 6: ["Sync"],
+        7: ["Transfer", "Transfer", "Sync", "Burn"],
+        **{m: ["Sync", "Swap"] for m in (2, 3, 4)},
+    }
+    for row in rows:
+        mode = row["mode"]
+        if "error" in row:
+            expected = int.from_bytes(bytes.fromhex(row["error"]), "big", signed=True)
+            log = check(probe, "caught", [mode], expected, commit=True)
+        else:
+            x, y = row["result"]
+            log = check(probe, "run", [mode], (x << 128) | y, commit=True)
+        observed = [e["eventname"] for e in log["notifications"]]
+        if observed != events.get(mode, []):
+            raise ValueError(f"Unexpected V2 events at {mode}: {observed}")
+        state = sum(n << i for n, i in zip(row["snapshot"], (96, 64, 32, 0), strict=True))
+        check(probe, "snapshot", [], state)
+    # One deployment per transaction keeps each simulation under the
+    # Neo Express GAS limit. The repeated salt spans two transactions.
+    words, _ = deploy("FactoryWords", [], "FactoryWords.sol")
+    for method, count in (("modified", 4), ("check", 1), ("high", 2), ("repeat", 3)):
+        log = check(words, method, [], count, commit=True)
+        if [e["eventname"] for e in log["notifications"]] != ([] if count >= 3 else ["Deploy"]):
+            raise ValueError(f"Unexpected deployment count for {method}")
+    # Neo Express can propagate a native deployment fault through TRY.
+    # Pin that difference separately from the fourteen EVM comparisons.
+    request = work / "failed.neo-invoke.json"
+    request.write_text(json.dumps(dict(contract=words, operation="failed", args=[])), encoding="utf-8")
+    failure = json.loads(xp("contract", "invoke", "-r", "-j", request, "node1"))
+    if failure["state"] != "FAULT" or "constructor failed" not in failure["exception"]:
+        raise ValueError(f"Unexpected constructor failure behavior: {failure}")
+    return dict(constructorFault=True, steps=len(rows), rollbacks=sum("error" in row for row in rows),
+                finalState=rows[-1]["snapshot"], saltChecks=3, modifiedImageRejected=True)
+
+
+def check_callbacks(compiler, work, run, xp, manager, level, callt, fixtures):
+    """Run the same unmodified PoolManager callback cases as the EVM oracle."""
+    deploy, check = probe_helpers(compiler, work, run, xp, level, callt, fixtures)
+
     def check_cleanup(address):
         storage = json.loads(xp("contract", "storage", "get", "-j", address))
         for entry in storage[0]["storages"]:
@@ -80,8 +127,8 @@ def check_callbacks(compiler, work, run, xp, manager, level, callt, fixtures):
     # Read the public sender from an earlier deployment by the same account.
     detail = json.loads(xp("show", "transaction", deployment))
     sender = detail["transaction"]["signers"][0]["account"]
-    hook, _ = deploy("SwapHook", [manager], flags=0x3fff)
-    fee_hook, _ = deploy("FeeHook", [manager], flags=0x1080)
+    hook, _ = deploy("SwapHook", [manager], flags=0x3fff, sender=sender)
+    fee_hook, _ = deploy("FeeHook", [manager], flags=0x1080, sender=sender)
     probe, _ = deploy("CallbackProbe", [manager, *coins, hook, fee_hook])
     rows = json.loads((fixtures / "pool_flow.json").read_text(encoding="utf-8"))
     for mode, first, *rest in rows:
@@ -162,20 +209,24 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("compiler", type=Path)
     parser.add_argument("artifacts", type=Path, nargs="?", default=Path.cwd(),
-                        help="folder containing PoolManager.nef and PoolManager.deploy.hex")
+                        help="folder containing the NEF and deployment script")
+    parser.add_argument("--factory", action="store_true", help="replay a precompiled V2 factory")
     parser.add_argument("--fixtures", type=Path, help="folder containing the callback fixtures")
     args = parser.parse_args()
     folder = args.artifacts.resolve(strict=True)
     fixtures = args.fixtures or folder
-    if not args.fixtures and not (fixtures / "pool_flow.json").is_file():
+    vectors = "pair_flow.json" if args.factory else "pool_flow.json"
+    if not args.fixtures and not (fixtures / vectors).is_file():
         fixtures = Path(__file__).resolve().parents[1] / "tests/fixtures/solidity_compat"
     with tempfile.TemporaryDirectory(prefix="neo-solc-callback-") as temp:
         work = Path(temp)
         run, xp = create_chain(work)
-        manager = xp("contract", "hash", folder / "PoolManager.nef", "node1")
-        xp("execute", "-j", "-a", "node1", folder / "PoolManager.deploy.hex")
-        results = check_callbacks(args.compiler.resolve(strict=True), work, run, xp, manager, 3, True,
-                                  fixtures.resolve(strict=True))
+        name = "UniswapV2Factory" if args.factory else "PoolManager"
+        target = xp("contract", "hash", folder / (name + ".nef"), "node1")
+        xp("execute", "-j", "-a", "node1", folder / (name + ".deploy.hex"))
+        replay = check_factory if args.factory else check_callbacks
+        results = replay(args.compiler.resolve(strict=True), work, run, xp, target, 3, True,
+                         fixtures.resolve(strict=True))
         print(json.dumps(results, indent=2))
 
 

@@ -169,6 +169,17 @@ pub enum RuntimeValue {
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Instruction {
+    /// A link-time reference to another contract in this compilation.
+    ContractCode {
+        name: String,
+        runtime: bool,
+    },
+    /// A complete, zero-value creation image and a salt, resolved before optimization.
+    Create2 {
+        name: String,
+    },
+    /// A factory-built child sees the deploying contract during initialization.
+    LoadFactorySender,
     Drop(ValueType),
     /// NeoVM DEPTH - current size of the evaluation stack.
     Depth,

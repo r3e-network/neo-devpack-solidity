@@ -59,17 +59,14 @@ pub(crate) fn lower_packed_abi_bytes_for_expr(
         // SIGN-EXTENDED (0xff fill) to their declared width, not zero-padded
         // — `abi.encodePacked(int16(-1))` is 0xffff, not 0x00ff. Route signed
         // through the sign-aware buffer at the packed width.
-        ValueType::Integer { bits, signed: true } => {
+        ValueType::Integer { bits, signed } if signed || bits == 256 => {
             instructions.push(Instruction::Convert {
                 target: ConvertTarget::ByteArray,
             });
             emit_abi_fixed_buffer_signed(ctx, instructions, (bits / 8) as usize);
             Some(true)
         }
-        ValueType::Integer {
-            bits,
-            signed: false,
-        } => {
+        ValueType::Integer { bits, .. } => {
             instructions.push(Instruction::Convert {
                 target: ConvertTarget::ByteArray,
             });

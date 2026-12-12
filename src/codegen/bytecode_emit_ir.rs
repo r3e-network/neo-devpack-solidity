@@ -356,6 +356,28 @@ pub(crate) fn emit_ir_function(
                 ir::Instruction::LoadTransientMap => local.push(OpCode::LDSFLD0.byte()),
                 ir::Instruction::NativeModPow => local.push(OpCode::MODPOW.byte()),
                 ir::Instruction::NativeModMul => local.push(OpCode::MODMUL.byte()),
+                ir::Instruction::ContractCode { name, .. } | ir::Instruction::Create2 { name } => {
+                    return Err(format!("unlinked child contract '{name}'"));
+                }
+                ir::Instruction::LoadFactorySender => {
+                    local.extend([
+                        OpCode::LDSFLD6.byte(),
+                        OpCode::DUP.byte(),
+                        OpCode::ISNULL.byte(),
+                    ]);
+                    let jump = local.len();
+                    local.push(OpCode::JMPIFNOT_L.byte());
+                    local.extend_from_slice(&[0; 4]);
+                    local.push(OpCode::DROP.byte());
+                    emit_load_runtime_value(
+                        &mut local,
+                        &ir::RuntimeValue::MsgSender,
+                        use_callt,
+                        &mut token_patches,
+                    );
+                    let delta = (local.len() - jump) as i32;
+                    local[jump + 1..jump + 5].copy_from_slice(&delta.to_le_bytes());
+                }
                 ir::Instruction::LoadDeploymentFlag => local.push(OpCode::LDSFLD4.byte()),
                 ir::Instruction::LoadYulArrays => local.push(OpCode::LDSFLD2.byte()),
                 ir::Instruction::Pack => local.push(OpCode::PACK.byte()),
@@ -650,7 +672,8 @@ fn shareable(op: &ir::Instruction, use_callt: bool) -> bool {
     }
     matches!(
         op,
-        LoadRuntimeValue(ir::RuntimeValue::MsgSender)
+        ir::Instruction::LoadFactorySender
+            | LoadRuntimeValue(ir::RuntimeValue::MsgSender)
             | LoadState(_)
             | StoreState(_)
             | LoadMappingElement { .. }

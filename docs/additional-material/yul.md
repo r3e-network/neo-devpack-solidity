@@ -2,6 +2,31 @@
 
 `neo-solc` parses inline `assembly { ... }` in Solidity and lowers the supported operations to NeoIR. The compiler uses NeoIR for optimization and NeoVM code generation. The CLI accepts Solidity source files. Standalone Yul files and the Ethereum Yul optimizer are outside this pipeline.
 
+## Linked child contracts
+
+For a concrete child in the same compilation unit, `type(Child).creationCode` produces the compiled NEF3 image with its method tokens and checksum. `type(Child).runtimeCode` produces the NeoVM script. Both evaluate to writable memory bytes. Circular references are rejected.
+
+```solidity
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.24;
+contract Child {
+    address public creator;
+    constructor() { creator = msg.sender; }
+}
+contract Factory {
+    function deploy(bytes32 salt) external returns (address child) {
+        bytes memory image = type(Child).creationCode;
+        assembly { child := create2(0, add(image, 32), mload(image), salt) }
+    }
+}
+```
+
+The linker recognizes a local directly initialized with the complete creation image. The value must be literal zero. The child must use a zero-argument constructor and the generated `_deploy` entry. Arbitrary EVM initcode, appended arguments, partial buffers and Solidity `new` are outside this path.
+
+The generated helper checks the image hash, records the factory, image and salt identity in storage and calls Neo ContractManagement. The embedded child receives the factory hash for constructor calls to `msg.sender`. A modified image or a repeated salt for the same factory and image returns the zero address. A reverting constructor can fault the entire Neo invocation. The compiler emits `W_NEO_CREATE2` to flag this difference.
+
+The child's manifest name includes a digest of the deployment identity. Neo also uses the transaction sender and the NEF checksum to derive its contract hash. Use the returned hash or the factory registry. Ethereum CREATE2 address prediction and init-code hashes do not apply. Embedding the NEF and manifest increases the factory's size. Check the generated deployment script against the platform limit.
+
 ## Local functions
 
 The following contract returns 72. It calls a function before its definition and assigns both results in a single operation.

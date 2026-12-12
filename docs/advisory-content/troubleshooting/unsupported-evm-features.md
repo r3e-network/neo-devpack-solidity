@@ -32,9 +32,10 @@ error[E3001]: unsupported feature: delegatecall
 Inline assembly has limited Yul lowering, but EVM-only operations inside it
 still need Neo-native replacements. Solidity `new Contract(...)` is not real
 deployment on Neo: the compiler currently inlines/simulates constructor-like
-logic and returns a zero-address placeholder. `type(X).creationCode` and
-`type(X).runtimeCode` are not blocked; they compile to deterministic Neo-shaped
-compatibility payloads for hashing, not deployable EVM bytecode.
+logic and returns a zero-address placeholder. The separate
+[linked Yul factory pattern](../../additional-material/yul.md#linked-child-contracts)
+can deploy a child through ContractManagement. `type(X).creationCode` returns
+the linked NEF and `type(X).runtimeCode` the compiled NeoVM script.
 :::
 
 ---

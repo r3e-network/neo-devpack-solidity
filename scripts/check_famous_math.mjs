@@ -11,7 +11,7 @@ const solc = requireTool("solc");
 const { createEVM } = requireTool("@ethereumjs/evm");
 const fixture = name => readFileSync(new URL("../tests/fixtures/solidity_compat/" + name, import.meta.url), "utf8");
 const { Account, createAddressFromString } = requireTool("@ethereumjs/util");
-const names = ["TickWords", "HookWords", "FieldWords", "CurrencyWords", "SafeWords", "LibraryScopes", "RouterWords", "SignedWords", "DeploymentProbe", "CheckedTransfer", "CheckedEmptyTransfer"];
+const names = ["FactoryWords", "PairProbe", "TickWords", "HookWords", "FieldWords", "CurrencyWords", "SafeWords", "LibraryScopes", "RouterWords", "SignedWords", "DeploymentProbe", "CheckedTransfer", "CheckedEmptyTransfer"];
 const managerPath = "@uniswap/v4-core/src/PoolManager.sol";
 const input = {
   language: "Solidity",
@@ -74,8 +74,8 @@ async function deploy(name) {
   return { check, size: runtime.length };
 }
 
-async function checkCallbacks(engine, manager, artifacts) {
-  async function install(name, byte, args = []) {
+function installer(engine, artifacts) {
+  return async function install(name, byte, args = []) {
     const to = createAddressFromString("0x" + (byte.length === 2 ? byte.repeat(20) : byte));
     await engine.stateManager.putAccount(to, new Account());
     const code = Buffer.from(artifacts[name].evm.bytecode.object + args.map(word).join(""), "hex");
@@ -83,7 +83,62 @@ async function checkCallbacks(engine, manager, artifacts) {
     assert.ifError(init.exceptionError);
     await engine.stateManager.putCode(to, init.returnValue);
     return to;
+  };
+}
+
+// Execute V2 creation bytecode with its original compiler. Keep the
+// factory, pools and LP balances alive across all swaps and reverts.
+async function checkFactory(coins) {
+  const compiler = requireTool("solc516");
+  const path = "@uniswap/v2-core/contracts/UniswapV2Factory.sol";
+  const load = file => readFileSync(join(cache, "node_modules", file), "utf8");
+  const factory = JSON.parse(compiler.compile(JSON.stringify({
+    language: "Solidity",
+    sources: { [path]: { content: load(path) } },
+    settings: {
+      optimizer: { enabled: true },
+      outputSelection: { [path]: { UniswapV2Factory: ["evm.bytecode.object"] } },
+    },
+  }), file => ({ contents: load(file) })));
+  for (const diagnostic of factory.errors ?? []) {
+    if (diagnostic.severity === "error") throw new Error(diagnostic.formattedMessage);
   }
+  const engine = await createEVM();
+  const install = installer(engine, {
+    ...coins, ...factory.contracts[path],
+    PairProbe: output.contracts["PairProbe.sol"].PairProbe,
+    FactoryWords: output.contracts["FactoryWords.sol"].FactoryWords,
+  });
+  const f = await install("UniswapV2Factory", "22", [7]);
+  const a = await install("Coin", "11");
+  const b = await install("OtherCoin", "ee");
+  const probe = await install("PairProbe", "33", [f, a, b].map(address => address.toString()));
+  const words = await install("FactoryWords", "44");
+  async function invoke(signature, args, to = probe) {
+    const name = to === probe ? "PairProbe" : "FactoryWords";
+    const methods = output.contracts[name + ".sol"][name].evm.methodIdentifiers;
+    const data = Buffer.from(methods[signature] + args.map(word).join(""), "hex");
+    const { execResult } = await engine.runCall({ to, data, gasLimit: 100_000_000n });
+    assert.ifError(execResult.exceptionError);
+    return Buffer.from(execResult.returnValue).toString("hex");
+  }
+  const rows = JSON.parse(fixture("pair_flow.json"));
+  for (const { mode, result, error, snapshot } of rows) {
+    const expected = error ?? word(result.reduce((x, n) => (x << 128n) | BigInt(n), 0n));
+    assert.equal(await invoke(error ? "caught(uint256)" : "run(uint256)", [mode]), expected, "V2 mode " + mode);
+    const packed = snapshot.reduce((x, n) => (x << 32n) | BigInt(n), 0n);
+    assert.equal(await invoke("snapshot()", []), word(packed), "V2 state " + mode);
+  }
+  // EVM CREATE2 returns zero for a reverting constructor. The separate
+  // Neo Express assertions record the native deployment fault instead.
+  for (const [method, expected] of [["check", 1], ["high", 2], ["repeat", 3], ["failed", 1]]) {
+    assert.equal(await invoke(method + "()", [], words), word(expected), method);
+  }
+  console.log(compiler.version(), rows.length, "V2 factory, LP, swap, callback and rollback cases passed");
+}
+
+async function checkCallbacks(engine, manager, artifacts) {
+  const install = installer(engine, artifacts);
   const a = await install("Coin", "11");
   const b = await install("OtherCoin", "ee");
   const hook = await install("SwapHook", "44".repeat(18) + "ffff", [manager.toString()]);
@@ -217,6 +272,7 @@ async function checkPoolManager() {
     await engine.stateManager.revert();
   }
   await checkCallbacks(engine, to, manager.contracts["CallbackProbe.sol"]);
+  await checkFactory(manager.contracts["CallbackProbe.sol"]);
   const one = 1n << 96n;
   await initialize(one, 0);
   await initialize(one, null);

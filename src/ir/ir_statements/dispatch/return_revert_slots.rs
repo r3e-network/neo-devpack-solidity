@@ -96,7 +96,7 @@ pub(crate) fn emit_static_abi_slot_for_value_type(
     instructions: &mut Vec<Instruction>,
 ) -> bool {
     match value_type {
-        ValueType::Integer { signed: true, .. } => {
+        ValueType::Integer { signed: true, .. } | ValueType::Integer { bits: 256, .. } => {
             // Neo represents 2^256 - 1 as -1. AND with that word cannot
             // force a negative integer to occupy 32 bytes. Reuse the
             // sign-aware encoder used by abi.encode and explicit returns.
@@ -243,6 +243,9 @@ pub(crate) fn lower_direct_static_revert_arg_slot(
     // No Swap; Drop needed: real NeoVM MEMCPY pushes nothing.
 
     match value_type {
+        ValueType::Integer { bits: 256, .. } => {
+            emit_static_abi_slot_for_value_type(&value_type, ctx, instructions)
+        }
         ValueType::Integer { signed: false, .. } | ValueType::Boolean | ValueType::Address => {
             instructions.push(Instruction::Convert {
                 target: ConvertTarget::ByteArray,

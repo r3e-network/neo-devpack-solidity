@@ -393,26 +393,9 @@ pub(crate) fn lower_assignment(
         }
         instructions.append(&mut rhs_instrs);
 
-        // Detect `(a, b, ...) = this.<method>()` where `<method>` is an
-        // externally-callable function in the current contract returning
-        // multiple values. The external-call lowering routes `this.<method>`
-        // through `System.Contract.Call` (which for self-dispatch runs the
-        // callee's body, including its ABI-encoding epilogue) — so after
-        // `lower_expression(rhs)` the stack carries an EVM-canonical
-        // 32-byte-per-slot ABI-encoded ByteString, NOT a NeoVM `Array`.
-        //
-        // The standard destructure path below (STLOC → PICKITEM[i]) indexes
-        // the top-of-stack item as an Array, which for a ByteString yields
-        // individual bytes (each 0x00 for a well-aligned BE slot). Mirror
-        // Solidity's `(a, b) = abi.decode(this.f(), (T1, T2, ...))` sugar by
-        // ABI-decoding the buffer into an Array of native values, matching
-        // the arity and static types of the LHS tuple targets. The existing
-        // PICKITEM chain then operates on the Array correctly.
-        //
-        // Only static-slot types (uint*/int*/bool/address/bytesN) are
-        // handled here; dynamic types (string/bytes/T[]) fall through to the
-        // legacy path.
-        if is_this_external_tuple_call(rhs, ctx) {
+        // ABI tuple slots must be decoded before PICKITEM. Indexing the
+        // byte string directly would read single bytes instead of words.
+        if has_abi_return_encoding(rhs, ctx) {
             // Walk the declared LHS parameter types (not the `TupleTarget`
             // enum, which is function-local) to collect static-slot types
             // suitable for the compile-time EVM ABI-decode path. Any miss
@@ -512,17 +495,9 @@ pub(crate) fn lower_assignment(
                     bind_call_data(index, method_name, rhs, &encode_args, ctx, instructions);
                 }
                 Ok(None) => {
-                    // Wave-#28: same-contract dynamic-return path. See
-                    // `try_lower_this_external_dynamic_assign` for details.
                     let dst_type = ctx.local_type(index).cloned();
                     let decoded = match dst_type.as_ref() {
-                        Some(ty) => try_lower_this_external_dynamic_assign(
-                            index,
-                            rhs,
-                            ty,
-                            ctx,
-                            instructions,
-                        ),
+                        Some(ty) => try_lower_abi_array_assign(index, rhs, ty, ctx, instructions),
                         None => false,
                     };
                     if !decoded && lower_expression(rhs, ctx, instructions) {

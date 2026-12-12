@@ -48,6 +48,10 @@ pub(crate) fn direct_hazards(function: &Function) -> Hazards {
             | Instruction::LoadStorageDynamic => {
                 hazards.reads_state = true;
             }
+            Instruction::Create2 { .. } => {
+                hazards.writes_state = true;
+                hazards.contract_calls = true;
+            }
             Instruction::StoreState(_)
             | Instruction::StoreMappingElement { .. }
             | Instruction::StoreArrayDeepCopy { .. }

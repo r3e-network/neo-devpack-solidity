@@ -8,7 +8,7 @@ import json
 from pathlib import Path
 import tempfile
 
-from check_pool_callbacks import check_callbacks, create_chain
+from check_pool_callbacks import check_callbacks, check_factory, create_chain
 from check_openzeppelin_compat import MAX_TRANSACTION_SCRIPT_BYTES, deployment_script_size, script_size
 
 
@@ -163,6 +163,13 @@ def verify(compiler, modules, work, config=None):
                             uncompressedWithoutArgs=deployment_script_size(nef, manifest)))
         return {"hash160": address}
 
+    fixtures = Path(__file__).resolve().parents[1] / "tests/fixtures/solidity_compat"
+    if mode == "factory":
+        setter = {"hash160": "0x" + bytes(range(1, 21)).hex()}
+        factory = deploy("@uniswap/v2-core/contracts/UniswapV2Factory.sol", [setter], "allPairsLength", "0")
+        flow = check_factory(compiler, work, run, xp, factory["hash160"], level, callt, fixtures)
+        results[-1].update(optimization=level, callt=callt, pairs=flow)
+        return results
     if mode and mode != "manager":
         return library_probes(compiler, includes, work, run, xp, config)
     aave = "@aave/core-v3/contracts/protocol/pool/"
@@ -175,7 +182,6 @@ def verify(compiler, modules, work, config=None):
     manager = deploy("@uniswap/v4-core/src/PoolManager.sol", [address], "owner", owner)
     results[-1]["initialization"] = check_pool_manager(manager["hash160"], invoke, xp)
     if mode == "manager":
-        fixtures = Path(__file__).resolve().parents[1] / "tests/fixtures/solidity_compat"
         results[-1]["callbacks"] = check_callbacks(compiler, work, run, xp, manager["hash160"], level, callt, fixtures)
         results[-1].update(optimization=level, callt=callt)
         return results
@@ -212,6 +218,8 @@ def main():
     parser.add_argument("compiler", type=Path)
     parser.add_argument("cache", type=Path)
     modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--factory-matrix", dest="mode", action="store_const", const="factory",
+                       help="deploy the original V2 factory and exercise creation, swaps and LP redemption")
     modes.add_argument("--manager-matrix", dest="mode", action="store_const", const="manager",
                        help="initialize, settle and swap on the original V4 PoolManager at -O2 and -O3 with CALLT off and on")
     modes.add_argument("--pool-matrix", dest="mode", action="store_const", const="pool",

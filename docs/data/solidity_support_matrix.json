@@ -2160,7 +2160,7 @@
       "sourceRefs": [
         "docs/SOLIDITY_SUPPORT_MATRIX.md"
       ],
-      "notes": "Compiler-emitted deterministic NEF3-shaped payload for hashing compatibility; not EVM bytecode and requires an in-graph type",
+      "notes": "Linked child NEF3 with method tokens and checksum. Requires a concrete contract in the same unit.",
       "compileStatus": "approximate",
       "runtimeStatus": "approximate",
       "strictCompileStatus": "approximate"
@@ -2175,7 +2175,7 @@
       "sourceRefs": [
         "docs/SOLIDITY_SUPPORT_MATRIX.md"
       ],
-      "notes": "Same deterministic Neo-shaped payload model as `creationCode`; not production bytecode introspection",
+      "notes": "Compiled NeoVM script of the referenced child.",
       "compileStatus": "approximate",
       "runtimeStatus": "approximate",
       "strictCompileStatus": "approximate"

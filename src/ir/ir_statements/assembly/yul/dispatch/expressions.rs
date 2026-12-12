@@ -156,6 +156,7 @@ pub(crate) fn lower_yul_function_call_as_expression(
     let call = ordered.as_ref();
     let name = call.id.name.as_str();
     match name {
+        "create2" => transfer::create2(&call.arguments, state, ctx, instructions).is_some(),
         "call" => transfer::native(&call.arguments, state, ctx, instructions)
             .or_else(|| word_call::saved(&call.arguments, state, ctx, instructions))
             .or_else(|| word_call::encoded(&call.arguments, state, ctx, instructions))

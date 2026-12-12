@@ -1,4 +1,5 @@
 use super::*;
+mod link;
 
 pub fn compile_contracts(
     source: &str,
@@ -157,10 +158,17 @@ pub fn compile_contracts_with_options(
             )));
         }
     }
+    if source.contains("creationCode") || source.contains("runtimeCode") {
+        return metadatas
+            .par_iter()
+            .filter(|m| !needs_storage_override(m))
+            .map(|m| compile_metadata(m.clone(), verbose, options.clone(), &metadatas, &[], false))
+            .collect();
+    }
     metadatas
         .into_par_iter()
         .filter(|metadata| !needs_storage_override(metadata))
-        .map(|metadata| compile_metadata(metadata, verbose, options.clone()))
+        .map(|metadata| compile_metadata(metadata, verbose, options.clone(), &[], &[], false))
         .collect()
 }
 
@@ -168,6 +176,9 @@ fn compile_metadata(
     mut metadata: ContractMetadata,
     verbose: bool,
     options: CompileOptions,
+    unit: &[ContractMetadata],
+    parents: &[String],
+    factory_child: bool,
 ) -> Result<CompilationArtifacts, CompileError> {
     fn manifest_allows_permission(manifest: &Value, contract: &str, method: &str) -> bool {
         let permissions = manifest
@@ -228,9 +239,34 @@ fn compile_metadata(
         .iter()
         .any(|m| matches!(m.kind, FunctionKind::Constructor) && !m.parameters.is_empty());
 
-    let (ir_module, ir_warnings) = ir::Module::from_contract_with_warnings(&metadata)
+    let (mut ir_module, ir_warnings) = ir::Module::from_contract_with_warnings(&metadata)
         .map_err(CompileError::from_ir_diagnostics)?;
     warnings.extend(ir_warnings);
+    if factory_child {
+        for op in ir_module
+            .functions
+            .iter_mut()
+            .flat_map(|f| &mut f.basic_blocks)
+            .flat_map(|b| &mut b.instructions)
+        {
+            if matches!(
+                op,
+                ir::Instruction::LoadRuntimeValue(ir::RuntimeValue::MsgSender)
+            ) {
+                *op = ir::Instruction::LoadFactorySender;
+            }
+        }
+    }
+    if !unit.is_empty() {
+        link::resolve(
+            &mut ir_module,
+            &metadata,
+            unit,
+            parents,
+            &options,
+            &mut warnings,
+        )?;
+    }
     let mut ir_module = optimize_ir(ir_module, optimizer_level);
     // Standalone libraries expose internal helpers to future consumers.
     if optimizer_level >= 2 && !metadata.is_library {

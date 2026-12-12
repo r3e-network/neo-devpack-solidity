@@ -120,6 +120,9 @@ pub(crate) fn generate_contract_bytecode(
         .iter()
         .flat_map(|f| &f.basic_blocks)
         .flat_map(|b| &b.instructions);
+    let factory_sender = static_loads
+        .clone()
+        .any(|op| matches!(op, ir::Instruction::LoadFactorySender));
     let transient_map = static_loads
         .clone()
         .any(|instr| matches!(instr, ir::Instruction::LoadTransientMap));
@@ -140,9 +143,16 @@ pub(crate) fn generate_contract_bytecode(
         .collect();
     let callbacks = shares_transient_state(ir_module);
     let mut prelude = Vec::new();
-    if deployment_flag || return_data || yul_arrays || transient_map || !transient_fields.is_empty()
+    if factory_sender
+        || deployment_flag
+        || return_data
+        || yul_arrays
+        || transient_map
+        || !transient_fields.is_empty()
     {
-        let slots = if callbacks {
+        let slots = if factory_sender {
+            7
+        } else if callbacks {
             6
         } else if deployment_flag {
             5
@@ -206,7 +216,7 @@ pub(crate) fn generate_contract_bytecode(
     let helpers = ir_module
         .functions
         .iter()
-        .filter(|f| f.name.starts_with("#yul:"))
+        .filter(|f| f.name.starts_with("#yul:") || f.name.starts_with("#create2:"))
         .map(|f| Ok::<_, String>((f, None)));
     for item in methods.chain(helpers) {
         let (ir_function, method) = item?;
@@ -251,6 +261,11 @@ pub(crate) fn generate_contract_bytecode(
             ) || method.name == "_deploy"
             {
                 bytecode.extend_from_slice(&prelude);
+                if factory_sender && method.name == "_deploy" && arity == 2 {
+                    // The child NEF receives its factory hash as deploy data.
+                    // Other manifest entries leave this slot null.
+                    bytecode.extend([OpCode::DUP.byte(), OpCode::STSFLD6.byte()]);
+                }
                 if deployment_flag {
                     // The manifest entry stack has update under data before INITSLOT.
                     // Internal calls jump past this prelude and inherit the flag.

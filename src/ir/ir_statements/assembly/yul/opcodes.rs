@@ -331,8 +331,6 @@ pub(super) fn encode_word(
     ctx: &mut LoweringContext,
     out: &mut Vec<Instruction>,
 ) -> bool {
-    use Instruction::{BinaryOp, Convert, Dup, JumpIf, Label};
-    let int = |n: u32| Instruction::PushLiteral(LiteralValue::Integer(n.into()));
     let literal = literal_word(value_expr);
     let ty = solidity_operand_type(value_expr, state, ctx);
     let width = match ty {
@@ -351,34 +349,17 @@ pub(super) fn encode_word(
         }
         // Fixed bytes are left-aligned. Integers need big-endian encoding.
         if width != Some(32) {
-            if ty == Some(ValueType::Address) {
-                out.push(Convert {
+            if width.is_none() {
+                out.push(Instruction::Convert {
                     target: ConvertTarget::ByteArray,
                 });
-            } else if width.is_none() {
-                // A negative NeoVM integer has a minimal signed LE encoding.
-                // Extend it with ones before reversing it into the EVM word.
-                let positive = ctx.next_label();
-                out.extend([
-                    Dup,
-                    int(0),
-                    BinaryOp(BinaryOperator::Lt),
-                    JumpIf { target: positive },
-                    Convert {
-                        target: ConvertTarget::ByteArray,
-                    },
-                    Instruction::PushLiteral(LiteralValue::ByteArray(vec![255; 32])),
-                    Instruction::CallBuiltin {
-                        builtin: BuiltinCall::BytesConcat,
-                        arg_count: 2,
-                    },
-                    Label(positive),
-                    Convert {
-                        target: ConvertTarget::ByteArray,
-                    },
-                ]);
             }
-            coerce_to_fixed_bytes(32, width.is_none(), ctx, out);
+            if ty == Some(ValueType::Address) {
+                // The top bit of a UInt160 is data, never a sign bit.
+                emit_abi_fixed_buffer(ctx, out, 32, true);
+            } else {
+                coerce_to_fixed_bytes(32, width.is_none(), ctx, out);
+            }
         }
     }
     true

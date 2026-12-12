@@ -103,7 +103,7 @@ pub(crate) fn emit_expr_static_abi_slot_for_value_type(
     match value_type {
         // Bug #23: signed integers must be sign-extended (0xff..) when negative,
         // not zero-padded. Route signed-true through the sign-aware buffer.
-        ValueType::Integer { signed: true, .. } => {
+        ValueType::Integer { signed: true, .. } | ValueType::Integer { bits: 256, .. } => {
             instructions.push(Instruction::Convert {
                 target: ConvertTarget::ByteArray,
             });

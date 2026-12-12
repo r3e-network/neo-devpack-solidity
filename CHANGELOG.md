@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Link child NEFs and scripts for Solidity contract code expressions. Support the zero-value Yul CREATE2 factory pattern with a complete child image and a zero-argument constructor. The returned Neo hash differs from Ethereum predictions. A child constructor fault may abort the transaction.
+- Decode public method tuples on direct calls, preserve high uint256 words in bytes32 casts and ABI encoding, and share sign extension with Yul memory stores.
+- Replay the unmodified Uniswap V2 factory and pair through minting, swaps, callback repayment and withdrawal on Neo Express and EthereumJS.
+
 - Add `--hook-flags` with `--deployer` to select Uniswap V4 hook permissions through NEF source metadata. Check all ten callbacks, both swap deltas, dynamic fees, withdrawal and three caught failures on Neo Express and EthereumJS.
 
 - Share typed and Yul transient maps across synchronous Neo callbacks using temporary storage. Verify child rollback, cleanup and independent top-level calls.

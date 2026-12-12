@@ -217,8 +217,8 @@ see `docs/internals/parity-and-limitations.md`.
 | Ether units (`wei`, `gwei`, `ether`)    | ⚠️ | Solidity multipliers are preserved. `W_ETHER_UNITS` flags the difference from GAS (10^8 fractions per GAS). |
 | Time units (`seconds`, `minutes`, etc.) | ✅     | Compile-time constants (normalized to seconds)                                                                                      |
 | `this` keyword                          | ✅     | Maps to `Runtime.GetExecutingScriptHash()`; correct Neo equivalent                                                                  |
-| `type(X).creationCode`                  | ⚠️     | Compiler-emitted deterministic NEF3-shaped payload for hashing compatibility; not EVM bytecode and requires an in-graph type        |
-| `type(X).runtimeCode`                   | ⚠️     | Same deterministic Neo-shaped payload model as `creationCode`; not production bytecode introspection                                |
+| `type(X).creationCode`                  | ⚠️     | Linked child NEF3 with method tokens and checksum. Requires a concrete contract in the same unit. |
+| `type(X).runtimeCode`                   | ⚠️     | Compiled NeoVM script of the referenced child. |
 
 ---
 

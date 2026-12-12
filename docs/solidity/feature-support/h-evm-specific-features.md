@@ -42,8 +42,8 @@ These features reference EVM runtime concepts. The compiler maps them to Neo equ
 | Ether units (`wei`, `gwei`, `ether`)    | ⚠️ | Solidity multipliers are preserved. `W_ETHER_UNITS` flags the difference from GAS (10^8 fractions per GAS). |
 | Time units (`seconds`, `minutes`, etc.) |   ✅   | Compile-time constants normalized to seconds.                                                                        |
 | `this` keyword                          |   ✅   | `Runtime.GetExecutingScriptHash()`.                                                                                  |
-| `type(X).creationCode`                  |   ⚠️   | Emits deterministic NEF3-shaped bytes for hashing compatibility; not EVM bytecode.                                    |
-| `type(X).runtimeCode`                   |   ⚠️   | Same deterministic Neo-shaped payload model as `creationCode`; not production bytecode introspection.                 |
+| `type(X).creationCode`                  |   ⚠️   | Linked child NEF3 with method tokens and checksum. Requires a concrete contract in the same unit. |
+| `type(X).runtimeCode`                   |   ⚠️   | Compiled NeoVM script of the referenced child. |
 
 ## Partial EVM feature details
 
@@ -76,7 +76,7 @@ function deposit() public payable {
 // Use explicit calls or ContractManagement.update() depending on the upgrade pattern.
 ```
 
-**`type(X).creationCode` / `type(X).runtimeCode`** — Neo does not expose EVM bytecode. For compatibility with CREATE2-style hashing patterns, the compiler emits deterministic NEF3-shaped byte payloads that are stable per referenced contract/type when the target is available in the compilation graph. Treat these bytes as hashing artifacts, not deployable EVM bytecode.
+**`type(X).creationCode` / `type(X).runtimeCode`** return the compiled Neo NEF and script respectively. The [linked Yul factory pattern](../../additional-material/yul.md#linked-child-contracts) deploys a zero-argument child. Ethereum init-code hashes and predicted addresses differ.
 
 ```solidity
 bytes32 childCodeHash = keccak256(type(Child).creationCode);
