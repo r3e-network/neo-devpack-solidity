@@ -1008,7 +1008,8 @@ contract Sha256Precompile {{
         data in prop::collection::vec(any::<u8>(), 0..128)
     ) {
         use ripemd::{Digest, Ripemd160};
-        let reference = Ripemd160::digest(&data).to_vec();
+        let mut reference = vec![0u8; 12];
+        reference.extend_from_slice(&Ripemd160::digest(&data));
 
         let source = format!(
             r#"// SPDX-License-Identifier: MIT

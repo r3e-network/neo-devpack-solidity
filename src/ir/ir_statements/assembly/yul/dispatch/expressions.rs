@@ -151,7 +151,7 @@ pub(crate) fn lower_yul_function_call_as_expression(
         "call" => word_call::encoded(&call.arguments, state, ctx, instructions)
             .or_else(|| forwarded::encoded(&call.arguments, state, ctx, instructions))
             .is_some(),
-        "staticcall" => p256::lower(&call.arguments, state, ctx, instructions)
+        "staticcall" => system_calls::lower(&call.arguments, state, ctx, instructions)
             .or_else(|| static_call::encoded(&call.arguments, state, ctx, instructions))
             .or_else(|| forwarded::encoded(&call.arguments, state, ctx, instructions))
             .is_some(),

@@ -9,8 +9,8 @@ must have an ABI method list with offsets inside the script.
 
 | OpenZeppelin | v0.32.1 | v0.33.0 | Current | Skipped assembly in v0.33.0 | Skipped assembly now | Runtime trap now |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 5.4.0 | 240 / 291 | 291 / 291 | 291 / 291 | 101 | 10 | 0 |
-| 5.6.1 | 244 / 312 | 312 / 312 | 312 / 312 | 141 | 29 | 0 |
+| 5.4.0 | 240 / 291 | 291 / 291 | 291 / 291 | 101 | 9 | 0 |
+| 5.6.1 | 244 / 312 | 312 / 312 | 312 / 312 | 141 | 28 | 0 |
 
 Counts include libraries, interfaces, and abstract contracts. Each warning
 column counts entry files with at least one matching diagnostic anywhere in
@@ -25,6 +25,9 @@ compare only inputs that produced valid artifacts in both runs. Compile
 gains and regressions are reported separately.
 
 ## Changes since v0.33.0
+
+- Compile the history storage query in `Blockhash.sol` in both releases.
+  See [block hashes on Neo N3](#block-hashes-on-neo-n3) for window limits.
 
 - Compile the P-256 verification call in `_rip7212`. This removes a skipped
   assembly diagnostic from four entry files in 5.4.0 and eight in 5.6.1.
@@ -254,10 +257,52 @@ deploys the asset and embeds its script hash into the vault constructor.
 The normal asset reports six decimals. The other asset reverts, which
 makes the constructor select its fallback of eighteen.
 
+## Block hashes on Neo N3
+
+Solidity `blockhash(n)` and Yul `blockhash(n)` return a hash only for the
+previous 256 heights. Both reject the current height, future heights and
+older heights by returning 32 zero bytes. The compiler checks the range
+before invoking [Ledger.getBlock](https://github.com/neo-project/neo/blob/master/src/Neo/SmartContract/Native/LedgerContract.cs).
+It uses the bytes of the native block hash in NeoVM order. Reverse those
+bytes to compare with the hexadecimal hash printed by Neo Express.
+
+OpenZeppelin `Blockhash.blockHash(n)` uses a longer window. A literal
+or constant [EIP-2935](https://eips.ethereum.org/EIPS/eip-2935) history
+address in a Solidity static call or Yul `staticcall(gas(), ...)` reads the
+previous 8,191 heights. Supply the block number as one big-endian word.
+Invalid requests return a false success flag and empty data. A valid
+request for a block outside the node's traceable history returns a zero
+word. Neo supplies its own block hashes. Ethereum's chain history and
+fork activation schedule do not carry over.
+
+`HistoryProbe.sol` exercises the original OpenZeppelin library. The
+Neo Express test mints 8,200 empty blocks, compares hash bytes with
+`neoxp show block` and checks both ends of each window. The EthereumJS
+reference executes the history contract code published in EIP-2935 with
+deterministic block hashes. It checks the corresponding window decisions
+on the EVM.
+
+## Byte precompiles
+
+Yul static calls with `gas()` support SHA-256 (2), RIPEMD-160 (3),
+identity (4), modular exponentiation (5) and P256VERIFY (256).
+Use literal targets or constants. The input and output can be scratch
+offsets or positions in Solidity memory bytes, such as `add(data, 32)`.
+The output must fit in the allocated buffer. The copy uses the smaller
+of the output capacity and the full return length. `returndatasize()`
+reports the full length. The adapter snapshots the input first, so
+overlapping identity copies preserve the original bytes.
+
+The RIPEMD-160 precompile now returns a 32-byte word with 12 leading
+zeros in both Solidity and Yul. Code that needs the unpadded 20-byte
+digest can use `ripemd160(data)` directly. `ByteCalls.sol` and
+`byte_cases.json` cover empty inputs, multiword data and overlapping
+copies against EthereumJS and Neo Express.
+
 ## P-256 digest verification
 
 The compiler recognizes `address(0x100).staticcall(input)` and the Yul form
-`staticcall(gas(), 0x100, ptr, size, out, capacity)` with a literal target.
+`staticcall(gas(), 0x100, ptr, size, out, capacity)` with a literal or constant target.
 It emits private NeoVM routines only when the contract needs them.
 The first word is already a digest. Passing that word to
 [CryptoLib.VerifyWithECDsa](https://github.com/neo-project/neo/blob/master/src/Neo/SmartContract/Native/CryptoLib.cs)
@@ -283,9 +328,9 @@ digest, invalid keys and scalars, point doubling, cancellation to infinity,
 an all-ones digest and an affine x-coordinate equal to r + n.
 
 With `-O2 --nef-source P256Probe.sol`, the five-method probe produced a
-22,861-byte NEF with OpenZeppelin 5.4.0 and a 24,722-byte NEF with 5.6.1.
+22,901-byte NEF with OpenZeppelin 5.4.0 and a 24,762-byte NEF with 5.6.1.
 On a fresh Neo Express chain the 12 calls to `verify` ranged from 0.0240549
-to 6.4965153 GAS. Invalid inputs can be expensive when the library checks
+to 6.4965495 GAS. Invalid inputs can be expensive when the library checks
 for precompile availability by verifying a second signature. These are
 fixture measurements. They are not a fee bound for other inputs or networks.
 
@@ -294,9 +339,9 @@ Set `NEO_SOL_OZ_INSTALL_DIR` to the other node_modules tree to repeat
 the node test with 5.4.0.
 
 ```sh
-cargo test --test p256_tests --test addmod_words
+cargo test --test p256_tests --test addmod_words --test block_history --test byte_precompiles
 cargo build --release --bin neo-solc
-NEO_SOLC="$PWD/target/release/neo-solc" NEO_SOL_OZ_INSTALL_DIR="$PWD/target/compat-new/node_modules" cargo test --features neoxp-diff --test neoxp_differential p256_on_neoxp -- --ignored --nocapture
+NEO_SOLC="$PWD/target/release/neo-solc" NEO_SOL_OZ_INSTALL_DIR="$PWD/target/compat-new/node_modules" cargo test --features neoxp-diff --test neoxp_differential -- --ignored --nocapture p256_on_neoxp block_history_on_neoxp byte_precompiles_on_neoxp
 ```
 
 ## Modular exponentiation benchmark
@@ -396,7 +441,7 @@ one transaction. Typed transient variables and Yul keys use separate maps.
 The compiler reports `W_TRANSIENT_INVOCATION` for typed transient state.
 
 Raw Yul scratch memory is block-local. Its default limit is 256 bytes,
-raised to 320 bytes for blocks using the P-256 precompile. The
+raised to 320 bytes for the generic P-256 and modular exponentiation adapters. The
 recognized array and byte operations use separate NeoVM objects. Arbitrary
 pointer casts and cross-block scratch data are outside the tested subset.
 The sorting checks use uint256 elements.

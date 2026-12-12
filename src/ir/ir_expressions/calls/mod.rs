@@ -6,6 +6,8 @@ mod value_transfer;
 pub(crate) use value_transfer::*;
 mod saved_payload;
 pub(crate) use saved_payload::*;
+mod block_history;
+pub(crate) use block_history::*;
 mod low_level_support;
 pub(crate) use low_level_support::*;
 mod low_level;

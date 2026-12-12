@@ -193,14 +193,19 @@ fn modexp_word_frame_handles_unsigned_operands_and_rejects_other_calls() {
             }
         }"#;
     check_run(source, 78_855_058);
-    for edit in ["gas(),6,p,192", "gas(),5,p,191"] {
-        let changed = source.replace("gas(),5,p,192", edit);
-        let contracts = compile_contracts(&changed, false, 2).unwrap();
-        assert!(contracts[0]
-            .warnings
-            .iter()
-            .any(|w| w.message.contains("compiled as no-op")));
-    }
+    let changed = source.replace("gas(),5,p,192", "gas(),6,p,192");
+    let contracts = compile_contracts(&changed, false, 2).unwrap();
+    assert!(contracts[0]
+        .warnings
+        .iter()
+        .any(|w| w.message.contains("compiled as no-op")));
+
+    // A short call is still a valid EIP-198 input. The last byte of
+    // modulus 0x0101 is absent, so 3^6 is reduced modulo 0x0100.
+    let (prefix, _) = source.split_once("(bool ok, uint value)").unwrap();
+    let short = prefix.replace("gas(),5,p,192", "gas(),5,p,191")
+        + "(bool ok, uint value) = power(3, 6, 257); require(ok); return value; } }";
+    check_run(&short, 217);
 }
 
 #[test]

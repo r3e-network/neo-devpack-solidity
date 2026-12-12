@@ -274,7 +274,13 @@ pub(super) fn read_word(
     else {
         return None;
     };
-    let ok = if let Some([addr]) = args(expr, "calldataload") {
+    let ok = if let Some([index]) = args(expr, "blockhash") {
+        if !lower_yul_expression(index, state, ctx, out) {
+            return Some(false);
+        }
+        emit_block_hash(ctx, out);
+        true
+    } else if let Some([addr]) = args(expr, "calldataload") {
         read_calldata(addr, state, ctx, out, false)?
     } else {
         let [addr] = args(expr, "mload")? else {

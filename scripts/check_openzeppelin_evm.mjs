@@ -1,6 +1,7 @@
 // Reference outputs for the Solidity fixtures exercised in Neo Express.
 // Use a separate tool installation to keep each OpenZeppelin tree unchanged.
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
@@ -36,9 +37,11 @@ for (const root of roots) {
   assert(names.length > 0);
   const viewNames = Object.keys(views).filter((name) =>
     name !== "AuthView" || existsSync(join(pkg, "utils/cryptography/WebAuthn.sol")));
+  const hasHistory = existsSync(join(pkg, "utils/Blockhash.sol"));
   const sources = {};
+  if (hasHistory) sources["HistoryProbe.sol"] = { content: read(join(fixtures, "HistoryProbe.sol")) };
   const assets = [["DecimalsAsset", 6n], ["FallbackAsset", 18n]];
-  for (const name of [...names, ...viewNames, "P256Probe", "SignatureClient", "TokenClient", "VaultCheck", ...assets.map(([name]) => name)]) {
+  for (const name of [...names, ...viewNames, "P256Probe", "ByteCalls", "SignatureClient", "TokenClient", "VaultCheck", ...assets.map(([name]) => name)]) {
     const file = name + ".sol";
     sources[file] = { content: read(join(fixtures, file)) };
   }
@@ -58,6 +61,64 @@ for (const root of roots) {
   }));
   for (const msg of output.errors ?? []) {
     if (msg.severity === "error") throw new Error(msg.formattedMessage);
+  }
+
+  {
+    const artifact = output.contracts["ByteCalls.sol"].ByteCalls.evm;
+    const evm = await createEVM();
+    const code = Buffer.from(artifact.deployedBytecode.object, "hex");
+    for (const [method, hex, expected] of JSON.parse(read(join(fixtures, "byte_cases.json")))) {
+      const selector = artifact.methodIdentifiers[method + "(bytes)"];
+      const padded = (x) => x.padEnd(Math.ceil(x.length / 64) * 64, "0");
+      const encoded = selector + word(32) + word(hex.length / 2) + padded(hex);
+      const result = await evm.runCode({ to: address, code, data: Buffer.from(encoded, "hex"), gasLimit: 100_000_000n });
+      assert.ifError(result.exceptionError);
+      const response = typeof expected === "string"
+        ? word(32) + word(expected.length / 2) + padded(expected)
+        : word(expected);
+      const label = version + " ByteCalls " + method + " " + hex.length / 2;
+      assert.equal(Buffer.from(result.returnValue).toString("hex"), response, label);
+      console.log(label, expected);
+    }
+  }
+
+  if (hasHistory) {
+    const { Common, Mainnet, Hardfork } = requireTool("@ethereumjs/common");
+    const evm = await createEVM({ common: new Common({ chain: Mainnet, hardfork: Hardfork.Prague }) });
+    const history = createAddressFromString("0x0000F90827F1C53a10cb7A02335B175320002935");
+    // Runtime code from the deployment input in https://eips.ethereum.org/EIPS/eip-2935
+    // after its nine-byte creation prefix. Seed the relevant slots, including
+    // the slot shared by the parent and the expired block 8192 heights back.
+    const runtime = "3373fffffffffffffffffffffffffffffffffffffffe14604657602036036042575f35600143038111604257611fff81430311604257611fff9006545f5260205ff35b5f5ffd5b5f35611fff60014303065500";
+    await evm.stateManager.putAccount(history, new Account());
+    await evm.stateManager.putCode(history, Buffer.from(runtime, "hex"));
+    const height = 8202;
+    const block = { header: { number: BigInt(height) } };
+    const hash = (n) => createHash("sha256").update(Buffer.from(word(n), "hex")).digest();
+    evm.blockchain.getBlock = async (n) => ({ hash: () => hash(n) });
+    for (const delta of [1, 256, 257, 8191]) {
+      const n = height - delta;
+      await evm.stateManager.putStorage(history, Buffer.from(word(n % 8191), "hex"), hash(n));
+    }
+    const artifact = output.contracts["HistoryProbe.sol"].HistoryProbe.evm;
+    const code = Buffer.from(artifact.deployedBytecode.object, "hex");
+    for (const distance of [-1, 0, 1, 256, 257, 8191, 8192]) {
+      const n = height - distance;
+      for (const method of ["recent", "yulHash", "stored", "extended", "query", "raw"]) {
+        const raw = method === "raw";
+        const args = raw ? "(uint256,uint256)" : "(uint256)";
+        const selector = artifact.methodIdentifiers[method + args];
+        const data = Buffer.from(selector + word(n) + (raw ? word(32) : ""), "hex");
+        const result = await evm.runCode({ block, to: address, code, data, gasLimit: 100_000_000n });
+        assert.ifError(result.exceptionError);
+        const limit = ["extended", "query", "raw"].includes(method) ? 8191 : 256;
+        const valid = distance > 0 && distance <= limit;
+        const expected = raw ? word(valid ? 3201 : 77) : valid ? hash(n).toString("hex") : word(0);
+        const label = version + " HistoryProbe " + method + " " + distance;
+        assert.equal(Buffer.from(result.returnValue).toString("hex"), expected, label);
+        console.log(label, expected);
+      }
+    }
   }
 
   // Osaka activates the P256VERIFY precompile. Exercise the same digest

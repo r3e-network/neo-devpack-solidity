@@ -1295,3 +1295,124 @@ fn p256_on_neoxp() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+#[test]
+#[ignore = "requires Neo Express and OpenZeppelin with Blockhash.sol"]
+fn block_history_on_neoxp() {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let Some(modules) = std::env::var_os("NEO_SOL_OZ_INSTALL_DIR") else {
+        return;
+    };
+    if !Path::new(&modules)
+        .join("@openzeppelin/contracts/utils/Blockhash.sol")
+        .is_file()
+    {
+        return;
+    }
+    let work = tempfile::tempdir().unwrap();
+    let prefix = work.path().join("HistoryProbe");
+    let src = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/solidity_compat/HistoryProbe.sol");
+    let output = Command::new(resolve_neo_solc())
+        .arg(src)
+        .arg("-I")
+        .arg(&modules)
+        .args(["-O2", "-o"])
+        .arg(&prefix)
+        .output()
+        .unwrap();
+    let messages = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success() && !messages.contains("compiled as no-op"),
+        "{messages}"
+    );
+    let node = NeoxpEnv::deploy(&prefix.with_extension("nef"));
+    let chain = chain_str(&node.chain);
+    let exec = |args: &[&str]| NeoxpEnv::run(&node.neoxp, &node.home, args);
+    exec(&["fastfwd", "-i", chain, "8200"]);
+    let height = node.invoke_value("height", &[]).parse::<i64>().unwrap();
+    eprintln!("History height {height}");
+    assert!(height >= 8200);
+    let zero = STANDARD.encode([0u8; 32]);
+    for distance in [-1, 0, 1, 256, 257, 8191, 8192] {
+        let n = height - distance;
+        let hash = if (1..=8191).contains(&distance) {
+            let block = exec(&["show", "block", "-i", chain, &n.to_string()]);
+            let obj: Value = serde_json::from_str(block.trim())
+                .unwrap_or_else(|_| panic!("invalid block: {block}"));
+            let mut bytes =
+                hex::decode(obj["hash"].as_str().unwrap().trim_start_matches("0x")).unwrap();
+            bytes.reverse();
+            STANDARD.encode(bytes)
+        } else {
+            zero.clone()
+        };
+        for method in ["recent", "yulHash", "stored", "extended", "query"] {
+            let expected = if distance > 256 && matches!(method, "recent" | "yulHash" | "stored") {
+                &zero
+            } else {
+                &hash
+            };
+            let actual = node.invoke_value(method, &[n]);
+            eprintln!("history {distance} {method} {actual}");
+            assert_eq!(&actual, expected, "distance {distance} {method}");
+        }
+        if distance == 257 || distance == 8192 {
+            let mut input = vec![0u8; 32];
+            input[24..].copy_from_slice(&n.to_be_bytes());
+            let data = |b: &[u8]| json!({"type":"ByteArray","value":STANDARD.encode(b)});
+            let mut expected = vec![0x55; 32];
+            let args = json!([data(&input), data(&expected), 13]);
+            if distance == 257 {
+                expected[..13].copy_from_slice(&STANDARD.decode(&hash).unwrap()[..13]);
+            }
+            assert_eq!(
+                node.invoke_json("buffered", args),
+                STANDARD.encode(expected)
+            );
+        }
+        let expected = if (1..=8191).contains(&distance) {
+            "3201"
+        } else {
+            "77"
+        };
+        assert_eq!(node.invoke_value("raw", &[n, 32]), expected);
+    }
+    assert_eq!(node.invoke_value("raw", &[height - 1, 31]), "77");
+}
+
+#[test]
+#[ignore = "requires Neo Express"]
+fn byte_precompiles_on_neoxp() {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let work = tempfile::tempdir().unwrap();
+    let prefix = work.path().join("ByteCalls");
+    let src =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/solidity_compat/ByteCalls.sol");
+    let output = Command::new(resolve_neo_solc())
+        .arg(src)
+        .args(["-O2", "-o"])
+        .arg(&prefix)
+        .output()
+        .unwrap();
+    let messages = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success() && !messages.contains("compiled as no-op"),
+        "{messages}"
+    );
+    let node = NeoxpEnv::deploy(&prefix.with_extension("nef"));
+    let cases: Vec<(String, String, Value)> =
+        serde_json::from_str(include_str!("fixtures/solidity_compat/byte_cases.json")).unwrap();
+    for (method, input, expected) in cases {
+        let data = STANDARD.encode(hex::decode(&input).unwrap());
+        let response = node.invoke_result(&method, &json!([{"type":"ByteArray","value":data}]));
+        let value = match expected {
+            Value::String(hex) => STANDARD.encode(hex::decode(hex).unwrap()),
+            Value::Number(n) => n.to_string(),
+            _ => panic!("bad reference"),
+        };
+        eprintln!("ByteCalls {method} {} {response}", input.len() / 2);
+        assert_eq!(response["state"], "HALT");
+        assert_eq!(response["stack"][0]["value"], value, "{method} {input}");
+    }
+}

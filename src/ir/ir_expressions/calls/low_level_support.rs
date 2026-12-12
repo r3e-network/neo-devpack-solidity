@@ -359,47 +359,70 @@ pub(crate) fn resolve_call_data_local(
         _ => None,
     }
 }
-/// Task #H5: detect `address(0xNN)` targets where NN is in the EVM
-/// precompile range 0x01..=0x09 or at 0x100. Returns the precompile index if the
-/// target is a compile-time constant within that range.
-///
-/// The `inner` in `inner.staticcall(...)` for `address(0xNN).staticcall(...)`
-/// is `FunctionCall(Type(Address), [NumberLiteral(0xNN)])`. We unwrap the
-/// `address(...)` cast and then delegate to `address_bytes_le_from_expression`
-/// for the underlying literal parsing (same codepath used by the address
-/// type constructor at `type_constructors.rs:88`). Runtime-computed
-/// addresses never match.
-// ============================================================================
-// Section 3 — Target Resolution (precompile + pseudo-runtime)
-// ============================================================================
-pub(crate) fn precompile_index_from_target(expr: &Expression) -> Option<u16> {
-    let bytes = match expr {
-        Expression::Parenthesis(_, inner) => return precompile_index_from_target(inner),
-        Expression::FunctionCall(_, func, args) if args.len() == 1 => match func.as_ref() {
-            Expression::Type(_, PtType::Address) | Expression::Type(_, PtType::AddressPayable) => {
-                if let Expression::NumberLiteral(_, number, exp, None) = &args[0] {
-                    if exp.is_empty() {
-                        return parse_decimal_bigint(number)?
-                            .to_u16()
-                            .filter(|i| matches!(i, 1..=9 | 0x100));
-                    }
-                }
-                address_bytes_le_from_expression(&args[0])?
+
+// System targets must be known at compile time. Resolve a Solidity
+// address literal or a constant initializer, never a runtime variable.
+const HISTORY_ADDRESS: &str = "0000f90827f1c53a10cb7a02335b175320002935";
+
+pub(crate) fn history_address_literal(s: &str) -> bool {
+    s.trim_start_matches("0x")
+        .replace('_', "")
+        .trim_start_matches('0')
+        .eq_ignore_ascii_case(HISTORY_ADDRESS.trim_start_matches('0'))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SystemTarget {
+    Precompile(u16),
+    History,
+}
+
+fn literal_target(expr: &Expression) -> Option<SystemTarget> {
+    let index = match expr {
+        Expression::Parenthesis(_, inner) => return literal_target(inner),
+        Expression::FunctionCall(_, func, args)
+            if matches!(
+                func.as_ref(),
+                Expression::Type(_, PtType::Address | PtType::AddressPayable)
+            ) && args.len() == 1 =>
+        {
+            return literal_target(&args[0])
+        }
+        Expression::AddressLiteral(_, value) | Expression::HexNumberLiteral(_, value, None)
+            if history_address_literal(value) =>
+        {
+            return Some(SystemTarget::History)
+        }
+        Expression::NumberLiteral(_, value, exp, None) if exp.is_empty() => {
+            parse_decimal_bigint(value)?.to_u16()?
+        }
+        _ => {
+            let bytes = address_bytes_le_from_expression(expr)?;
+            if bytes.len() != 20 || bytes[2..].iter().any(|b| *b != 0) {
+                return None;
             }
-            _ => return None,
-        },
-        _ => address_bytes_le_from_expression(expr)?,
+            u16::from_le_bytes([bytes[0], bytes[1]])
+        }
     };
-    if bytes.len() != 20 {
+    matches!(index, 1..=9 | 0x100).then_some(SystemTarget::Precompile(index))
+}
+
+pub(crate) fn constant_system_target(name: &str, ctx: &LoweringContext) -> Option<SystemTarget> {
+    if ctx.param_index_map.contains_key(name) || ctx.resolve_local(name).is_some() {
         return None;
     }
-    // Neo stores UInt160 in little-endian order.
-    if bytes[2..].iter().any(|b| *b != 0) {
+    let meta = ctx.state_metadata(*ctx.state_index_map.get(name)?)?;
+    if !meta.is_constant {
         return None;
     }
-    match u16::from_le_bytes([bytes[0], bytes[1]]) {
-        idx @ (1..=9 | 0x100) => Some(idx),
-        _ => None,
+    literal_target(meta.initializer.as_ref()?)
+}
+
+pub(crate) fn system_target(expr: &Expression, ctx: &LoweringContext) -> Option<SystemTarget> {
+    match expr {
+        Expression::Parenthesis(_, inner) => system_target(inner, ctx),
+        Expression::Variable(id) => constant_system_target(&id.name, ctx),
+        _ => literal_target(expr),
     }
 }
 
@@ -558,149 +581,84 @@ pub(crate) fn record_unsupported_precompile_error(
 	);
 }
 
-/// Emit an `(ok, data)` tuple for a known precompile. The caller
-/// rejects unsupported precompiles before lowering the payload.
+/// EVM byte precompiles with an unconditional success flag. The caller
+/// supplies an owned copy for identity so later writes cannot alias the input.
+pub(crate) fn emit_byte_precompile(index: u16, out: &mut Vec<Instruction>) -> Option<()> {
+    use Instruction::{CallBuiltin, PushLiteral};
+    match index {
+        2 | 3 => {
+            if index == 3 {
+                // RIPEMD-160 itself returns 20 bytes. Address 3 returns one
+                // full EVM word, left padded with twelve zero bytes.
+                out.extend([
+                    PushLiteral(LiteralValue::ByteArray(vec![0; 12])),
+                    Instruction::Swap,
+                ]);
+            }
+            out.push(CallBuiltin {
+                builtin: BuiltinCall::NativeCall {
+                    contract: NativeContract::CryptoLib,
+                    method: if index == 2 { "sha256" } else { "ripemd160" }.into(),
+                },
+                arg_count: 1,
+            });
+            if index == 3 {
+                out.push(CallBuiltin {
+                    builtin: BuiltinCall::BytesConcat,
+                    arg_count: 2,
+                });
+            }
+        }
+        4 => {}
+        256 => out.push(Instruction::CallFunction {
+            name: P256_VERIFY.into(),
+            arg_count: 1,
+        }),
+        _ => return None,
+    }
+    Some(())
+}
+
+/// Emit an `(ok, data)` tuple for a known precompile. The caller rejects
+/// unsupported precompiles before lowering the payload.
 pub(crate) fn emit_precompile_staticcall(
     index: u16,
     payload: &Expression,
     ctx: &mut LoweringContext,
     instructions: &mut Vec<Instruction>,
 ) -> Option<bool> {
-    if index == 0x100 {
-        if !lower_expression(payload, ctx, instructions) {
-            return Some(false);
-        }
-        instructions.push(Instruction::CallFunction {
-            name: P256_VERIFY.to_owned(),
-            arg_count: 1,
-        });
-        emit_low_level_success_tuple_from_stack(ctx, instructions);
-        return Some(true);
+    if !matches!(index, 1..=5 | 256) {
+        return None;
     }
-
-    if index == 0x05 {
-        if !lower_expression(payload, ctx, instructions) {
-            return Some(false);
-        }
-        instructions.push(Instruction::CallFunction {
-            name: MODEXP.to_owned(),
-            arg_count: 1,
-        });
-        return Some(true);
-    }
-
-    if index == 0x01 {
-        let builtin = BuiltinCall::PrecompileEcrecover;
-        let tuple_local = ctx.allocate_local("__call_tuple".to_string(), None);
-        instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
-            BigInt::from(2u8),
-        )));
-        instructions.push(Instruction::NewArray {
-            element_type: ValueType::Any,
-        });
-        instructions.push(Instruction::StoreLocal(tuple_local));
-
-        let data_local = ctx.allocate_local("__call_data".to_string(), None);
-        if !lower_expression(payload, ctx, instructions) {
-            return Some(false);
-        }
-        instructions.push(Instruction::CallBuiltin {
-            builtin,
-            arg_count: 1,
-        });
-        instructions.push(Instruction::StoreLocal(data_local));
-
-        instructions.push(Instruction::LoadLocal(tuple_local));
-        instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
-            BigInt::zero(),
-        )));
-        instructions.push(Instruction::PushLiteral(LiteralValue::Boolean(true)));
-        instructions.push(Instruction::ArraySet);
-
-        instructions.push(Instruction::LoadLocal(tuple_local));
-        instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
-            BigInt::one(),
-        )));
-        instructions.push(Instruction::LoadLocal(data_local));
-        instructions.push(Instruction::ArraySet);
-
-        instructions.push(Instruction::LoadLocal(tuple_local));
-        return Some(true);
-    }
-
-    // Resolve the native method first so unsupported indices skip local
-    // allocation / side-effect emission entirely.
-    let (contract, method) = match index {
-        0x02 => (NativeContract::CryptoLib, "sha256".to_string()),
-        0x03 => (NativeContract::CryptoLib, "ripemd160".to_string()),
-        0x04 => {
-            // Identity: out = input. Short-circuit without invoking a native.
-            let tuple_local = ctx.allocate_local("__call_tuple".to_string(), None);
-            instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
-                BigInt::from(2u8),
-            )));
-            instructions.push(Instruction::NewArray {
-                element_type: ValueType::Any,
-            });
-            instructions.push(Instruction::StoreLocal(tuple_local));
-            let data_local = ctx.allocate_local("__call_data".to_string(), None);
-            if !lower_expression(payload, ctx, instructions) {
-                return Some(false);
-            }
-            instructions.push(Instruction::StoreLocal(data_local));
-            instructions.push(Instruction::LoadLocal(tuple_local));
-            instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
-                BigInt::zero(),
-            )));
-            instructions.push(Instruction::PushLiteral(LiteralValue::Boolean(true)));
-            instructions.push(Instruction::ArraySet);
-            instructions.push(Instruction::LoadLocal(tuple_local));
-            instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
-                BigInt::one(),
-            )));
-            instructions.push(Instruction::LoadLocal(data_local));
-            instructions.push(Instruction::ArraySet);
-            instructions.push(Instruction::LoadLocal(tuple_local));
-            return Some(true);
-        }
-        _ => return None,
-    };
-
-    // Build `(ok, data)` tuple and emit: data = CryptoLib.<method>(payload).
-    let tuple_local = ctx.allocate_local("__call_tuple".to_string(), None);
-    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
-        BigInt::from(2u8),
-    )));
-    instructions.push(Instruction::NewArray {
-        element_type: ValueType::Any,
-    });
-    instructions.push(Instruction::StoreLocal(tuple_local));
-
-    let data_local = ctx.allocate_local("__call_data".to_string(), None);
     if !lower_expression(payload, ctx, instructions) {
         return Some(false);
     }
-    instructions.push(Instruction::CallBuiltin {
-        builtin: BuiltinCall::NativeCall { contract, method },
-        arg_count: 1,
-    });
-    instructions.push(Instruction::StoreLocal(data_local));
-
-    instructions.push(Instruction::LoadLocal(tuple_local));
-    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
-        BigInt::zero(),
-    )));
-    instructions.push(Instruction::PushLiteral(LiteralValue::Boolean(true)));
-    instructions.push(Instruction::ArraySet);
-
-    instructions.push(Instruction::LoadLocal(tuple_local));
-    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
-        BigInt::one(),
-    )));
-    instructions.push(Instruction::LoadLocal(data_local));
-    instructions.push(Instruction::ArraySet);
-
-    instructions.push(Instruction::LoadLocal(tuple_local));
+    match index {
+        1 => instructions.push(Instruction::CallBuiltin {
+            builtin: BuiltinCall::PrecompileEcrecover,
+            arg_count: 1,
+        }),
+        4 => instructions.extend([
+            Instruction::Dup,
+            Instruction::GetSize,
+            Instruction::PushLiteral(LiteralValue::int(0)),
+            Instruction::Swap,
+            Instruction::Substr,
+        ]),
+        5 => {
+            instructions.push(Instruction::CallFunction {
+                name: MODEXP.into(),
+                arg_count: 1,
+            });
+            return Some(true);
+        }
+        _ => emit_byte_precompile(index, instructions)?,
+    }
+    instructions.extend([
+        Instruction::PushLiteral(LiteralValue::Boolean(true)),
+        Instruction::PushLiteral(LiteralValue::int(2)),
+        Instruction::Pack,
+    ]);
     Some(true)
 }
 

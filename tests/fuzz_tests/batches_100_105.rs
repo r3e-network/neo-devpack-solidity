@@ -201,7 +201,8 @@ contract C {
     // RIPEMD-160 of "hello" computed via Rust ripemd reference.
     use ripemd::{Digest, Ripemd160};
     let input = b"hello";
-    let expected = Ripemd160::digest(input).to_vec();
+    let mut expected = vec![0u8; 12];
+    expected.extend_from_slice(&Ripemd160::digest(input));
 
     let r = rt
         .call_method(

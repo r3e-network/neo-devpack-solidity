@@ -230,6 +230,16 @@ pub(crate) fn lower_yul_function_call_as_statement(
     let call = ordered.as_ref();
     let name = call.id.name.as_str();
     match name {
+        "pop" => {
+            let [value] = call.arguments.as_slice() else {
+                return false;
+            };
+            if !lower_yul_expression(value, state, ctx, instructions) {
+                return false;
+            }
+            instructions.push(Instruction::Drop(ValueType::Any));
+            true
+        }
         "sstore"
             if matches!(
                 call.arguments.first(),

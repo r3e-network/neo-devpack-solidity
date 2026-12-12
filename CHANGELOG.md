@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Enforce the previous 256 heights for Solidity and Yul `blockhash`. Compile OpenZeppelin's EIP-2935 history requests using Neo Ledger with the 8,191-block limit.
+- Support Yul `pop` and static calls to SHA-256, RIPEMD-160, identity and modular exponentiation using scratch memory or Solidity byte buffers. Preserve overlapping input and output.
+- Return the EVM-compatible 32-byte padded result for `address(3).staticcall`. The Solidity `ripemd160` builtin still returns 20 bytes.
+
 - Compile P-256 digest verification at address `0x100` in Solidity and inline Yul. Test OpenZeppelin `P256.verify`, `verifyNative` and `isValidPublicKey` against EthereumJS and Neo Express.
 - Share full-width `addmod` across Solidity and Yul calls in each NEF. Preserve the different zero-modulus behavior of the two languages.
 - Decode big-endian `bytes32` operands for Yul modular arithmetic and comparisons. Convert assembly assignments to Solidity booleans at the assignment boundary.

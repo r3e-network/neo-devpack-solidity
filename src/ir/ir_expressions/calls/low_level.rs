@@ -111,7 +111,11 @@ pub(crate) fn try_lower_low_level_address_call(
                 return Some(false);
             }
 
+            let target = system_target(inner, ctx);
             if is_staticcall {
+                if target == Some(SystemTarget::History) {
+                    return Some(emit_history_call(&args[0], ctx, instructions));
+                }
                 if let Some(index) = pseudo_runtime_index_from_target(inner.as_ref()) {
                     if let Some(ok) =
                         emit_pseudo_runtime_staticcall(index, &args[0], ctx, instructions)
@@ -121,15 +125,9 @@ pub(crate) fn try_lower_low_level_address_call(
                 }
             }
 
-            // Task #H5: compile-time `address(0x01..=0x09).staticcall(input)`
-            // routes to Neo N3 native equivalents (CryptoLib.sha256 / ripemd160
-            // / identity pass-through) instead of the opaque-bytes no-op path
-            // that returned `(true, bytes(""))`. Only applies to staticcall —
-            // call/delegatecall to a precompile is EVM-idiomatic but meaningless
-            // on Neo N3 (no storage mutation at those addresses). Unsupported
-            // indices (0x06..0x09) fail here instead of falling through to a
-            // generic call or fake success tuple.
-            if let Some(idx) = precompile_index_from_target(inner.as_ref()) {
+            // Only static calls use the dedicated byte adapters. Reject
+            // unsupported precompiles before trying generic ABI forwarding.
+            if let Some(SystemTarget::Precompile(idx)) = target {
                 if matches!(idx, 0x06..=0x09) {
                     record_unsupported_precompile_error(idx, member_name, ctx);
                     return Some(false);

@@ -67,32 +67,15 @@ pub(crate) fn lower_yul_env_call(
             arg_count: 0,
         }),
         "blockhash" => {
-            // Ledger.getBlock(n).hash with null-guard → bytes32(0).
-            instructions.push(Instruction::CallBuiltin {
-                builtin: BuiltinCall::NativeCall {
-                    contract: NativeContract::Ledger,
-                    method: "getBlock".to_string(),
-                },
-                arg_count: 1,
-            });
-            let notnull = ctx.next_label();
-            let end = ctx.next_label();
-            instructions.push(Instruction::Dup);
-            instructions.push(Instruction::PushLiteral(LiteralValue::Null));
-            instructions.push(Instruction::BinaryOp(BinaryOperator::Eq));
-            instructions.push(Instruction::JumpIf { target: notnull });
-            instructions.push(Instruction::Drop(ValueType::Any));
-            instructions.push(Instruction::PushLiteral(LiteralValue::ByteArray(vec![
-                0u8;
-                32
-            ])));
-            instructions.push(Instruction::Jump { target: end });
-            instructions.push(Instruction::Label(notnull));
-            instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
-                BigInt::zero(),
-            )));
-            instructions.push(Instruction::ArrayGet);
-            instructions.push(Instruction::Label(end));
+            emit_block_hash(ctx, instructions);
+            // Numeric Yul words are big-endian. Copy before reversing so
+            // the value returned by Ledger stays untouched.
+            instructions.extend([
+                Instruction::PushLiteral(LiteralValue::int(0)),
+                Instruction::PushLiteral(LiteralValue::int(32)),
+                Instruction::Substr,
+            ]);
+            reverse_word(instructions);
         }
         "selfbalance" => {
             // selfbalance() = address(this).balance. Neo has no `address(this)`
