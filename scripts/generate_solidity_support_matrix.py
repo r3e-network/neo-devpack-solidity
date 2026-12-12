@@ -12,6 +12,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 REGISTRY = ROOT / "docs" / "data" / "solidity_support_matrix.json"
 DOC = ROOT / "docs" / "SOLIDITY_SUPPORT_MATRIX.md"
+README = ROOT / "README.md"
+BEGIN_CHECKLIST = "<!-- BEGIN SOLIDITY CHECKLIST -->"
+END_CHECKLIST = "<!-- END SOLIDITY CHECKLIST -->"
 FEATURE_DOC = ROOT / "FEATURE_MATRIX.md"
 ALLOWED = {"supported", "approximate", "manual_migration", "unsupported", "blocked"}
 ICON = {"supported": "✅", "approximate": "⚠️", "manual_migration": "🔁", "unsupported": "❌", "blocked": "🚫"}
@@ -82,7 +85,34 @@ def render_summary(registry: dict) -> str:
     return "\n".join(lines)
 
 
+def with_checklist(text: str, registry: dict) -> str:
+    """Keep release highlights hand-written and sync the full inventory."""
+    if text.count(BEGIN_CHECKLIST) != 1 or text.count(END_CHECKLIST) != 1:
+        raise ValueError("README must have exactly one Solidity checklist block")
+    start = text.index(BEGIN_CHECKLIST) + len(BEGIN_CHECKLIST)
+    end = text.index(END_CHECKLIST, start)
+    features = registry["features"]
+    labels = {"approximate": "Partial", "manual_migration": "Manual migration",
+              "unsupported": "Unsupported", "blocked": "Blocked"}
+    lines = ["", "<details>", f"<summary>Full Solidity checklist ({len(features)} features)</summary>", "",
+             "Checked items are supported within the [documented NeoVM scope](docs/SOLIDITY_SUPPORT_MATRIX.md). "
+             "Partial items have working paths and further work remains.", ""]
+    for category in dict.fromkeys(f["category"] for f in features):
+        lines.extend([f"#### {category}", ""])
+        for feature in features:
+            if feature["category"] != category:
+                continue
+            status = feature["status"]
+            label = "[x]" if status == "supported" else f"[ ] **{labels[status]}**"
+            lines.append(f"- {label} {feature['syntax']}")
+        lines.append("")
+    lines.extend(["</details>", ""])
+    return text[:start] + "\n".join(lines) + text[end:]
+
+
 def update_docs(registry: dict) -> None:
+    readme = README.read_text(encoding="utf-8")
+    README.write_text(with_checklist(readme, registry), encoding="utf-8")
     summary = render_summary(registry)
     text = DOC.read_text(encoding="utf-8")
     text = re.sub(r"<!-- Generated from docs/data/solidity_support_matrix\.json;.*?\n## Summary\n.*?(?=\n\*\*Migration|\Z)", summary, text, flags=re.S)
@@ -121,6 +151,10 @@ def main() -> int:
         print(json.dumps(match, ensure_ascii=False, indent=2))
         return 0
     if args.check:
+        readme = README.read_text(encoding="utf-8")
+        if with_checklist(readme, registry) != readme:
+            print("error: README checklist is stale. Run the generator without --check", file=sys.stderr)
+            return 1
         expected = render_summary(registry)
         doc = DOC.read_text(encoding="utf-8")
         if expected not in doc:

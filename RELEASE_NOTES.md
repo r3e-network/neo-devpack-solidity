@@ -1,3 +1,45 @@
+# Neo DevPack for Solidity v0.34.0
+
+2026-12-13
+
+This release lets more Solidity projects keep their original source when targeting Neo N3. Both the default and CALLT builds compile **91 of 92** pinned upstream entries, up from **81** in v0.33.0. The remaining entry is Uniswap V4's abstract `ProtocolFees` base. All 91 fit the direct deployment script limit before constructor arguments.
+
+### New in this release
+
+- Deploy concrete children with `new Child(args)` or `new Child{salt: s}(args)`. Use `--format deploy` to generate unsigned deployment scripts.
+- Compile older Solidity arithmetic, scoped Yul functions, memory loops, calldata slices and more storage references. Share ABI encoders and storage helpers at `-O2` and `-O3`.
+- Run the original Uniswap V2 factory and pair, Uniswap V4 PoolManager and selected hook flows on Neo Express. Select hook flags with `--hook-flags` and `--deployer`.
+- Run the original Aave V3 Pool and L2Pool with local currencies and controlled prices. Tests cover one year of interest, rate switches, repayment and liquidation.
+- Run Safe MultiSendCallOnly for supported zero-value selectors. Additional interfaces can be supplied separately. Tests verify rollback across two independent targets.
+- Improve modular arithmetic, P-256 verification, Chainlink VRF field operations, ABI forwarding and ERC-20 return handling.
+
+### Compatibility and limits
+
+| OpenZeppelin sources | Compiled at `-O2` | Entries with skipped assembly in v0.33.0 | Entries with skipped assembly in v0.34.0 |
+| --- | ---: | ---: | ---: |
+| 5.4.0 | 291/291 | 101 | 9 |
+| 5.6.1 | 312/312 | 141 | 20 |
+
+The separate 92-entry scan still reports skipped assembly in 20 entries and low-level call traps in 24. These groups overlap. Compilation alone does not establish runtime equivalence. Review the [README checklist](https://github.com/r3e-network/neo-devpack-solidity/blob/v0.34.0/README.md#compatibility-checklist) and [test instructions](https://github.com/r3e-network/neo-devpack-solidity/blob/v0.34.0/third_party/famous-contracts/README.md) before porting a contract.
+
+Use the returned Neo hash for child deployments. EVM address predictions, attached ETH, general delegate execution and self-delegating Multicall are outside this release. Validate storage layout, manifest permissions and token interfaces before updating a deployment.
+
+### Downloads
+
+Check the files against `SHA256SUMS`. For Linux x64, download the binary and its checksum into the same directory.
+
+```sh
+sha256sum -c neo-solc-linux-x64.sha256
+chmod +x neo-solc-linux-x64
+./neo-solc-linux-x64 --version
+```
+
+For Windows x64, extract `neo-solc-windows-x64.zip` and keep `libunwind.dll` beside `neo-solc.exe`. Both binaries report `neo-solc 0.34.0`.
+
+The complete DevPack archive includes the Linux compiler. The examples archive includes five compiled examples with their manifests and warnings. The two compatibility reports list affected sources and functions.
+
+---
+
 # Neo DevPack for Solidity v0.33.0
 
 2026-12-12

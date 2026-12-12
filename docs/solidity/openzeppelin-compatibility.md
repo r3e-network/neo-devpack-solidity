@@ -7,10 +7,10 @@ exit and at least one NEF. Every emitted file must pass NEF3 framing,
 checksum, token and script size checks. Each corresponding JSON manifest
 must have an ABI method list with offsets inside the script.
 
-| OpenZeppelin | v0.32.1 | v0.33.0 | Current | Skipped assembly in v0.33.0 | Skipped assembly now | Runtime trap now |
+| OpenZeppelin | v0.32.1 | v0.33.0 | v0.34.0 | Skipped assembly in v0.33.0 | Skipped assembly in v0.34.0 | Unresolved overload traps in v0.34.0 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | 5.4.0 | 240 / 291 | 291 / 291 | 291 / 291 | 101 | 9 | 0 |
-| 5.6.1 | 244 / 312 | 312 / 312 | 312 / 312 | 141 | 28 | 0 |
+| 5.6.1 | 244 / 312 | 312 / 312 | 312 / 312 | 141 | 20 | 0 |
 
 Counts include libraries, interfaces, and abstract contracts. Each warning
 column counts entry files with at least one matching diagnostic anywhere in

@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "sourceDate": "2026-09-11",
+  "sourceDate": "2026-12-13",
   "compilerVersionSource": "Cargo.toml",
   "compilerRange": "0.5.x-0.8.x",
   "target": "NeoVM (Neo N3, node v3.11.2)",
@@ -540,7 +540,7 @@
       "sourceRefs": [
         "docs/SOLIDITY_SUPPORT_MATRIX.md"
       ],
-      "notes": "Same as `abi.encode` — used for Neo contract call encoding",
+      "notes": "Encode packed fields at their declared widths. The release suite checks all integer and fixed-byte widths. Some composite types still require migration.",
       "compileStatus": "approximate",
       "runtimeStatus": "approximate",
       "strictCompileStatus": "approximate"
@@ -1335,7 +1335,7 @@
       "sourceRefs": [
         "docs/SOLIDITY_SUPPORT_MATRIX.md"
       ],
-      "notes": "Transient value types share invocation-local state across internal calls. Separate NeoVM invocations in the same transaction do not share state (W_TRANSIENT_INVOCATION).",
+      "notes": "Typed fields and Yul slots use separate maps. Internal calls and synchronous callbacks share transient state until the outer invocation ends. Separate top-level invocations start fresh (W_TRANSIENT_INVOCATION).",
       "compileStatus": "approximate",
       "runtimeStatus": "approximate",
       "strictCompileStatus": "approximate"
@@ -2025,7 +2025,7 @@
       "sourceRefs": [
         "docs/SOLIDITY_SUPPORT_MATRIX.md"
       ],
-      "notes": "Blocked at compile time; Neo N3 has no equivalent caller-storage execution semantics; default mode emits a warning and cannot provide caller-storage semantics; runtime use traps; strict mode blocks compilation.",
+      "notes": "Default mode warns and emits a runtime trap. Strict mode rejects these calls. Neo N3 has no equivalent caller-storage execution context.",
       "compileStatus": "warning",
       "runtimeStatus": "trap",
       "strictCompileStatus": "blocked"

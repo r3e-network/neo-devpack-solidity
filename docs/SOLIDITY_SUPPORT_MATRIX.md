@@ -1,10 +1,10 @@
 # Solidity Support Matrix
 
-> **Compiler**: neo-devpack-solidity v0.27.0
+> **Compiler**: neo-devpack-solidity v0.34.0
 > **Parser**: foundry-solang-parser 0.3.9
 > **Target**: NeoVM (Neo N3, node v3.11.2)
 > **Solidity versions**: 0.5.x–0.8.x accepted (0.8.19–0.8.38 primary/best-supported)
-> **Audit date**: 2026-07-02
+> **Release update**: 2026-12-13
 
 Legend:
 
@@ -67,7 +67,7 @@ see `docs/internals/parity-and-limitations.md`.
 | `type(T).name`                                | ✅     | Compile-time string constant for contract/type names                                                            |
 | `type(I).interfaceId`                         | ✅     | Computed from selector XOR of interface methods                                                                 |
 | `abi.encode(...)`                             | ⚠️     | Supported for selected compiler/runtime paths; dynamic payloads and standalone production use need Neo-Express validation |
-| `abi.encodePacked(...)`                       | ⚠️     | Same as `abi.encode` — used for Neo contract call encoding                                                      |
+| `abi.encodePacked(...)`                       | ⚠️     | Encode packed fields at their declared widths. The release suite checks all integer and fixed-byte widths. Some composite types still require migration. |
 | `abi.encodeWithSignature(...)`                | ⚠️     | In low-level call contexts it rewrites to Neo contract calls; standalone use approximates calldata as selector plus encoded args |
 | `abi.encodeWithSelector(...)`                 | ⚠️     | In low-level call contexts it rewrites to Neo contract calls; standalone use approximates calldata as selector plus encoded args |
 | `abi.encodeCall(...)`                         | ✅     | Maps to `StdLib.serialize`                                                                                     |
@@ -148,7 +148,7 @@ see `docs/internals/parity-and-limitations.md`.
 | State variables                  | ✅     | Mapped to Neo Storage with prefix-based keys                          |
 | `constant`                       | ✅     | Compile-time constants inlined                                        |
 | `immutable`                      | ✅     | Tracked via `is_immutable` flag; modification blocked at compile time |
-| `transient` state variables      | ⚠️     | Solidity 0.8.28 (EIP-1153) `transient` compiles to regular PERSISTENT storage with warning `W_TRANSIENT_PERSISTED` (NeoVM has no transient store); values are NOT cleared at transaction end — clear manually at every entry point |
+| `transient` state variables      | ⚠️     | Typed fields and Yul slots use separate maps. Internal calls and synchronous callbacks share transient state until the outer invocation ends. Separate top-level invocations start fresh (W_TRANSIENT_INVOCATION). |
 | `memory` keyword                 | ✅     | Parsed; NeoVM is stack-based so memory is implicit                    |
 | `storage` keyword                | ✅     | Storage references for mappings and state variables                   |
 | `calldata` keyword               | ✅     | Parsed; treated as `memory` (correct for NeoVM — no calldata region)  |
@@ -208,7 +208,7 @@ see `docs/internals/parity-and-limitations.md`.
 | `selfdestruct(addr)`                    | ✅     | Auto-mapped to `ContractManagement.destroy()` with warning                                                                          |
 | `address.call(...)`                     | ⚠️     | Maps to `System.Contract.Call`; return wrapping and ABI payload parity differ from EVM and need Neo-Express validation              |
 | `address.staticcall(...)`               | ⚠️     | Maps to `System.Contract.Call` (read-only flag); return wrapping and ABI payload parity differ from EVM                             |
-| `address.delegatecall(...)` / `callcode(...)` | 🚫     | Blocked at compile time; Neo N3 has no equivalent caller-storage execution semantics                                                |
+| `address.delegatecall(...)` / `callcode(...)` | 🚫     | Default mode warns and emits a runtime trap. Strict mode rejects these calls. Neo N3 has no equivalent caller-storage execution context. |
 | `address.transfer(amount)`              | ✅     | Auto-mapped to `GAS.transfer(from,to,amount,data)`; aborts on transfer fail                                                         |
 | `address.send(amount)`                  | ✅     | Auto-mapped to `GAS.transfer(from,to,amount,data)`; returns bool                                                                    |
 | `address.balance`                       | ✅     | Auto-mapped to `GAS.balanceOf(address)`                                                                                             |

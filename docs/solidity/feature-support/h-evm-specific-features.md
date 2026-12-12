@@ -33,7 +33,7 @@ These features reference EVM runtime concepts. The compiler maps them to Neo equ
 | `selfdestruct(addr)`                    |   ✅   | Auto-mapped to `ContractManagement.destroy()` with warning.                                                          |
 | `address.call(...)`                     |   ⚠️   | `System.Contract.Call`; return wrapping and ABI payload parity differ from EVM and need Neo-Express validation.      |
 | `address.staticcall(...)`               |   ⚠️   | `System.Contract.Call` with read-only flag; return wrapping and ABI payload parity differ from EVM.                  |
-| `address.delegatecall(...)` / `callcode(...)` |   🚫   | Blocked at compile time; NeoVM has no equivalent caller-storage execution semantics.                                 |
+| `address.delegatecall(...)` / `callcode(...)` |   🚫   | Default mode warns and emits a runtime trap. Strict mode rejects these calls. Neo N3 has no equivalent caller-storage execution context. |
 | `address.transfer(amount)`              |   ✅   | Auto-mapped to `GAS.transfer(from,to,amount,data)`; aborts on transfer failure.                                      |
 | `address.send(amount)`                  |   ✅   | Auto-mapped to `GAS.transfer(from,to,amount,data)`; returns bool.                                                    |
 | `address.balance`                       |   ✅   | Auto-mapped to `GAS.balanceOf(address)`.                                                                             |
@@ -68,7 +68,7 @@ function deposit() public payable {
 
 **`address.code`** — On Neo this now lowers to the contract script bytes fetched through `ContractManagement.getContract()`. This is closer to EVM runtime bytecode access than the old empty-byte placeholder, but it is still Neo contract script rather than EVM bytecode. Non-contract addresses return empty bytes. `address.code.length` remains the fast contract-existence approximation (0 for non-contract, 1 for contract).
 
-**`address.delegatecall(...)` / `callcode(...)`** — On NeoVM, each contract has isolated storage. These EVM operations execute callee code in the caller's storage context, which has no Neo equivalent. The compiler rejects them instead of compiling them with unsafe changed semantics. Redesign proxy and library patterns around explicit calls, inlined libraries, or `ContractManagement.update()`.
+**`address.delegatecall(...)` / `callcode(...)`** — On NeoVM, each contract has isolated storage. These EVM operations execute callee code in the caller's storage context, which has no Neo equivalent. The default compiler warns and emits a runtime trap. Strict mode rejects the call. Redesign proxy and library patterns around explicit calls, inlined libraries, or `ContractManagement.update()`.
 
 ```solidity
 // 🚫 Rejected by neo-solc

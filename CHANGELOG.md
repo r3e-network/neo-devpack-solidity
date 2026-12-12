@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.34.0] - 2026-12-13
+
+This release lets more Solidity projects keep their original source when targeting Neo N3. Both the default and CALLT builds compile **91 of 92** pinned upstream entries, up from **81** in v0.33.0. The remaining entry is Uniswap V4's abstract `ProtocolFees` base. All 91 fit the direct deployment script limit before constructor arguments.
+
+### New in this release
+
+- Deploy concrete children with `new Child(args)` or `new Child{salt: s}(args)`. Use `--format deploy` to generate unsigned deployment scripts.
+- Compile older Solidity arithmetic, scoped Yul functions, memory loops, calldata slices and more storage references. Share ABI encoders and storage helpers at `-O2` and `-O3`.
+- Run the original Uniswap V2 factory and pair, Uniswap V4 PoolManager and selected hook flows on Neo Express. Select hook flags with `--hook-flags` and `--deployer`.
+- Run the original Aave V3 Pool and L2Pool with local currencies and controlled prices. Tests cover one year of interest, rate switches, repayment and liquidation.
+- Run Safe MultiSendCallOnly for supported zero-value selectors. Additional interfaces can be supplied separately. Tests verify rollback across two independent targets.
+- Improve modular arithmetic, P-256 verification, Chainlink VRF field operations, ABI forwarding and ERC-20 return handling.
+
+### Compatibility and limits
+
+| OpenZeppelin sources | Compiled at `-O2` | Entries with skipped assembly in v0.33.0 | Entries with skipped assembly in v0.34.0 |
+| --- | ---: | ---: | ---: |
+| 5.4.0 | 291/291 | 101 | 9 |
+| 5.6.1 | 312/312 | 141 | 20 |
+
+The separate 92-entry scan still reports skipped assembly in 20 entries and low-level call traps in 24. These groups overlap. Compilation alone does not establish runtime equivalence. Review the [README checklist](https://github.com/r3e-network/neo-devpack-solidity/blob/v0.34.0/README.md#compatibility-checklist) and [test instructions](https://github.com/r3e-network/neo-devpack-solidity/blob/v0.34.0/third_party/famous-contracts/README.md) before porting a contract.
+
+Use the returned Neo hash for child deployments. EVM address predictions, attached ETH, general delegate execution and self-delegating Multicall are outside this release. Validate storage layout, manifest permissions and token interfaces before updating a deployment.
+
+### Compiler and runtime details
+
+- Lower packed Yul memory calls in Safe MultiSendCallOnly. Compare Boolean call status and integer words numerically in Yul equality tests and switches. Verify 15 batch scenarios across eight Neo Express builds.
+- Share integer and fixed-byte encoders across methods. Check all 32 widths with signed and unsigned boundary values at four optimization levels.
+- Exercise the original Aave rate strategy at four utilization levels. Compare stable and variable borrowing, interest indices, rate switches and settlement against EthereumJS.
+
 - Share repeated Solidity storage library bodies and dynamic storage key calls at `-O2` and `-O3`. Keep argument evaluation in the caller and preserve independent keys, slots and return values.
 - Emit one ABI encoder per contract for dynamic `Error(string)` messages and support in-place Yul length reduction of dynamic memory arrays.
 - Exercise the original Aave V3 Pool and L2Pool on Neo Express and EthereumJS with local test assets. Both pools now fit direct Neo N3 deployment scripts with their provider constructor argument.
@@ -25,7 +55,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fix signed ABI returns, dynamic bytes and string assignments, interface dispatch, qualified struct constructors, memory tuple targets, address comparisons and nested mapping struct copies and deletes. Share repeated large constants and dynamic native calls at optimization levels 2 and 3.
 
 - Verify unmodified PoolManager initialization on Neo Express and EthereumJS, including the committed event and duplicate pool rejection. Resolve library extensions on interface fields by arity, hash flat memory structs and preserve the width and byte order of packed bytes32 values.
-- Lower Uniswap V4 tick bitmap updates, packed liquidity fields and typed hook calls. The pinned PoolManager build now has no skipped assembly. The scan reports 22 affected entries and 38 skipped entry/function pairs.
+- Lower Uniswap V4 tick bitmap updates, packed liquidity fields and typed hook calls. The pinned PoolManager build now has no skipped assembly. The release scan reports 20 affected entries and 34 skipped entry/function pairs.
 - Preserve signed tuple fields, false booleans, dynamic offsets and full hook return buffers. Check 36 tick and hook cases with EthereumJS and eight Neo Express configurations.
 
 - Support fixed-array EIP-198 calls in Chainlink VRF and initialize named fixed-array returns with independent rows. Verify 24 field and hash-to-curve cases on EthereumJS and across eight Neo Express compiler configurations.

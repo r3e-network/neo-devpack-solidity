@@ -19,10 +19,235 @@
 - **Solidity → NeoVM**: Compile Solidity 0.5.x–0.8.x (0.8.x primary) to Neo N3 (`.nef` + `.manifest.json`).
 - **Primary Implementation**: Rust-based compiler (production-focused) with archived Go reference implementation.
 - **EVM semantics**: ABI-compatible selectors and metadata; NEP standard detection (NEP-11/17/24).
-- **Real-world proven**: ~87% end-to-end compilation across ~600 famous contracts (full dependency trees), plus `neo-test`, a Foundry-style Solidity test runner.
+- **Compatibility** — See the [v0.34.0 checklist](#compatibility-checklist) for new features, verified contracts and remaining work.
 - **Optimized output**: Multi-level optimizer, Neo-specific lowering, manifest generation.
 - **Tooling friendly**: CLI first, with active Hardhat/Foundry-adjacent workspace packages for compilation, deployment, scaffolding, and cross-package smoke coverage.
 - **Quality-focused**: Unit/integration/runtime tests, clear diagnostics.
+
+## Compatibility checklist
+
+**[v0.34.0 downloads](https://github.com/r3e-network/neo-devpack-solidity/releases/tag/v0.34.0)** · [Release notes](RELEASE_NOTES.md) · [Feature matrix](docs/SOLIDITY_SUPPORT_MATRIX.md) · [Reproduce the tests](third_party/famous-contracts/README.md)
+
+Checked items describe the implemented paths and their tested scope. Unchecked items are future work. A successful compilation can still include warnings about an unsupported branch. Review those warnings and run the contract on a disposable Neo N3 chain before deploying it.
+
+### New in v0.34.0
+
+- [x] **Compile older Solidity projects.** Select arithmetic and syntax behavior from the source pragma. All 33 [standalone samples](docs/solidity/legacy-compatibility.md) compile without source edits. Two still contain skipped assembly.
+- [x] **Compile more inline assembly.** Lower scoped Yul functions, recursion, multiple results, non-local exits, memory loops, calldata slices, overlapping copies and `log0` through `log4`.
+- [x] **Preserve ABI data.** Encode standard and packed integers and fixed bytes across all 32 widths. Handle supported dynamic arguments, forwarded return data, tuple results and custom errors. [512 Neo Express checks](scripts/check_abi_widths.py) cover optimization levels 0 through 3.
+- [x] **Handle common low-level calls.** Map known Solidity selectors to Neo methods, including typed static calls, SafeERC20 optional responses and supported `Address` forwarding helpers.
+- [x] **Preserve storage and callback state.** Resolve nested mapping and struct references, array writes and selected ERC-7201 storage layouts. Share typed and Yul transient values across synchronous callbacks and restore state on rollback.
+- [x] **Expand arithmetic and cryptography.** Support full-width modular arithmetic, variable-width modular exponentiation, P-256 verification, supported EIP-2935 history reads and Chainlink VRF field and hash-to-curve operations.
+- [x] **Reduce deployment size.** Share repeated ABI encoders, storage helpers, large constants and arithmetic at `-O2` and `-O3`. Generate unsigned deployment scripts with `--format deploy` and constructor data with `--deploy-args`.
+- [x] **Deploy child contracts.** Use `new Child(args)`, `new Child{salt: s}(args)` and the supported Yul CREATE2 pattern. Use the returned Neo hash. The Yul path requires a complete linked image, zero value and a constructor with no arguments.
+- [x] **Run Safe batch calls.** [MultiSendCallOnly](third_party/famous-contracts/README.md#safe-multisendcallonly) accepts zero-value calls for supported selectors. Supply extra interfaces separately. Tests cover both target contracts rolling back after a later failure.
+- [x] **Run Uniswap V2 and V4 paths.** Exercise the V2 factory and pair, swaps and LP redemption, V4 PoolManager settlement, hook callbacks, dynamic fees and withdrawals. Select hook permission bits with `--hook-flags` and `--deployer`.
+- [x] **Run Aave V3 lending paths.** [Pool and L2Pool](third_party/famous-contracts/README.md#aave-v3-market-replay) fit direct deployment with constructor data. Tests cover deposits, borrowing, one year of interest, rate switches, repayment and liquidation with local currencies and controlled prices.
+- [x] **Track source compatibility.** At `-O2`, the [OpenZeppelin scans](docs/solidity/openzeppelin-compatibility.md) pass 291/291 entries for 5.4.0 and 312/312 for 5.6.1. The separate pinned dependency scan passes 91/92 entries with and without CALLT. Windows and Linux produce matching scripts for all 91 in both modes.
+
+### Existing capabilities
+
+- [x] Compile Solidity 0.5.x–0.8.x through the Rust CLI or Standard JSON and emit NEF3 files and Neo manifests.
+- [x] Generate public getters, overload-specific method names, events, contract permissions and supported NEP declarations.
+- [x] Use the embedded runtime, `neo-test`, Neo Express, Hardhat integration and the Foundry adapter for local development and testing.
+
+### Future work
+
+- [ ] Support self-delegating batches such as OpenZeppelin `Multicall` and Uniswap `Multicall_v4` with caller identity, storage and failure semantics verified on Neo N3.
+- [ ] Investigate cross-contract `delegatecall`, `callcode`, proxy fallback routing and upgrade patterns. Neo N3 lacks the EVM caller-storage execution model. Deploying a proxy constructor does not establish upgrade support.
+- [ ] Extend Yul coverage beyond the current 20 pinned entries with skipped assembly (34 entry/function pairs) and address low-level call traps in 24 entries. These sets overlap. Track the remaining [per-feature gaps](docs/SOLIDITY_SUPPORT_MATRIX.md).
+- [ ] Expand runtime selector resolution, arbitrary calldata handling, nested ABI layouts and batch payments. Native EVM attached value and exact EVM gas forwarding remain unavailable.
+- [ ] Cover more creation-code layouts, constructor arguments in Yul CREATE2 and address prediction. The abstract Uniswap V4 `ProtocolFees` base still needs a concrete storage accessor.
+- [ ] Test more protocols end to end, including live oracle callbacks, production token integrations and full VRF workflows. Extend EthereumJS comparisons to more inputs and failure paths.
+- [ ] Expand optimization and source-map output, interactive debugging, editor integrations, formal verification and educational material. Further language and chain support remain exploratory.
+
+<!-- BEGIN SOLIDITY CHECKLIST -->
+<details>
+<summary>Full Solidity checklist (152 features)</summary>
+
+Checked items are supported within the [documented NeoVM scope](docs/SOLIDITY_SUPPORT_MATRIX.md). Partial items have working paths and further work remains.
+
+#### A. Types
+
+- [x] `bool`
+- [x] `int8`..`int256`
+- [x] `uint8`..`uint256`
+- [x] `address`
+- [ ] **Partial** `address payable`
+- [x] `bytes1`..`bytes32`
+- [x] `bytes` (dynamic)
+- [x] `string`
+- [x] `enum`
+- [x] `struct`
+- [x] `mapping(K => V)`
+- [x] `T[]` (dynamic array)
+- [x] `T[N]` (fixed array)
+- [ ] **Unsupported** `fixed` / `ufixed`
+- [x] User-defined value types (`type X is Y`)
+- [x] `bytes.concat(...)`
+- [x] `string.concat(...)`
+- [x] Contract types (e.g., `IERC20`)
+- [x] Tuple types
+- [ ] **Partial** Function types (`function(...) internal / external`)
+
+#### B. Expressions
+
+- [x] Arithmetic (`+`, `-`, `*`, `/`, `%`)
+- [x] Comparison (`==`, `!=`, `<`, `>`, `<=`, `>=`)
+- [x] Logical (`&&`, `||`, `!`)
+- [x] Bitwise (`&`, `|`, `^`, `~`, `<<`, `>>`)
+- [x] Unary (`++`, `--`, `-`, `!`)
+- [x] Ternary (`? :`)
+- [x] Assignment (`=`, `+=`, `-=`, etc.)
+- [x] `delete`
+- [x] Tuple expressions `(a, b, c)`
+- [ ] **Partial** Tuple destructuring `(a, b) = f()`
+- [x] Type casting
+- [x] `type(X).min` / `type(X).max`
+- [x] `type(T).name`
+- [x] `type(I).interfaceId`
+- [ ] **Partial** `abi.encode(...)`
+- [ ] **Partial** `abi.encodePacked(...)`
+- [ ] **Partial** `abi.encodeWithSignature(...)`
+- [ ] **Partial** `abi.encodeWithSelector(...)`
+- [x] `abi.encodeCall(...)`
+- [x] `abi.decode(...)`
+- [x] Named function call args `f({x: 1})`
+
+#### C. Statements
+
+- [x] `if` / `else`
+- [x] `for` loop
+- [x] `while` loop
+- [x] `do...while` loop
+- [x] `break`
+- [x] `continue`
+- [x] `return`
+- [x] `emit Event(...)`
+- [x] `revert(...)`
+- [x] `revert CustomError(...)`
+- [x] Variable declaration
+- [x] Block `{ ... }`
+- [x] `unchecked { ... }`
+- [ ] **Partial** `assembly { ... }`
+- [x] `try` / `catch`
+- [x] `catch Error(string)`
+- [x] `catch Panic(uint256)`
+- [x] `catch (bytes)`
+
+#### D. Functions
+
+- [x] Regular functions
+- [x] Free functions (file-scope)
+- [x] Constructor
+- [x] `view` / `pure`
+- [ ] **Partial** `payable`
+- [x] `returns (T)`
+- [x] `returns (T1, T2, ...)`
+- [ ] **Partial** Function overloading
+- [x] `modifier`
+- [ ] **Partial** `receive()`
+- [ ] **Partial** `fallback()`
+- [x] `virtual` / `override`
+- [x] Function selectors (`.selector`)
+- [x] NatSpec comments
+
+#### E. OOP Features
+
+- [x] Single inheritance
+- [x] Multiple inheritance
+- [x] `interface`
+- [x] `abstract contract`
+- [ ] **Partial** `library`
+- [x] `using X for Y`
+- [x] User-defined operators (`using {f as +} for T`)
+- [x] `super` keyword
+- [x] `is` (inheritance)
+- [x] Constructor chaining
+- [x] Event inheritance
+- [x] Library-declared events
+
+#### F. Storage & Memory
+
+- [x] State variables
+- [x] `constant`
+- [x] `immutable`
+- [ ] **Partial** `transient` state variables
+- [x] `memory` keyword
+- [x] `storage` keyword
+- [x] `calldata` keyword
+- [x] Nested mappings
+- [x] Struct in storage
+- [x] Array `.push()` / `.pop()`
+- [x] Array `.length`
+- [x] `new bytes(n)` / `new string(n)`
+- [x] `new T[](n)`
+- [ ] **Partial** `new Contract(...)`
+- [ ] **Partial** `new X{salt: s}()` (CREATE2)
+
+#### G. Error Handling
+
+- [x] `require(condition)`
+- [x] `require(condition, "msg")`
+- [x] `require(condition, CustomError(...))`
+- [x] `assert(condition)`
+- [x] `revert()`
+- [x] `revert("message")`
+- [x] `revert CustomError(...)`
+- [x] Custom error definitions (`error X(...)`)
+- [x] `try` / `catch`
+- [x] `try` with return binding
+- [x] Multiple catch clauses
+
+#### H. EVM-Specific Features (with Neo Alternatives)
+
+- [x] `msg.sender`
+- [ ] **Partial** `msg.value`
+- [ ] **Partial** `msg.data`
+- [ ] **Partial** `msg.sig`
+- [x] `block.timestamp`
+- [x] `block.number`
+- [x] `block.slotnum` (Solidity 0.8.37+, Amsterdam)
+- [x] `block.chainid`
+- [x] `block.coinbase`
+- [x] `block.difficulty` / `block.prevrandao`
+- [x] `block.gaslimit`
+- [x] `block.basefee`
+- [ ] **Partial** `tx.origin`
+- [x] `tx.gasprice`
+- [x] `gasleft()`
+- [x] `blockhash(n)`
+- [ ] **Partial** `block.sha3`
+- [x] `keccak256(...)`
+- [x] `sha256(...)`
+- [x] `ecrecover(...)`
+- [x] `selfdestruct(addr)`
+- [ ] **Partial** `address.call(...)`
+- [ ] **Partial** `address.staticcall(...)`
+- [ ] **Blocked** `address.delegatecall(...)` / `callcode(...)`
+- [x] `address.transfer(amount)`
+- [x] `address.send(amount)`
+- [x] `address.balance`
+- [ ] **Partial** `address.code`
+- [x] `address.codehash`
+- [ ] **Partial** Ether units (`wei`, `gwei`, `ether`)
+- [x] Time units (`seconds`, `minutes`, etc.)
+- [x] `this` keyword
+- [ ] **Partial** `type(X).creationCode`
+- [ ] **Partial** `type(X).runtimeCode`
+
+#### I. ERC to NEP Protocol Mapping
+
+- [x] ERC-20 (Fungible Token)
+- [x] ERC-721 (NFT)
+- [ ] **Partial** ERC-20 `approve`/`allowance`
+- [ ] **Partial** ERC-165 `supportsInterface`
+- [ ] **Partial** ERC-4626 (Tokenized Vault)
+- [x] ERC-2981 (Royalty)
+- [ ] **Partial** `receive()` / `fallback()`
+
+</details>
+<!-- END SOLIDITY CHECKLIST -->
 
 ## 🚀 Quick Start
 
@@ -155,11 +380,7 @@ bash examples/test_neoxp_new_showcases_smoke.sh
 
 ### Famous-Contract Compilation Coverage
 
-`neo-solc` compiles the real-world Solidity ecosystem — validated against
-~600 famous contracts (with full dependency trees) at **~87% end-to-end
-compilation**. It handles the hardest material in the ecosystem: snarkjs /
-PLONK zero-knowledge verifiers, MakerDAO's assembly `Vat`, Gnosis Safe, and
-the full Uniswap V4 + Permit2 stack.
+The release scan compiles 91 of 92 [pinned upstream entries](third_party/famous-contracts/README.md) with imports. The separate [OpenZeppelin scan](docs/solidity/openzeppelin-compatibility.md) validates both NEF files and manifests for 603 sources. The table below describes the smaller set of standalone samples.
 
 | Category | Representative contracts | Samples |
 | --- | --- | --- |
@@ -169,9 +390,6 @@ the full Uniswap V4 + Permit2 stack.
 | **GameFi & staking** | Synthetix StakingRewards, MasterChef, game items, vesting | 4 |
 | **Infrastructure / DAO** | Gnosis Safe, OZ proxy/UUPS/beacon, Multicall3, Create2, Timelock, Governor | 9 |
 | **Fix-pattern reproductions** | library events, abstract-typed fields, inherited events | 3 |
-
-Aggregate ~87% (per-corpus: ZK **100%**, solmate **100%**, solady **99%**,
-Uniswap-v3 **93%**, OpenZeppelin **89%**, Aave v3 **85%**).
 
 A curated, **dependency-free** subset of **33 self-contained** real contracts
 (Solidity 0.5.x–0.8.x) lives in
@@ -298,7 +516,7 @@ Important NeoVM differences:
 | Area | Current behavior |
 | --- | --- |
 | Contract deployment | Solidity `new Child(args)` and `new Child{salt: s}(args)` deploy concrete children in the same compilation unit through Neo ContractManagement. Each child has independent storage. Use its returned Neo hash. Nonzero value and EVM address prediction are unsupported. |
-| Delegate execution | `address.delegatecall(...)` and `callcode(...)` are blocked at compile time because Neo N3 has no caller-storage execution context. |
+| Delegate execution | `address.delegatecall(...)` and `callcode(...)` emit a warning and a runtime trap by default. Strict compilation can reject them. Neo N3 has no equivalent caller-storage execution context. |
 | Value transfer | Ether-style attached value is not available; use NEP-17 callbacks and explicit GAS/NEP transfers. |
 | ABI payloads | Neo contract calls use method names and `StdLib.serialize`-style payloads, not byte-identical EVM calldata. |
 
@@ -908,72 +1126,74 @@ git push origin vX.Y.Z
 
 ### **Current Progress**
 
+See the [release checklist](#compatibility-checklist) for new capabilities and future work.
+
 #### **Core Compiler**
 
-- ✅ Solidity frontend (solang-based parser) with semantic validation
-- ✅ Multi-level optimizer (4 levels: 0-3)
-- ✅ NeoVM code generator
-- ✅ Solidity-style public state variable getters
-- ✅ Error handling and reporting
-- ✅ CLI interface with file, Standard JSON, manifest-policy, diagnostics, and analysis modes
-- ✅ Neo N3 native formats (.nef and .manifest.json)
-- ✅ Broad Solidity 0.5.x–0.8.x support (0.8.x primary); see `docs/SOLIDITY_SUPPORT_MATRIX.md` for current feature status
-- ✅ Variable handling with proper index-based storage
-- ✅ Loop control (break/continue) with context tracking
-- ✅ Function overloading support with Neo ABI name mangling for same-arity overloads
+- [x] Solidity frontend (solang-based parser) with semantic validation
+- [x] Multi-level optimizer (4 levels: 0-3)
+- [x] NeoVM code generator
+- [x] Solidity-style public state variable getters
+- [x] Error handling and reporting
+- [x] CLI interface with file, Standard JSON, manifest-policy, diagnostics, and analysis modes
+- [x] Neo N3 native formats (.nef and .manifest.json)
+- [x] Broad Solidity 0.5.x–0.8.x support (0.8.x primary); see `docs/SOLIDITY_SUPPORT_MATRIX.md` for current feature status
+- [x] Variable handling with proper index-based storage
+- [x] Loop control (break/continue) with context tracking
+- [x] Function overloading support with Neo ABI name mangling for same-arity overloads
 
 #### **Runtime Library**
 
-- ✅ EVM-compatible memory manager
-- ✅ Storage manager with Solidity layout compatibility
-- ✅ ABI encoder/decoder for basic types
-- ✅ Cryptographic library (keccak256, ecrecover, sha256)
-- ✅ Event system with Runtime.Notify integration
-- ✅ Context objects (msg, tx, block) with Neo mapping
-- ✅ External call manager (`call`/`staticcall` mappings; `delegatecall` is rejected)
-- ✅ Exception handling (try/catch with runtime guards)
-- ✅ Iterator handles for `Iterator.Next` and `Iterator.Value`
-- ✅ Per-syscall gas accounting with approximate Neo N3 costs
-- ✅ Broad documented opcode subset; unsupported opcodes are rejected explicitly
-- ✅ Oracle native-contract routing with deterministic request IDs and local price state; live callbacks require Neo-Express/TestNet validation
+- [x] EVM-compatible memory manager
+- [x] Storage manager with Solidity layout compatibility
+- [x] ABI encoder/decoder for basic types
+- [x] Cryptographic library (keccak256, ecrecover, sha256)
+- [x] Event system with Runtime.Notify integration
+- [x] Context objects (msg, tx, block) with Neo mapping
+- [x] External call manager (`call`/`staticcall` mappings; `delegatecall` traps when invoked)
+- [x] Exception handling (try/catch with runtime guards)
+- [x] Iterator handles for `Iterator.Next` and `Iterator.Value`
+- [x] Per-syscall gas accounting with approximate Neo N3 costs
+- [x] Broad documented opcode subset; unsupported opcodes are rejected explicitly
+- [x] Oracle native-contract routing with deterministic request IDs and local price state; live callbacks require Neo-Express/TestNet validation
 
 #### **Testing**
 
-- ✅ Unit tests for runtime primitives and compiler helpers
-- ✅ Integration tests for compiler pipeline behavior
-- ✅ E2E compilation tests for all examples (80 tests)
-- ✅ Conformance test vectors (40 vectors, minimum 95.0% pass gate)
-- ✅ Neo-Express deployment smoke tests
-- ✅ Cross-platform CI/CD (Linux, macOS, Windows)
-- ✅ End-to-end contract execution tests
-- ✅ Fuzzing framework (property-based testing)
-- ✅ Reference-crate differential tests for supported crypto, arithmetic, and disassembly paths
-- 🔄 Broader EVM-vs-NeoVM differential testing (planned)
+- [x] Unit tests for runtime primitives and compiler helpers
+- [x] Integration tests for compiler pipeline behavior
+- [x] E2E compilation tests for all examples (80 tests)
+- [x] Conformance test vectors (40 vectors, minimum 95.0% pass gate)
+- [x] Neo-Express deployment smoke tests
+- [x] Cross-platform CI/CD (Linux, macOS, Windows)
+- [x] End-to-end contract execution tests
+- [x] Fuzzing framework (property-based testing)
+- [x] Reference-crate differential tests for supported crypto, arithmetic, and disassembly paths
+- [ ] Broader EVM-vs-NeoVM differential testing (planned)
 
 #### **Developer Tools**
 
-- ✅ CLI tools (neo-solc) - fully functional
-- ✅ Hardhat integration (@neo-devpack-solidity/hardhat-solc-neo)
-- ✅ Hardhat deployer (@neo-devpack-solidity/hardhat-neo-deployer)
-- ✅ Foundry adapter (@neo-devpack-solidity/neo-foundry)
-- ✅ ABI router (@neo-devpack-solidity/abi-router)
-- ✅ Shared types (@neo-devpack-solidity/types)
-- ✅ CLI tools package (@neo-devpack-solidity/cli-tools)
-- ✅ Debug/source-map type support for downstream tooling
-- ✅ Network configurations for Neo TestNet/MainNet
-- ✅ Artifact management
-- 🔄 Standalone CLI source-map/debug artifact emission and interactive debugger integration (planned)
+- [x] CLI tools (neo-solc) - fully functional
+- [x] Hardhat integration (@neo-devpack-solidity/hardhat-solc-neo)
+- [x] Hardhat deployer (@neo-devpack-solidity/hardhat-neo-deployer)
+- [x] Foundry adapter (@neo-devpack-solidity/neo-foundry)
+- [x] ABI router (@neo-devpack-solidity/abi-router)
+- [x] Shared types (@neo-devpack-solidity/types)
+- [x] CLI tools package (@neo-devpack-solidity/cli-tools)
+- [x] Debug/source-map type support for downstream tooling
+- [x] Network configurations for Neo TestNet/MainNet
+- [x] Artifact management
+- [ ] Standalone CLI source-map/debug artifact emission and interactive debugger integration (planned)
 
 #### **Documentation**
 
-- ✅ Comprehensive README with examples
-- ✅ Architecture documentation (docs/ARCHITECTURE.md)
-- ✅ Runtime specification (docs/RUNTIME_SPEC.md)
-- ✅ NeoVM parity TODO list (docs/NEO_VM_PARITY_TODO.md)
-- ✅ Solidity support matrix (docs/SOLIDITY_SUPPORT_MATRIX.md)
-- ✅ Error reference (docs/ERROR_REFERENCE.md)
-- ✅ Security best practices
-- 🔄 Video tutorials and workshops (planned)
+- [x] Comprehensive README with examples
+- [x] Architecture documentation (docs/ARCHITECTURE.md)
+- [x] Runtime specification (docs/RUNTIME_SPEC.md)
+- [x] NeoVM parity TODO list (docs/NEO_VM_PARITY_TODO.md)
+- [x] Solidity support matrix (docs/SOLIDITY_SUPPORT_MATRIX.md)
+- [x] Error reference (docs/ERROR_REFERENCE.md)
+- [x] Security best practices
+- [ ] Video tutorials and workshops (planned)
 
 ### **📈 Metrics & Statistics**
 
@@ -1002,7 +1222,7 @@ The compiler is intended for production-oriented use, but please note:
 | ------------------------ | ------- | ------------------------------------------------------------------------------- |
 | **Oracle Integration**   | Partial | Embedded runtime records requests and price state, but does not contact oracle nodes or deliver live callbacks |
 | **Fuzzing Framework**    | ✅ Done | Property-based tests plus 11 cargo-fuzz targets                                 |
-| **Differential Testing** | Partial | Reference-crate differential tests exist; broader EVM-vs-NeoVM differential testing remains planned |
+| **Differential Testing** | Partial | Selected Neo N3 scenarios are compared with EthereumJS. Wider protocol coverage remains planned |
 | **IDE Debugging**        | Planned | Interactive debugging tools not yet implemented                                 |
 
 Note on intrinsic devpack libraries (`Runtime`, `Storage`, `Syscalls`, `NativeCalls`, `Neo`, `abi`):
@@ -1010,38 +1230,6 @@ they are compiler intrinsics. Their Solidity source may include overloaded/inter
 for tooling ergonomics; the compiler lowers supported members directly to Neo syscalls/native calls.
 
 **Recommendation:** For MainNet deployment, thoroughly test your contracts on Neo N3 TestNet first.
-
-### **🚀 Roadmap**
-
-#### **Phase 1: Core Stability (Q1 2024)** ✅
-
-- ✅ Complete compiler implementation
-- ✅ Runtime library with EVM compatibility
-- ✅ Basic tooling and CLI interface
-- ✅ Comprehensive testing framework
-
-#### **Phase 2: Developer Experience (Q2 2024)** ✅
-
-- ✅ Hardhat and Foundry integration
-- ✅ Source-map/debug internals for downstream tooling
-- ✅ Performance optimization
-- ✅ Security analysis features
-
-#### **Phase 3: Production Deployment (Q3 2024)** ✅
-
-- ✅ Audit-ready codebase
-- ✅ Performance benchmarking
-- ✅ Community testing and feedback
-- ✅ MainNet deployment support
-
-#### **Phase 4: Ecosystem Growth (2025-2026)** 🔄
-
-- 🔄 Additional language support (Vyper)
-- 🔄 Advanced optimization passes
-- 🔄 IDE integrations (VS Code, IntelliJ)
-- 🔄 Educational resources and workshops
-- 📋 Formal verification tools
-- 📋 Multi-chain support
 
 ## 🏆 **Examples Gallery**
 
