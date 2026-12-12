@@ -825,7 +825,7 @@
       "sourceRefs": [
         "docs/SOLIDITY_SUPPORT_MATRIX.md"
       ],
-      "notes": "Yul subset lowering: mstore/mstore8/mload/return/revert/keccak256/sload/sstore/tstore/tload/returndata* arithmetic/bitwise/compare/control-flow (if/for/switch/break/continue) plus caller/callvalue/calldatasize/calldatacopy/log0-log4, environment/block/tx accessors (number/timestamp/gas/chainid/basefee/gaslimit/gasprice/origin/blockhash/selfbalance/balance/extcodesize/extcodehash/extcodecopy/coinbase/difficulty/prevrandao/stop/invalid/selfdestruct), arithmetic/shift/sign-extend (exp/addmod/mulmod/signextend/sar/slt/sgt), mcopy; unsupported EVM-only operations warn and emit no assembly logic for that block",
+      "notes": "Yul supports local functions, recursion, multiple results and leave. The supported subset includes mstore/mstore8/mload/return/revert/keccak256/sload/sstore/tstore/tload/returndata* arithmetic/bitwise/compare/control-flow (if/for/switch/break/continue) plus caller/callvalue/calldatasize/calldatacopy/log0-log4, environment/block/tx accessors (number/timestamp/gas/chainid/basefee/gaslimit/gasprice/origin/blockhash/selfbalance/balance/extcodesize/extcodehash/extcodecopy/coinbase/difficulty/prevrandao/stop/invalid/selfdestruct), arithmetic/shift/sign-extend (exp/addmod/mulmod/signextend/sar/slt/sgt), mcopy; unsupported EVM-only operations warn and emit no assembly logic for that block",
       "compileStatus": "approximate",
       "runtimeStatus": "approximate",
       "strictCompileStatus": "approximate"

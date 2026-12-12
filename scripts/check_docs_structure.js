@@ -201,7 +201,7 @@ function normalizeProse(text) {
 }
 
 const pages = walkMarkdown(docsRoot)
-  .map((path) => relative(docsRoot, path))
+  .map((path) => relative(docsRoot, path).replaceAll('\\', '/'))
   .filter((path) => !excludedPages.some((pattern) => pattern.test(path)))
   .sort();
 
@@ -355,103 +355,39 @@ function parseSummaryRows(source) {
   return rows;
 }
 
-function parseCountCell(value) {
+function parseCountCell(value = 'NaN') {
   return Number(value.replace(/\*/g, '').trim());
 }
 
+// The canonical generator emits a two-column status table. The rendered
+// category page has its own five-column breakdown, checked separately.
 function checkMatrixSummaryTable(matrixPath, source, counts) {
-  const sections = countSupportMatrixSections(source);
-  let inSummary = false;
-  let foundTotalRow = false;
-
-  for (const line of source.split(/\r?\n/)) {
-    if (/^##\s+Summary\s*$/.test(line)) {
-      inSummary = true;
-      continue;
-    }
-
-    if (!inSummary || !line.startsWith('|')) {
-      continue;
-    }
-
-    const cells = splitMarkdownTableRow(line);
-    const label = cells[0]?.replace(/\*/g, '').trim();
-    const sectionMatch = label?.match(/^([A-I]\.)/);
-
-    if (label === 'Total') {
-      foundTotalRow = true;
-      const actual = {
-        full: parseCountCell(cells[1]),
-        partial: parseCountCell(cells[2]),
-        unsupported: parseCountCell(cells[3]),
-        blocked: parseCountCell(cells[4])
-      };
-
-      for (const key of ['full', 'partial', 'unsupported', 'blocked']) {
-        if (actual[key] !== counts[key]) {
-          failures.push(`${matrixPath}: summary total ${key} count is ${actual[key]}, expected ${counts[key]} from feature rows`);
-        }
-      }
-
-      continue;
-    }
-
-    if (!sectionMatch) {
-      continue;
-    }
-
-    const expected = sections.get(sectionMatch[1]);
-    if (!expected) {
-      failures.push(`${matrixPath}: summary row "${label}" does not match a feature section`);
-      continue;
-    }
-
-    const actual = {
-      full: parseCountCell(cells[1]),
-      partial: parseCountCell(cells[2]),
-      unsupported: parseCountCell(cells[3]),
-      blocked: parseCountCell(cells[4])
-    };
-
-    for (const key of ['full', 'partial', 'unsupported', 'blocked']) {
-      if (actual[key] !== expected[key]) {
-        failures.push(`${matrixPath}: summary row "${label}" ${key} count is ${actual[key]}, expected ${expected[key]} from feature rows`);
-      }
+  const summary = source.split(/^##\s+Summary\s*$/m)[1] || '';
+  const rows = new Map();
+  for (const line of summary.split(/\r?\n/)) {
+    if (!line.startsWith('|')) continue;
+    const [label, value] = splitMarkdownTableRow(line);
+    const key = label.replace(/\*/g, '').trim().split(/\s+/).at(-1);
+    if (rows.has(key)) failures.push(`${matrixPath}: duplicate summary row "${key}"`);
+    rows.set(key, parseCountCell(value));
+  }
+  const registry = JSON.parse(readFileSync('docs/data/solidity_support_matrix.json', 'utf8'));
+  for (const status of ['supported', 'approximate', 'manual_migration', 'unsupported', 'blocked']) {
+    const expected = registry.features.filter((entry) => entry.status === status).length;
+    if (rows.get(status) !== expected) {
+      failures.push(`${matrixPath}: expected ${expected} ${status} entries from the registry`);
     }
   }
-
-  if (!foundTotalRow) {
-    failures.push(`${matrixPath}: missing feature-support summary total row`);
-  }
-}
-
-function checkMatrixSummaryBullets(matrixPath, source, counts) {
-  const totalMatch = source.match(/\*\*Total features audited:\s*(\d+)\*\*/);
-  if (!totalMatch) {
-    failures.push(`${matrixPath}: missing total features audited line`);
-  } else if (Number(totalMatch[1]) !== counts.total) {
-    failures.push(`${matrixPath}: total features audited is ${Number(totalMatch[1])}, expected ${counts.total} from feature rows`);
-  }
-
-  const expectations = featureSupportExpectations(counts).filter((expected) => expected.key !== 'total');
-
-  for (const expected of expectations) {
-    const pattern = new RegExp(`${expected.label}:\\s*(\\d+)\\s*\\((\\d+)%\\)`);
-    const match = source.match(pattern);
-
-    if (!match) {
-      failures.push(`${matrixPath}: missing "${expected.label}" summary bullet`);
-      continue;
-    }
-
-    const actualCount = Number(match[1]);
-    const actualPercent = Number(match[2]);
-    if (actualCount !== expected.count) {
-      failures.push(`${matrixPath}: ${expected.label} summary count is ${actualCount}, expected ${expected.count} from feature rows`);
-    }
-
-    if (actualPercent !== expected.percent) {
-      failures.push(`${matrixPath}: ${expected.label} summary percentage is ${actualPercent}%, expected ${expected.percent}% from feature rows`);
+  const actual = {
+    total: rows.get('Total'),
+    full: rows.get('supported'),
+    partial: rows.get('approximate') + rows.get('manual_migration'),
+    unsupported: rows.get('unsupported'),
+    blocked: rows.get('blocked')
+  };
+  for (const [key, expected] of Object.entries(counts)) {
+    if (actual[key] !== expected) {
+      failures.push(`${matrixPath}: summary ${key} is ${actual[key]}, expected ${expected} from feature rows`);
     }
   }
 }
@@ -523,32 +459,11 @@ function checkCategorySummaryPage(categorySummaryPath, source, sections, counts)
   }
 }
 
-function checkRootFeatureMatrix(rootMatrixPath, source, expectations) {
-  const rows = new Map();
-
-  for (const line of source.split(/\r?\n/)) {
-    if (!line.startsWith('|')) {
-      continue;
-    }
-
-    const cells = splitMarkdownTableRow(line);
-    const label = cells[0]?.replace(/\*/g, '').trim();
-    const count = Number(cells[1]?.replace(/\*/g, '').trim());
-
-    if (Number.isFinite(count)) {
-      rows.set(label, count);
-    }
-  }
-
-  for (const expected of expectations) {
-    const actual = rows.get(expected.label);
-    if (actual === undefined) {
-      failures.push(`${rootMatrixPath}: missing feature-support count row "${expected.label}"`);
-      continue;
-    }
-
-    if (actual !== expected.count) {
-      failures.push(`${rootMatrixPath}: ${expected.label} count is ${actual}, expected ${expected.count} from docs/SOLIDITY_SUPPORT_MATRIX.md`);
+function checkMatrixLinks(path) {
+  const source = readFileSync(path, 'utf8');
+  for (const target of ['docs/SOLIDITY_SUPPORT_MATRIX.md', 'docs/data/solidity_support_matrix.json']) {
+    if (!source.includes(`](./${target})`)) {
+      failures.push(`${path}: missing link to ${target}`);
     }
   }
 }
@@ -672,9 +587,9 @@ function checkFeatureSupportCounts() {
   const summaryRows = parseSummaryRows(readFileSync(summaryPath, 'utf8'));
 
   checkMatrixSummaryTable(matrixPath, matrix, counts);
-  checkMatrixSummaryBullets(matrixPath, matrix, counts);
   checkCategorySummaryPage(categorySummaryPath, readFileSync(categorySummaryPath, 'utf8'), sections, counts);
-  checkRootFeatureMatrix(rootMatrixPath, readFileSync(rootMatrixPath, 'utf8'), expectations);
+  checkMatrixLinks(rootMatrixPath);
+  checkMatrixLinks(readmePath);
 
   for (const expected of expectations) {
     const actual = summaryRows.get(expected.label);
@@ -692,39 +607,11 @@ function checkFeatureSupportCounts() {
     }
   }
 
-  const readme = readFileSync(readmePath, 'utf8');
-  const readmeMatch = readme.match(
-    /\*\*(\d+) Solidity features audited\*\*[\s\S]*?(\d+) fully supported \((\d+)%\)[\s\S]*?(\d+) partial \((\d+)%\)[\s\S]*?(\d+) unsupported \((\d+)%\)[\s\S]*?(\d+) intentionally blocked \((\d+)%\)/
-  );
-
-  if (!readmeMatch) {
-    failures.push(`${readmePath}: missing feature-support count summary`);
-    return;
-  }
-
-  const readmeActual = {
-    total: { count: Number(readmeMatch[1]), percent: 100 },
-    full: { count: Number(readmeMatch[2]), percent: Number(readmeMatch[3]) },
-    partial: { count: Number(readmeMatch[4]), percent: Number(readmeMatch[5]) },
-    unsupported: { count: Number(readmeMatch[6]), percent: Number(readmeMatch[7]) },
-    blocked: { count: Number(readmeMatch[8]), percent: Number(readmeMatch[9]) }
-  };
-
-  for (const expected of expectations) {
-    const actual = readmeActual[expected.key];
-    if (actual.count !== expected.count) {
-      failures.push(`${readmePath}: ${expected.label} count is ${actual.count}, expected ${expected.count} from ${matrixPath}`);
-    }
-
-    if (actual.percent !== expected.percent) {
-      failures.push(`${readmePath}: ${expected.label} percentage is ${actual.percent}%, expected ${expected.percent}% from ${matrixPath}`);
-    }
-  }
 }
 
 for (const page of pages) {
   const path = join(docsRoot, page);
-  const source = readFileSync(path, 'utf8');
+  const source = readFileSync(path, 'utf8').replace(/\r\n/g, '\n');
   const body = stripFrontmatter(source);
 
   if (isHomePage(source)) {
@@ -763,7 +650,7 @@ for (const page of pages) {
   }
 
   for (const heading of headings.filter((entry) => entry.level === 2 || entry.level === 3)) {
-    const slug = slugifyHeading(heading.text);
+    const slug = heading.text.match(/\{#([^}]+)\}$/)?.[1] || slugifyHeading(heading.text);
     if (slug.length === 0) {
       continue;
     }

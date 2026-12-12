@@ -8,9 +8,8 @@ In mainline Ethereum Solidity, the compiler has transitioned from a direct stack
 Neo DevPack for Solidity uses its own custom Intermediate Representation (IR), which is specifically designed for the stack-based, non-linear architecture of the Neo Virtual Machine.
 :::
 
-Because NeoVM relies heavily on high-level `StackItem` objects (`Array`, `Map`, `ByteArray`) rather than linear byte manipulation, standard Yul cannot be cleanly compiled to Neo.
+The compiler lowers [supported inline Yul](/additional-material/yul) alongside Solidity expressions. NeoIR models structured values such as arrays and maps directly, and uses byte buffers for low-level memory operations.
 
-Instead, Neo DevPack for Solidity's compilation pipeline works as follows:
 1. **Frontend:** Parses standard Solidity 0.8.x syntax into an AST using `solang-parser`.
 2. **Semantic Analysis:** Builds a fully resolved type graph and validates EVM constraints.
 3. **Neo IR Generation:** Lowers the AST into Neo DevPack for Solidity IR, mapping EVM concepts (like mappings or struct memory) into Neo operations (like `SHA256` key derivation or `NEWARRAY`).

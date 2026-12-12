@@ -45,6 +45,9 @@ subset for common library patterns: Yul locals and assignments, reads from
 Solidity constants, locals and parameters, big-endian `byte`, bounded `mstore`/`mload`/`return`, transient
 `tstore`/`tload`, `returndatasize`, guarded `returndatacopy`, arithmetic,
 bitwise, shift, comparison helpers, and simple nested control flow.
+[Local Yul functions](../../additional-material/yul.md) support forward references,
+recursive calls, tuple results and `leave`. They share assembly memory with
+their caller and remain private to the generated script.
 [OpenZeppelin compatibility](../openzeppelin-compatibility.md) describes
 the supported typed buffer, array cursor and storage length patterns.
 Skipped blocks include the enclosing function name in the diagnostic. EVM-only

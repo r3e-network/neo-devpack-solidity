@@ -1,47 +1,46 @@
-# Yul
+# Inline Yul on Neo N3
 
-Yul (previously also called JULIA or IULIA) is an intermediate language that can be compiled to bytecode for different backends. 
+`neo-solc` parses inline `assembly { ... }` in Solidity and lowers the supported operations to NeoIR. The compiler uses NeoIR for optimization and NeoVM code generation. The CLI accepts Solidity source files. Standalone Yul files and the Ethereum Yul optimizer are outside this pipeline.
 
-::: tip 💡 NeoVM Difference
-In Ethereum, standard Solidity compiles down to Yul, which is then lowered into EVM bytecode. **Neo DevPack for Solidity does not use Yul.**
+## Local functions
 
-Because NeoVM relies heavily on high-level `StackItem` objects (`Array`, `Map`, `ByteArray`) rather than linear byte manipulation, standard Yul cannot be cleanly compiled to Neo. Instead, Neo DevPack for Solidity uses its own custom Intermediate Representation (NeoIR) specifically designed for the stack-based, non-linear architecture of the Neo Virtual Machine.
-:::
+The following contract returns 72. It calls a function before its definition and assigns both results in a single operation.
 
-## Motivation and High-level Description
+```solidity
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.24;
 
-Yul was designed to be highly readable, even if the control flow is complex, and to serve as a common denominator for compiling Solidity to EVM and eWASM. 
-
-In Neo DevPack for Solidity, the intermediate representation (NeoIR) serves a similar purpose:
-1. It decouples the frontend parsing (`solang-parser`) from the backend NeoVM code generator.
-2. It allows for advanced, backend-independent optimization passes (like constant folding and dead code elimination) before committing to specific NeoVM opcodes.
-3. It maps complex Solidity features (like `mapping` storage logic) into deterministic, structured operations (`SHA256` key derivation and `System.Storage.Get`).
-
-## Simple Example
-
-A simple example of how Neo DevPack for Solidity represents a storage read internally (instead of Yul):
-
-```rust
-// Neo DevPack for Solidity IR for reading a mapping
-LoadMappingElement {
-    state_index: 0, 
-    key_types: [Address],
-    element_type: Integer
+contract Pair {
+    function run() external pure returns (uint256 n) {
+        assembly {
+            let a, b := flip(2, 7)
+            function flip(x, y) -> first, second {
+                first := y
+                second := x
+            }
+            n := add(mul(10, a), b)
+        }
+    }
 }
 ```
 
-This structured IR node directly instructs the NeoVM code generator to construct the appropriate `SHA256` hashing payload and invoke the `System.Storage.Get` syscall, bypassing the need for low-level memory offset management.
+The compiler emits each reachable local function as a private NeoVM routine. Its name stays out of the manifest ABI. Calls can be recursive or mutually recursive and remain subject to NeoVM execution limits.
 
-## Stand-Alone Usage
+- Arguments evaluate from right to left. A tuple assignment evaluates the call once.
+- Each invocation has separate parameters, locals and zero-initialized result variables. A function can call visible functions and use supported constants. Pass caller variables as arguments.
+- `leave` returns the current result variables to the caller. A Yul `return(offset, size)` exits the enclosing Solidity routine, even when used inside a nested call. `revert` faults the invocation.
+- The caller and its helpers share the same assembly memory buffer. The ordinary 256-byte scratch buffer starts with the free memory pointer at `0x80`. Recognized byte-array and cursor patterns have separate lowering paths. General EVM memory growth and sharing scratch addresses across independent assembly blocks are unsupported.
 
-Unlike Yul, the Neo DevPack for Solidity IR is an internal compiler structure and is not currently intended for stand-alone usage or external text-based compilation. It exists purely within the memory of the `neo-solc` compilation pipeline.
+## Checking a port
 
-If you wish to view the generated NeoVM opcodes before they are serialized into a `.nef` binary, you can use the assembly output format:
+Use `--json-warnings` to inspect compiler diagnostics. A warning containing `inline assembly block compiled as no-op` means the entire block was skipped, including any supported operations it contained. An unsupported operation inside a reachable helper also triggers this fallback. Uncalled helper bodies are omitted.
+
+To fail the build on validation warnings, including skipped assembly blocks, run the following command. This flag also promotes unrelated validation warnings.
 
 ```bash
-neo-solc MyContract.sol -f assembly
+neo-solc Pair.sol -O2 --Werror VALIDATION_WARNING -o Pair
 ```
 
-## Yul Optimizer
+Generating a NEF does not establish equivalence with Ethereum. In particular, the BN254 precompiles used by the bundled Plonk and Semaphore verifiers remain unsupported. Check the [Solidity support matrix](/solidity/feature-support) and compare representative calls on Neo Express with the original Solidity implementation.
 
-Because Neo DevPack for Solidity does not use Yul, it does not use the standard Solidity Yul Optimizer. Instead, the `neo-solc` compiler contains a custom optimizer (accessible via the `-O` flags) that operates directly on the NeoIR. See [The Optimizer](/internals/the-optimizer) for more details on these passes.
+The regression fixture in `tests/fixtures/solidity_compat/YulFunctions.sol` shares expected results across EthereumJS, the Rust runtime and Neo Express.
