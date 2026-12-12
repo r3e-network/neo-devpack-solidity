@@ -271,3 +271,44 @@ fn unsupported_construct_variant_is_loud() {
         "UnsupportedConstruct must be a hard error so silent drops are impossible"
     );
 }
+
+#[test]
+fn common_pragma_version_selects_the_latest_compatible_semantics() {
+    use crate::frontend::SolidityDialect::*;
+    for (directives, expected) in [
+        ("", Modern),
+        ("pragma solidity =0.5.16;", V05),
+        ("pragma solidity >=0.4.22 <0.6;", V05),
+        ("pragma solidity ^0.6.12;", V06),
+        ("pragma solidity 0.8.12;", Early08),
+        ("pragma solidity ^0.7.0 || ^0.8.20;", Modern),
+        (
+            "pragma solidity ^0.7.0 || ^0.8.20; pragma solidity <0.8.0;",
+            V07,
+        ),
+        ("pragma solidity >=0.5.0; pragma solidity >=0.7.0;", Modern),
+    ] {
+        let text = format!("{directives} contract C {{}}");
+        assert_eq!(
+            parse_source(&text).unwrap()[0].dialect,
+            expected,
+            "{directives}"
+        );
+    }
+    for directives in [
+        "pragma solidity 0.7.7;",
+        "pragma solidity 0.5.18;",
+        "pragma solidity 0.8.39;",
+        "pragma solidity ^0.7.0; pragma solidity ^0.8.0;",
+        "pragma solidity 0.7.5; pragma solidity 0.7.6;",
+    ] {
+        let text = format!("{directives} contract C {{}}");
+        assert!(
+            matches!(
+                parse_source(&text),
+                Err(FrontendError::UnsupportedVersion(_))
+            ),
+            "{directives}"
+        );
+    }
+}

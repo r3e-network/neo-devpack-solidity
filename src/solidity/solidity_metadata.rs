@@ -193,6 +193,8 @@ pub struct SelectorRegistry {
 
 #[derive(Debug, Clone)]
 pub struct ContractMetadata {
+    /// Effective Solidity source semantics, including legacy arithmetic.
+    pub dialect: crate::frontend::SolidityDialect,
     pub name: String,
     pub is_abstract: bool,
     /// Whether this contract was declared as an `interface`.

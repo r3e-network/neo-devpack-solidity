@@ -439,7 +439,7 @@ impl Module {
             Function::from_metadata_with_warnings(
                 method,
                 plan,
-                &metadata.name,
+                metadata,
                 &metadata.state_variables,
                 &state_index_map,
                 &state_types,
@@ -511,7 +511,7 @@ impl Module {
 
             match build_deploy_function_with_warnings(
                 deploy_metadata,
-                &metadata.name,
+                metadata,
                 &constructors,
                 &metadata.state_variables,
                 &state_index_map,

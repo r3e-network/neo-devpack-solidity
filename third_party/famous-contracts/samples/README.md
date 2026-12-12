@@ -5,7 +5,9 @@ projects, vendored **solely as compile-conformance samples** for the
 Solidity→NeoVM compiler (`neo-solc`). Each file compiles **hermetically**
 (no include paths / no external dependencies — any small imports were
 inlined) and is exercised by `tests/famous_samples_compile.rs`, which
-asserts every sample still compiles.
+asserts every sample emits NEF and manifest files at both `-O0` and `-O2`.
+See [legacy compatibility](../../../docs/solidity/legacy-compatibility.md)
+for the separate Neo Express deployment checks and remaining limitations.
 
 These are third-party works included under their own licenses (see the
 `SPDX-License-Identifier` header preserved in each file); they are not part

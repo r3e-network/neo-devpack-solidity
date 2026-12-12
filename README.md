@@ -112,6 +112,7 @@ make test-deploy-smoke-full
 
 For reproducible scans of **unmodified OpenZeppelin 5.4.0 and 5.6.1 sources**, see
 [OpenZeppelin compatibility and local chain checks](docs/solidity/openzeppelin-compatibility.md).
+For older projects, see [pragma selection, arithmetic and legacy contract checks](docs/solidity/legacy-compatibility.md).
 
 To demonstrate compiler capability on widely used upstream contracts (OpenZeppelin, Aave, Safe, Uniswap, Chainlink), run:
 

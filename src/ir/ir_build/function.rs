@@ -6,7 +6,7 @@ impl Function {
     pub(crate) fn from_metadata_with_warnings(
         metadata: &FunctionMetadata,
         forwarding: &mut ForwardingPlan,
-        current_contract_name: &str,
+        contract: &ContractMetadata,
         state_variables: &[StateVariableMetadata],
         state_index_map: &HashMap<String, usize>,
         state_types: &[ValueType],
@@ -60,7 +60,7 @@ impl Function {
         );
         let mut ctx = LoweringContext::new(
             &metadata.name,
-            current_contract_name,
+            &contract.name,
             metadata.selector,
             metadata.state_mutability.is_safe(),
             is_externally_callable,
@@ -95,6 +95,7 @@ impl Function {
             using_operator_bindings,
         );
 
+        ctx.dialect = contract.dialect;
         ctx.forwarding = Some(forwarding);
         ctx.using_libraries = using_libraries;
         for (index, param) in metadata.parameters.iter().enumerate() {

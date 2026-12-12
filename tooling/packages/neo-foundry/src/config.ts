@@ -3,7 +3,7 @@ import path from "path";
 import {
   NeoDevpackSolidityConfig,
   NeoNetworkConfig,
-  MIN_SUPPORTED_SOLIDITY_VERSION,
+  DEFAULT_SOLIDITY_VERSION,
   SUPPORTED_SOLIDITY_RANGE,
   isSupportedSolidityVersion,
 } from "@neo-devpack-solidity/types";
@@ -82,7 +82,7 @@ export const DEFAULT_NEO_FOUNDRY_CONFIG: NeoFoundryConfig = {
       libs: ["lib"],
       remappings: [],
       neoSolc: {
-        version: MIN_SUPPORTED_SOLIDITY_VERSION,
+        version: DEFAULT_SOLIDITY_VERSION,
         optimizer: {
           enabled: true,
           runs: 200

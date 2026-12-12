@@ -284,6 +284,7 @@ pub(crate) fn convert_contract(
     }
 
     ContractIR {
+        dialect: SolidityDialect::default(),
         name,
         kind,
         bases,

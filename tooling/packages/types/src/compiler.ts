@@ -1,43 +1,25 @@
-/**
- * Supported Solidity version range for the Neo DevPack for Solidity compiler.
- * Keep this in sync with the Rust compiler (`src/frontend/frontend_parse/semver.rs`).
- */
-export const SUPPORTED_SOLIDITY_RANGE = ">=0.8.19 <0.8.39";
+import { maxSatisfying } from "semver";
 
-/** Minimum supported Solidity version (inclusive). */
-export const MIN_SUPPORTED_SOLIDITY_VERSION = "0.8.19";
-
-/** Maximum excluded Solidity version (exclusive). Aligned to Solidity 0.8.38 (latest). */
+/** Source versions accepted by neo-solc, including legacy compatibility. */
+export const SUPPORTED_SOLIDITY_RANGE = ">=0.5.0 <0.8.39";
+export const MIN_SUPPORTED_SOLIDITY_VERSION = "0.5.0";
 export const MAX_EXCLUDED_SOLIDITY_VERSION = "0.8.39";
 
-/**
- * Validate that a Solidity version falls within the supported range.
- * Accepts plain versions ("0.8.19"), caret ranges ("^0.8.19"), or full range strings.
- */
-export function isSupportedSolidityVersion(version: string): boolean {
-  const match = version.match(/(\d+\.\d+\.\d+)/);
-  if (!match) {
-    return false;
-  }
-  const v = match[1];
-  return (
-    compareSemver(v, MIN_SUPPORTED_SOLIDITY_VERSION) >= 0 &&
-    compareSemver(v, MAX_EXCLUDED_SOLIDITY_VERSION) < 0
-  );
-}
+/** New templates and project configuration continue to use checked arithmetic. */
+export const DEFAULT_SOLIDITY_VERSION = "0.8.19";
 
-function compareSemver(a: string, b: string): number {
-  const parse = (v: string) => v.split(".").map((n) => parseInt(n, 10));
-  const pa = parse(a);
-  const pb = parse(b);
-  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
-    const na = pa[i] ?? 0;
-    const nb = pb[i] ?? 0;
-    if (na !== nb) {
-      return na - nb;
-    }
-  }
-  return 0;
+// Keep aligned with candidate_versions in src/frontend/frontend_parse/semver.rs.
+const compilerVersions = [17, 12, 6, 38].flatMap((last, index) =>
+  Array.from({ length: last + 1 }, (_, patch) => `0.${index + 5}.${patch}`),
+);
+
+/** Check actual releases, including ranges with multiple alternatives. */
+export function isSupportedSolidityVersion(version: string): boolean {
+  const spec = version.trim();
+  return (
+    spec.split("||").every((branch) => branch.trim().length > 0) &&
+    maxSatisfying(compilerVersions, spec) !== null
+  );
 }
 
 /**

@@ -8,10 +8,10 @@
 /// consumed inside this crate; `MIN_SUPPORTED_SOLIDITY_VERSION` and
 /// `MAX_EXCLUDED_SOLIDITY_VERSION` are used for the actual range checks.
 #[allow(dead_code)]
-pub const SUPPORTED_SOLIDITY_RANGE: &str = ">=0.8.19 <0.8.39";
+pub const SUPPORTED_SOLIDITY_RANGE: &str = ">=0.5.0 <0.8.39";
 
 /// Minimum supported Solidity version (inclusive).
-pub const MIN_SUPPORTED_SOLIDITY_VERSION: &str = "0.8.19";
+pub const MIN_SUPPORTED_SOLIDITY_VERSION: &str = "0.5.0";
 
 /// Maximum excluded Solidity version (exclusive).
 ///
@@ -250,12 +250,26 @@ pub(crate) fn parse_plain_version(raw: &str) -> Option<Version> {
     })
 }
 
-pub(crate) fn intersects_supported_neo_range(lower: Bound, upper: Bound) -> bool {
+/// Concrete compiler releases are used to intersect all source pragmas.
+/// A synthetic version such as 0.7.99 must not select wrapping arithmetic.
+pub(crate) fn candidate_versions() -> Vec<Version> {
     let min = parse_plain_version(MIN_SUPPORTED_SOLIDITY_VERSION)
         .expect("MIN_SUPPORTED_SOLIDITY_VERSION must be valid");
     let max = parse_plain_version(MAX_EXCLUDED_SOLIDITY_VERSION)
         .expect("MAX_EXCLUDED_SOLIDITY_VERSION must be valid");
-    intersects_semver_window(lower, upper, min, max)
+    let mut versions = Vec::new();
+    for (minor, last) in [(5, 17), (6, 12), (7, 6), (8, max.patch.saturating_sub(1))] {
+        versions.extend(
+            (0..=last)
+                .map(|patch| Version {
+                    major: 0,
+                    minor,
+                    patch,
+                })
+                .filter(|v| *v >= min && *v < max),
+        );
+    }
+    versions
 }
 
 pub(crate) fn intersects_semver_window(

@@ -50,6 +50,7 @@ fn contract_output_prefix_ignores_dots_in_parent_directories() {
 #[test]
 fn storage_map_assigns_slots_and_names() {
     let metadata = ContractMetadata {
+        dialect: Default::default(),
         name: "StorageExample".to_string(),
         is_abstract: false,
         is_interface: false,
@@ -188,6 +189,7 @@ fn standard_abi_includes_constructor_and_event() {
     };
 
     let metadata = ContractMetadata {
+        dialect: Default::default(),
         name: "Token".to_string(),
         is_abstract: false,
         is_interface: false,

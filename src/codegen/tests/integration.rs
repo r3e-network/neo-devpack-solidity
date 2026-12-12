@@ -199,6 +199,7 @@ fn static_custom_error_revert_skips_pseudo_native_abi_encode() {
 fn empty_contract_emits_ret_instruction() {
     // No functions other than constructors -> should produce a single RET (0x40)
     let mut metadata = ContractMetadata {
+        dialect: Default::default(),
         name: "Empty".to_string(),
         is_abstract: false,
         is_interface: false,
@@ -254,6 +255,7 @@ fn empty_contract_emits_ret_instruction() {
 #[test]
 fn call_fixups_patch_offsets() {
     let mut metadata = ContractMetadata {
+        dialect: Default::default(),
         name: "Callers".to_string(),
         is_abstract: false,
         is_interface: false,

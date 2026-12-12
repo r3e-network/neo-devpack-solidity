@@ -10,6 +10,7 @@ fn method_identifiers_include_selectors() {
     };
 
     let metadata = ContractMetadata {
+        dialect: Default::default(),
         name: "Test".to_string(),
         is_abstract: false,
             is_interface: false,

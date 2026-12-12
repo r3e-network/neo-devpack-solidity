@@ -1,5 +1,6 @@
 fn contract_with_state_variables(state_variables: Vec<StateVariableMetadata>) -> ContractMetadata {
     ContractMetadata {
+        dialect: Default::default(),
         name: "StateVariableDiagnostics".to_string(),
         is_abstract: false,
             is_interface: false,

@@ -5,6 +5,7 @@ fn function_with_256_locals_exceeds_neovm_limit() {
     // NeoVM's INITSLOT encodes local-slot count as a single byte (0..=255).
     // A function requiring 256 locals should fail with a clear error message.
     let mut metadata = ContractMetadata {
+        dialect: Default::default(),
         name: "TooManyLocals".to_string(),
         is_abstract: false,
         is_interface: false,
@@ -84,6 +85,7 @@ fn function_with_256_parameters_exceeds_neovm_limit() {
     ];
 
     let mut metadata = ContractMetadata {
+        dialect: Default::default(),
         name: "TooManyParams".to_string(),
         is_abstract: false,
         is_interface: false,
@@ -161,6 +163,7 @@ fn initslot_encoding_boundary_values() {
 
     // Test case 1: 255 locals, 0 args
     let mut metadata1 = ContractMetadata {
+        dialect: Default::default(),
         name: "MaxLocals".to_string(),
         is_abstract: false,
         is_interface: false,
@@ -238,6 +241,7 @@ fn initslot_encoding_boundary_values() {
     ];
 
     let mut metadata2 = ContractMetadata {
+        dialect: Default::default(),
         name: "MaxArgs".to_string(),
         is_abstract: false,
         is_interface: false,
@@ -310,6 +314,7 @@ fn initslot_encoding_boundary_values() {
 
     // Test case 3: 1 local, 1 arg
     let mut metadata3 = ContractMetadata {
+        dialect: Default::default(),
         name: "OneEach".to_string(),
         is_abstract: false,
         is_interface: false,
@@ -405,6 +410,7 @@ fn contract_with_129_method_tokens_exceeds_callt_limit() {
     // The error message "CALLT requires <= 128 method token(s)" is tested
     // by creating a scenario that would trigger it through the public API.
     let mut metadata = ContractMetadata {
+        dialect: Default::default(),
         name: "ManyTokens".to_string(),
         is_abstract: false,
         is_interface: false,
@@ -478,6 +484,7 @@ fn bytecode_size_limit_enforcement() {
 
     // Create a function that generates moderately large bytecode (within limits)
     let mut metadata = ContractMetadata {
+        dialect: Default::default(),
         name: "ModerateBytecode".to_string(),
         is_abstract: false,
         is_interface: false,

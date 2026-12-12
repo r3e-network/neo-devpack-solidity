@@ -74,6 +74,41 @@ pub(crate) fn lower_yul_expression(
             {
                 return lower_variable_expression(ident, ctx, instructions);
             }
+            // Older inline assembly spelled nullary instructions without
+            // parentheses. Resolve real variables first, then reuse the
+            // regular lowering for this explicit set of environment words.
+            if ctx.dialect == crate::frontend::SolidityDialect::V05
+                && matches!(
+                    ident.name.as_str(),
+                    "chainid"
+                        | "number"
+                        | "timestamp"
+                        | "caller"
+                        | "callvalue"
+                        | "calldatasize"
+                        | "returndatasize"
+                        | "address"
+                        | "gas"
+                        | "origin"
+                        | "gasprice"
+                        | "gaslimit"
+                        | "coinbase"
+                        | "difficulty"
+                        | "codesize"
+                        | "selfbalance"
+                )
+            {
+                return lower_yul_function_call_as_expression(
+                    &solang_parser::pt::YulFunctionCall {
+                        loc: ident.loc,
+                        id: ident.clone(),
+                        arguments: Vec::new(),
+                    },
+                    state,
+                    ctx,
+                    instructions,
+                );
+            }
             false
         }
         YulExpression::SuffixAccess(_, base, id) if id.name == "length" => {
@@ -113,12 +148,17 @@ pub(crate) fn lower_yul_function_call_as_expression(
             let [addr] = call.arguments.as_slice() else {
                 return false;
             };
-            buffers::read_calldata(addr, state, ctx, instructions, true).unwrap_or(false)
+            arrays::struct_word(addr, state, ctx, instructions)
+                .or_else(|| buffers::read_calldata(addr, state, ctx, instructions, true))
+                .unwrap_or(false)
         }
         "byte" => buffers::byte(&call.arguments, state, ctx, instructions),
         "mload" => {
             if call.arguments.len() != 1 {
                 return false;
+            }
+            if let Some(ok) = arrays::struct_word(&call.arguments[0], state, ctx, instructions) {
+                return ok;
             }
             if state.memory_local.is_none() && ctx.yul_input_words > 0 {
                 if let Some(i) = arrays::input_index(&call.arguments[0], ctx.yul_input_words) {

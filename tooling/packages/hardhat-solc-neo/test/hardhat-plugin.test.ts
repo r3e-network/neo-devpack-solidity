@@ -54,7 +54,7 @@ describe("@neo-devpack-solidity/hardhat-solc-neo", () => {
 
     const invalidConfig: NeoHardhatConfig = {
       ...MINIMAL_CONFIG,
-      solidity: { ...MINIMAL_CONFIG.solidity, version: "0.8.34" },
+      solidity: { ...MINIMAL_CONFIG.solidity, version: "0.8.39" },
     };
     expect(() => new NeoDevpackSolidityCompiler(invalidConfig, { cache: "/tmp" })).toThrow(
       /Supported range is/

@@ -22,6 +22,7 @@ pub struct NatspecDocIR {
 /// Representation of a Solidity contract.
 #[derive(Debug, Clone)]
 pub struct ContractIR {
+    pub dialect: SolidityDialect,
     pub name: String,
     pub kind: ContractKind,
     /// Inheritance specifiers (`contract X is A, B(...) { ... }`).

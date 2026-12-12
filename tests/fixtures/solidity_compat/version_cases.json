@@ -1,0 +1,8 @@
+{
+  "0.5.16": {"wide": 0, "narrow": 250, "signed": 1, "powers": 64, "zeroDivisor": null},
+  "0.5.17": {"wide": 0, "narrow": 250, "signed": 1, "powers": 64, "zeroDivisor": null},
+  "0.6.12": {"wide": 0, "narrow": 250, "signed": 1, "powers": 64, "zeroDivisor": null},
+  "0.7.6": {"wide": 0, "narrow": 250, "signed": 1, "powers": 64, "zeroDivisor": null},
+  "0.8.12": {"wide": null, "narrow": null, "signed": null, "powers": 512, "zeroDivisor": null},
+  "0.8.30": {"wide": null, "narrow": null, "signed": null, "powers": 512, "zeroDivisor": null}
+}

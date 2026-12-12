@@ -25,10 +25,12 @@
     "lint": "eslint src --ext .ts"
   },
   "dependencies": {
-    "ethers": "^6.16.0"
+    "ethers": "^6.16.0",
+    "semver": "^7.7.4"
   },
   "devDependencies": {
     "@types/node": "^20.19.37",
+    "@types/semver": "^7.7.1",
     "typescript": "^5.3.3",
     "vitest": "^4.0.18"
   },

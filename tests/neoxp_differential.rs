@@ -404,6 +404,10 @@ impl NeoxpEnv {
     /// Deploy a second contract to the same private chain and direct the
     /// next invocations to it. Keep the existing contract accessible as a peer.
     fn deploy_peer(&mut self, nef: &Path) {
+        self.deploy_peer_with_data(nef, None);
+    }
+
+    fn deploy_peer_with_data(&mut self, nef: &Path, data: Option<&str>) {
         let chain = chain_str(&self.chain);
         self.contract_hash = Self::run(
             &self.neoxp,
@@ -412,11 +416,12 @@ impl NeoxpEnv {
         )
         .trim()
         .to_owned();
-        Self::run(
-            &self.neoxp,
-            &self.home,
-            &["contract", "deploy", "-i", chain, nef_str(nef), "node1"],
-        );
+        let mut args = vec!["contract", "deploy", "-i", chain];
+        if let Some(data) = data {
+            args.extend(["-d", data]);
+        }
+        args.extend([nef_str(nef), "node1"]);
+        Self::run(&self.neoxp, &self.home, &args);
     }
 
     /// Invoke `method(args)` on the deployed contract via
@@ -852,5 +857,125 @@ fn differential_simulator_matches_real_node() {
              likely a bad test fixture, not a compiler bug)",
             case.method, case.args, sim, case.expected
         );
+    }
+}
+
+/// Compare the original Solidity versions with independent NeoVM invocations.
+#[test]
+#[ignore = "requires neo-solc and neoxp"]
+fn version_arithmetic_on_neoxp() {
+    let cases: std::collections::BTreeMap<String, std::collections::BTreeMap<String, Option<u64>>> =
+        serde_json::from_str(include_str!("fixtures/solidity_compat/version_cases.json")).unwrap();
+    let body = include_str!("fixtures/solidity_compat/VersionMath.sol");
+    let work = tempfile::tempdir().unwrap();
+    let path = work.path().join("VersionMath.sol");
+    let prefix = work.path().join("VersionMath");
+    for (version, methods) in cases {
+        fs::write(&path, format!("pragma solidity {version};\n{body}")).unwrap();
+        let status = Command::new(resolve_neo_solc())
+            .arg(&path)
+            .args(["-O2", "-o"])
+            .arg(&prefix)
+            .status()
+            .unwrap();
+        assert!(status.success(), "{version}");
+        let node = NeoxpEnv::deploy(&prefix.with_extension("nef"));
+        for (name, expected) in methods {
+            let v = node.invoke_result(&name, &json!([]));
+            if let Some(n) = expected {
+                assert_eq!(v["state"], "HALT", "{version} {name}: {v}");
+                assert_eq!(
+                    v["stack"][0]["value"],
+                    n.to_string(),
+                    "{version} {name}: {v}"
+                );
+            } else {
+                assert_eq!(v["state"], "FAULT", "{version} {name}: {v}");
+            }
+            eprintln!("{version} {name} {}", v["state"]);
+        }
+    }
+}
+
+/// Compile the vendored files verbatim. Dummy contract addresses are
+/// sufficient for initialization and getters, not for external calls.
+#[test]
+#[ignore = "requires neo-solc and neoxp"]
+fn legacy_samples_on_neoxp() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("third_party/famous-contracts/samples");
+    let work = tempfile::tempdir().unwrap();
+    let a = "0x1111111111111111111111111111111111111111";
+    let b = "0x2222222222222222222222222222222222222222";
+    let mut node: Option<NeoxpEnv> = None;
+    for (file, data, method, expected) in [
+        ("defi/WETH9", json!([]), "decimals", Some(18u32)),
+        ("defi/UniswapV2ERC20", json!([]), "decimals", Some(18)),
+        ("infra-dao/Multicall3", json!([]), "getBlockNumber", None),
+        ("defi/Dai", json!([123]), "decimals", Some(18)),
+        (
+            "defi/ConstantProductAMM",
+            json!([a, b]),
+            "MINIMUM_LIQUIDITY",
+            Some(1000),
+        ),
+        (
+            "gamefi/TokenVesting",
+            json!([a, 4000000000u64, 5, 10, true]),
+            "duration",
+            Some(10),
+        ),
+        (
+            "gamefi/MasterChef",
+            json!([a, b, 100, 50, 1000]),
+            "sushiPerBlock",
+            Some(100),
+        ),
+        (
+            "zkp/MerkleTreeWithHistory",
+            json!([3, a]),
+            "levels",
+            Some(3),
+        ),
+        (
+            "zkp/ETHTornado",
+            json!([a, b, 123, 3]),
+            "denomination",
+            Some(123),
+        ),
+    ] {
+        let name = file.rsplit('/').next().unwrap();
+        let prefix = work.path().join(name);
+        let compiled = Command::new(resolve_neo_solc())
+            .arg(root.join(file).with_extension("sol"))
+            .args(["-O2", "-o"])
+            .arg(&prefix)
+            .output()
+            .unwrap();
+        let err = String::from_utf8_lossy(&compiled.stderr);
+        assert!(
+            compiled.status.success() && err.contains("W_LEGACY_SOLIDITY"),
+            "{name}: {err}"
+        );
+        assert!(
+            !err.contains("assembly block compiled as no-op"),
+            "{name}: {err}"
+        );
+        let mut nef = prefix.with_extension("nef");
+        if !nef.is_file() {
+            nef = work.path().join(format!("{name}-{name}.nef"));
+        }
+        if let Some(chain) = node.as_mut() {
+            let args = data.to_string();
+            chain.deploy_peer_with_data(&nef, (args != "[]").then_some(args.as_str()));
+        } else {
+            node = Some(NeoxpEnv::deploy(&nef));
+        }
+        let value = node.as_ref().unwrap().invoke(method, &[]);
+        if let Some(expected) = expected {
+            assert_eq!(value, BigUint::from(expected), "{name}.{method}");
+        } else {
+            assert!(value > BigUint::from(0u32));
+        }
+        eprintln!("{name}.{method} = {value}");
     }
 }

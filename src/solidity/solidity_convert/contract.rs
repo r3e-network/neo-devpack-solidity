@@ -204,6 +204,7 @@ pub(crate) fn convert_contract(
     synthesize_public_getters(&mut methods, &state_variables);
 
     ContractMetadata {
+        dialect: contract.dialect,
         name: contract.name,
         is_abstract: matches!(contract.kind, ContractKind::AbstractContract),
         is_interface: matches!(contract.kind, ContractKind::Interface),

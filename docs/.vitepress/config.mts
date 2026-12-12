@@ -427,6 +427,8 @@ export default defineConfig({
           text: 'Famous Contracts',
           collapsed: false,
           items: [
+            page('Legacy Solidity Compatibility', '/solidity/legacy-compatibility'),
+            page('OpenZeppelin Compatibility', '/solidity/openzeppelin-compatibility'),
             page('Famous Contracts Audit', '/solidity/famous-contracts-neo-audit'),
             page('Neo-Express Deployment Matrix', '/solidity/famous-contracts-neoxp-deploy'),
             page('Type-3 Runtime Execution', '/solidity/famous-contracts-neoxp-runtime'),

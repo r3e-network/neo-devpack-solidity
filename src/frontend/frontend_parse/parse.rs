@@ -38,12 +38,13 @@ pub fn parse_source(source: &str) -> Result<Vec<ContractIR>, FrontendError> {
 
     // Track the declared pragma's minimum Solidity version so we can reject
     // features that were introduced later (solc-compatible behavior).
+    let mut candidates = candidate_versions();
     let mut pragma_min_version: Option<Version> = None;
 
     for part in source_unit.0 {
         match part {
             SourceUnitPart::PragmaDirective(pragma) => {
-                if let Some(min) = enforce_supported_pragma(&pragma)? {
+                if let Some(min) = enforce_supported_pragma(&pragma, &mut candidates)? {
                     // The combined source unit's effective minimum compiler
                     // version is the *intersection* of every file's pragma
                     // range. Since each file's pragma gives a lower bound on
@@ -241,5 +242,31 @@ pub fn parse_source(source: &str) -> Result<Vec<ContractIR>, FrontendError> {
         }
     }
 
+    // Prefer current semantics whenever the full compilation unit permits
+    // them. A broad dependency alone must never disable overflow checks.
+    let dialect = match candidates.last() {
+        Some(Version { minor: 5, .. }) => SolidityDialect::V05,
+        Some(Version { minor: 6, .. }) => SolidityDialect::V06,
+        Some(Version { minor: 7, .. }) => SolidityDialect::V07,
+        Some(Version {
+            minor: 8,
+            patch: 0..=18,
+            ..
+        }) => SolidityDialect::Early08,
+        _ => SolidityDialect::Modern,
+    };
+    for contract in &mut contracts {
+        contract.dialect = dialect;
+        if dialect == SolidityDialect::V05 {
+            // The parser represents the pre-0.6 unnamed fallback as an
+            // ordinary function with no identifier (see function_name).
+            for function in &mut contract.functions {
+                if function.ty == FunctionTy::Function && function.name == "function" {
+                    function.ty = FunctionTy::Fallback;
+                    function.name = "fallback".into();
+                }
+            }
+        }
+    }
     Ok(contracts)
 }

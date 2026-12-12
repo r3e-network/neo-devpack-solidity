@@ -3,6 +3,23 @@ use super::*;
 pub fn validate_contract(metadata: &ContractMetadata) -> Vec<Diagnostic> {
     let mut diagnostics = Vec::new();
 
+    if metadata.dialect != crate::frontend::SolidityDialect::Modern {
+        let semantics = if metadata.dialect.wrapping() {
+            "pre-0.8 wrapping arithmetic and left-associative exponentiation"
+        } else {
+            "checked Solidity 0.8 arithmetic"
+        };
+        diagnostics.push(
+            Diagnostic::warning(format!(
+                "older Solidity source uses {semantics} in compatibility mode"
+            ))
+            .with_code("W_LEGACY_SOLIDITY")
+            .with_suggestion(
+                "verify legacy ABI behavior and Neo-specific calls against the original compiler",
+            ),
+        );
+    }
+
     let method_name_counts = build_method_name_counts(metadata);
     let constructor_count = validate_methods(metadata, &mut diagnostics);
 

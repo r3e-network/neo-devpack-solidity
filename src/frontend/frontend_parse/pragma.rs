@@ -2,6 +2,7 @@ use super::*;
 
 pub(crate) fn enforce_supported_pragma(
     pragma: &solang_parser::pt::PragmaDirective,
+    candidates: &mut Vec<Version>,
 ) -> Result<Option<Version>, FrontendError> {
     use solang_parser::pt::PragmaDirective;
 
@@ -19,13 +20,20 @@ pub(crate) fn enforce_supported_pragma(
         .collect::<Vec<_>>()
         .join(" ");
 
-    // Compiler compatibility targets mainstream modern Solidity ranges used by
-    // upstream protocols. We accept pragmas that intersect 0.5.x through 0.8.x.
-    if pragma_supports_neo_devpack_solidity(spec.as_str()) {
-        Ok(pragma_min_version(spec.as_str()))
-    } else {
-        Err(FrontendError::UnsupportedVersion(spec))
+    // The CLI combines imports into one source. OR alternatives are a
+    // union inside a directive, separate directives must all agree on at
+    // least one actual version. Resolve before choosing arithmetic rules.
+    let normalized = spec.replace(' ', "").to_lowercase();
+    let ranges: Vec<_> = normalized.split("||").filter_map(branch_bounds).collect();
+    candidates.retain(|&version| {
+        ranges.iter().any(|&(lower, upper)| {
+            intersects_semver_window(lower, upper, version, next_patch(version))
+        })
+    });
+    if candidates.is_empty() {
+        return Err(FrontendError::UnsupportedVersion(spec));
     }
+    Ok(pragma_min_version(&spec))
 }
 
 /// Compute the pragma's lowest-allowed concrete Solidity version.
@@ -218,27 +226,14 @@ pub(crate) fn strip_comments_and_strings(source: &str) -> String {
     out
 }
 
-pub(crate) fn pragma_supports_neo_devpack_solidity(spec: &str) -> bool {
-    let normalized = spec.replace(' ', "").to_lowercase();
-
-    if normalized.is_empty() {
-        return true;
-    }
-
-    // Accept if any OR-branch can include a supported compiler range.
-    normalized
-        .split("||")
-        .any(branch_supports_neo_devpack_solidity)
-}
-
-pub(crate) fn branch_supports_neo_devpack_solidity(branch: &str) -> bool {
+fn branch_bounds(branch: &str) -> Option<(Bound, Bound)> {
     if branch.is_empty() {
-        return false;
+        return None;
     }
 
     let comparators = split_comparators(branch);
     if comparators.is_empty() {
-        return false;
+        return None;
     }
 
     let mut lower = Bound::Unbounded;
@@ -300,13 +295,25 @@ pub(crate) fn branch_supports_neo_devpack_solidity(branch: &str) -> bool {
 
         if let Some(version) = parse_plain_version(&comparator) {
             lower = lower.max(Bound::Inclusive(version));
-            upper = upper.min(Bound::Inclusive(version));
+            upper = upper.min(match comparator.split('.').collect::<Vec<_>>().as_slice() {
+                [_] | [_, "x" | "*", ..] => Bound::Exclusive(Version {
+                    major: version.major.saturating_add(1),
+                    minor: 0,
+                    patch: 0,
+                }),
+                [_, _] | [_, _, "x" | "*"] => Bound::Exclusive(Version {
+                    minor: version.minor.saturating_add(1),
+                    patch: 0,
+                    ..version
+                }),
+                _ => Bound::Inclusive(version),
+            });
             continue;
         }
 
         // Unknown comparator format: reject conservatively.
-        return false;
+        return None;
     }
 
-    intersects_supported_neo_range(lower, upper)
+    Some((lower, upper))
 }

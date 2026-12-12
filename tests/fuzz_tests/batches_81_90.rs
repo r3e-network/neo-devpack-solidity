@@ -2791,16 +2791,7 @@ contract C {
 //         the semantics of `a + b` on uint differ: in 0.7.x, addition
 //         WRAPS silently on overflow (no implicit Panic 0x11); in
 //         0.8.x, the compiler inserts a post-check and reverts with
-//         Panic(0x11). III1 probes which semantics the compiler
-//         emits for a 0.7.0 pragma contract. If the compiler accepts
-//         the pragma: f(MAX, 1) should wrap (returning 0). If the
-//         compiler rejects at compile time: pin the error shape. The
-//         baseline compile test (running neo-solc on this source)
-//         shows the compiler accepts the pragma — so the runtime
-//         behavior is the probe. Extends baseline_tests.rs line 2937
-//         (uint256 MAX + 1 → Panic(0x11) in 0.8.x) to the 0.7.x
-//         wrap-instead-of-panic semantics. Single-shot — deterministic
-//         MAX + 1 input.
+//         Panic(0x11). Pin the wrapping result under a 0.7.0 pragma.
 //   III2: Dynamic array of bytes32 packed encoding. `abi.encode` on
 //         a `bytes32[] memory` with 2 elements must produce the EVM-
 //         canonical shape: offset(32) + length(32) + 2 × 32 bytes
@@ -2878,28 +2869,7 @@ fn batch85_iii1_pre_08_pragma_wrap_semantics_no_overflow_panic() {
 contract C {
     function f(uint a, uint b) external pure returns (uint) { return a + b; }
 }"#;
-    let arts_result = compile_contracts(src, false, 2);
-    let arts = match arts_result {
-        Ok(a) => a,
-        Err(e) => {
-            // If the compiler rejects pragma 0.7.0, pin the error shape
-            // and mark the probe as having landed the compile-reject
-            // path. This is acceptable — it confirms the compiler
-            // enforces a pragma floor. The test still passes in this
-            // branch (it's documenting the observed behavior).
-            eprintln!(
-                "III1 NOTE: compiler rejected pragma 0.7.0 source with \
-                 error={:?}. This is acceptable — it confirms the \
-                 compiler enforces a pragma floor at 0.8.x. If this \
-                 behavior changes and the compiler accepts 0.7.0 \
-                 pragmas, the runtime-side check below must be \
-                 re-enabled to verify wrap semantics.",
-                e
-            );
-            return;
-        }
-    };
-    // Compiler accepted the pragma — run the runtime probe.
+    let arts = compile_contracts(src, false, 2).expect("0.7.0 must compile");
     let art = &arts[0];
     let mut rt = NeoRuntime::new(RuntimeConfig::default()).expect("III1 rt");
 
@@ -2917,53 +2887,8 @@ contract C {
             &[StackItem::byte_array(max_le), StackItem::Integer(1)],
         )
         .expect("III1 f(MAX, 1) host-level");
-
-    // Under 0.7.x pre-0.8 wrap semantics: MAX + 1 wraps to 0 (no Panic).
-    // Under 0.8.x semantics applied to a 0.7.0 pragma (i.e. the
-    // compiler ignored the pragma and emitted 0.8.x checks): Panic(0x11).
-    // Both outcomes are informative — we accept either but pin which.
-    if r.success {
-        let v = decode_uint_le(&r.return_data);
-        // Pre-0.8 wrap semantics: the result is MAX + 1 mod 2^256 = 0.
-        // A non-zero return would mean the compiler emitted checks
-        // that somehow didn't fire but also didn't wrap — a surprising
-        // middle ground.
-        assert_eq!(
-            v.clone(),
-            BigUint::from(0u64),
-            "III1 f(MAX, 1) under pre-0.8 pragma must either wrap \
-             to 0 (no overflow check) or Panic(0x11); got \
-             Returned({}) rd_hex={}. If non-zero, a partial overflow \
-             check leaked without producing the canonical Panic. \
-             Task #194+ candidate: pre-0.8 wrap semantics.",
-            v,
-            hex::encode(&r.return_data)
-        );
-    } else {
-        // Panic(0x11) path — the compiler applied 0.8.x overflow
-        // checks despite the 0.7.0 pragma. Document this as the
-        // observed behavior; it's acceptable (the compiler may
-        // choose to enforce modern safety on all pragmas).
-        let exc_msg = r
-            .exception
-            .as_ref()
-            .map(|e| e.message.clone())
-            .unwrap_or_default();
-        let is_panic_11 = exc_msg.contains("0x11")
-            || (r.return_data.len() >= 36
-                && &r.return_data[..4] == &[0x4eu8, 0x48, 0x7b, 0x71]
-                && r.return_data[35] == 0x11);
-        assert!(
-            is_panic_11,
-            "III1 f(MAX, 1) non-success path must be Panic(0x11) \
-             (arithmetic overflow); got exc={:?} rd_hex={}. If it's \
-             a different fault shape, the 0.7.0 pragma's lowering \
-             regressed to something other than wrap OR Panic(0x11). \
-             Task #194+ candidate.",
-            exc_msg,
-            hex::encode(&r.return_data)
-        );
-    }
+    assert!(r.success, "0.7.0 addition faulted: {:?}", r.exception);
+    assert_eq!(decode_uint_le(&r.return_data), BigUint::from(0u64));
 }
 
 // III2 — Dynamic array of bytes32 abi.encode. Input [0x01 * 32,

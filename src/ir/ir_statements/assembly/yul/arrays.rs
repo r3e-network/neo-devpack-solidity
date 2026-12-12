@@ -220,14 +220,74 @@ pub(super) fn indirect(
     Some(ok)
 }
 
-pub(super) fn input_index(expr: &Expr, count: usize) -> Option<usize> {
-    let address: usize = match expr {
-        Expr::NumberLiteral(_, digits, exp, _) if exp.is_empty() => digits.parse().ok()?,
+fn literal_offset(expr: &Expr) -> Option<usize> {
+    match expr {
+        Expr::NumberLiteral(_, digits, exp, _) if exp.is_empty() => digits.parse().ok(),
         Expr::HexNumberLiteral(_, digits, _) => {
-            usize::from_str_radix(digits.trim_start_matches("0x"), 16).ok()?
+            usize::from_str_radix(digits.trim_start_matches("0x"), 16).ok()
         }
-        _ => return None,
+        _ => None,
+    }
+}
+
+/// Memory and calldata structs are Neo arrays. Constant word offsets are
+/// field indices for a flat ABI head. Never expose a dynamic offset as
+/// the field value or guess the stride of a nested aggregate.
+pub(super) fn struct_word(
+    address: &Expr,
+    state: &mut YulLoweringState,
+    ctx: &mut LoweringContext,
+    out: &mut Vec<Instruction>,
+) -> Option<bool> {
+    let (base, offset) = match args(address, "add") {
+        Some([base, n]) if variable(base).is_some() => (base, literal_offset(n)),
+        Some([n, base]) => (base, literal_offset(n)),
+        _ => (address, Some(0)),
     };
+    let name = variable(base)?;
+    if state.yul_locals.contains_key(name) || ctx.storage_alias(name).is_some() {
+        return None;
+    }
+    let ValueType::Struct { fields, .. } = ctx.variable_type(name)? else {
+        return None;
+    };
+    let Some(offset) = offset else {
+        return Some(false);
+    };
+    let index = offset / 32;
+    if offset % 32 != 0
+        || index >= fields.len()
+        || fields[..index]
+            .iter()
+            .any(|f| matches!(f.ty, ValueType::Array(_) | ValueType::Struct { .. }))
+        || !matches!(
+            fields[index].ty,
+            ValueType::Boolean
+                | ValueType::Integer { .. }
+                | ValueType::ByteArray {
+                    fixed_len: Some(1..=32)
+                }
+        )
+    {
+        return Some(false);
+    }
+    if !lower_yul_expression(base, state, ctx, out) {
+        return Some(false);
+    }
+    out.extend([int(index as u64), Instruction::ArrayGet]);
+    if matches!(fields[index].ty, ValueType::ByteArray { .. }) {
+        // ABI bytesN occupies the high N bytes. Pad before reversing to
+        // NeoVM integer order and never reverse the original field in place.
+        coerce_to_fixed_bytes(32, true, ctx, out);
+    }
+    out.push(Instruction::Convert {
+        target: ConvertTarget::Integer,
+    });
+    Some(true)
+}
+
+pub(super) fn input_index(expr: &Expr, count: usize) -> Option<usize> {
+    let address = literal_offset(expr)?;
     let offset = address.checked_sub(128)?;
     (offset % 32 == 0 && offset / 32 < count).then_some(offset / 32)
 }

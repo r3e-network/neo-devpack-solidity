@@ -248,6 +248,7 @@ pub(crate) struct LoweringContext<'a> {
     /// unchecked { unchecked { a + b; } }  // depth 2 inside; guard still skipped
     /// ```
     pub(crate) unchecked_depth: usize,
+    pub(crate) dialect: crate::frontend::SolidityDialect,
     /// Task #186 — function-pointer parameter/local bindings keyed by the
     /// binding name. Populated by `Function::from_metadata_with_warnings` for
     /// parameters whose declared Solidity type starts with `function` (the
@@ -365,6 +366,7 @@ impl<'a> LoweringContext<'a> {
             errors: Vec::new(),
             warnings: Vec::new(),
             unchecked_depth: 0,
+            dialect: Default::default(),
             function_pointer_bindings: HashMap::new(),
             using_operator_bindings,
         }
@@ -397,7 +399,7 @@ impl<'a> LoweringContext<'a> {
     /// Used by `lower_binary_expr` to suppress the Solidity 0.8.x checked
     /// overflow guard emission for Add/Sub/Mul.
     pub(crate) fn in_unchecked_block(&self) -> bool {
-        self.unchecked_depth > 0
+        self.dialect.wrapping() || self.unchecked_depth > 0
     }
 
     /// Increment unchecked depth when entering `unchecked { ... }`.

@@ -526,14 +526,23 @@ pub(crate) fn infer_type_from_expression_inner(
                     bits: 8,
                 })
             } else {
-                ctx.variable_type(&identifier.name).or_else(|| {
-                    // In type contexts solang-parser represents user-defined type names (e.g.,
-                    // structs) as `Expression::Variable`. Resolve by scanning known value types
-                    // with scope-priority ordering: local → param → return → state → defined
-                    // structs. This prevents cross-scope type collisions when the same name
-                    // appears at multiple levels.
-                    infer_defined_struct_type_by_name(ctx, &identifier.name)
-                })
+                ctx.variable_type(&identifier.name)
+                    .or_else(|| {
+                        // In type contexts solang-parser represents user-defined type names (e.g.,
+                        // structs) as `Expression::Variable`. Resolve by scanning known value types
+                        // with scope-priority ordering: local → param → return → state → defined
+                        // structs. This prevents cross-scope type collisions when the same name
+                        // appears at multiple levels.
+                        infer_defined_struct_type_by_name(ctx, &identifier.name)
+                    })
+                    .or_else(|| {
+                        (identifier.name == "now" && ctx.dialect.has_now()).then_some(
+                            ValueType::Integer {
+                                signed: false,
+                                bits: 256,
+                            },
+                        )
+                    })
             }
         }
         Expression::MemberAccess(_, inner, member) => {

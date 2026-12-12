@@ -3,7 +3,7 @@ use super::*;
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build_deploy_function_with_warnings(
     metadata: &FunctionMetadata,
-    current_contract_name: &str,
+    contract: &ContractMetadata,
     constructors: &[&Function],
     state_variables: &[StateVariableMetadata],
     state_index_map: &HashMap<String, usize>,
@@ -47,7 +47,7 @@ pub(crate) fn build_deploy_function_with_warnings(
     let param_index_map = build_parameter_index_map(metadata);
     let mut ctx = LoweringContext::new(
         &metadata.name,
-        current_contract_name,
+        &contract.name,
         metadata.selector,
         false,
         // The deploy prologue is invoked via the `_deploy` dispatcher path
@@ -85,6 +85,7 @@ pub(crate) fn build_deploy_function_with_warnings(
         using_operator_bindings,
     );
 
+    ctx.dialect = contract.dialect;
     // Lower state variable initializers (non-constant) into a deploy-time prologue.
     let mut init_instructions = Vec::new();
     for (index, state) in state_variables.iter().enumerate() {

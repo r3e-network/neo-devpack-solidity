@@ -33,3 +33,25 @@ pub use frontend_parse::*;
 
 #[cfg(test)]
 mod tests;
+
+/// Source semantics selected from a common compiler version for the unit.
+/// The default profile also applies when the source has no version pragma.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SolidityDialect {
+    V05,
+    V06,
+    V07,
+    Early08,
+    #[default]
+    Modern,
+}
+
+impl SolidityDialect {
+    pub(crate) fn has_now(self) -> bool {
+        matches!(self, Self::V05 | Self::V06)
+    }
+
+    pub(crate) fn wrapping(self) -> bool {
+        matches!(self, Self::V05 | Self::V06 | Self::V07)
+    }
+}

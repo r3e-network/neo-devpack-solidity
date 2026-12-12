@@ -1,6 +1,7 @@
 #[test]
 fn bytecode_peephole_reduces_size_at_o3() {
     let mut metadata = ContractMetadata {
+        dialect: Default::default(),
         name: "Peephole".to_string(),
         is_abstract: false,
             is_interface: false,

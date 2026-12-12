@@ -2,6 +2,7 @@
 
 fn build_test_contract(name: &str, methods: Vec<FunctionMetadata>) -> ContractMetadata {
     ContractMetadata {
+        dialect: Default::default(),
         name: name.to_string(),
         is_abstract: false,
             is_interface: false,

@@ -6,6 +6,17 @@ pub(crate) fn lower_power_expression(
     ctx: &mut LoweringContext,
     instructions: &mut Vec<Instruction>,
 ) -> bool {
+    if ctx.dialect.wrapping() && matches!(right, Expression::Power(..)) {
+        // The parser builds a right-associated tree. Rotate only the
+        // unparenthesized spine, preserving explicit grouping and order.
+        let mut base = left.clone();
+        let mut tail = right;
+        while let Expression::Power(loc, operand, next) = tail {
+            base = Expression::Power(*loc, Box::new(base), operand.clone());
+            tail = next;
+        }
+        return lower_power_expression(&base, tail, ctx, instructions);
+    }
     if let (Some(LiteralValue::Integer(base)), Some(LiteralValue::Integer(exp_lit))) = (
         literal_from_expression(left),
         literal_from_expression(right),

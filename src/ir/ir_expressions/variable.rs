@@ -112,6 +112,10 @@ pub(crate) fn lower_variable_expression(
 
         instructions.push(Instruction::LoadState(state_index));
         true
+    } else if identifier.name == "now" && ctx.dialect.has_now() {
+        // Before Solidity 0.7, now was an alias of block.timestamp.
+        instructions.push(Instruction::LoadRuntimeValue(RuntimeValue::BlockTimestamp));
+        true
     } else if ctx.is_contract_type_name(&identifier.name) {
         // Contract/interface/library type names can appear as namespaces in
         // member expressions (e.g. `Enum.Operation.Call`). As a bare value they

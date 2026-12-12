@@ -13,7 +13,7 @@ import {
   ERC721TemplateOptions,
   CustomTemplateOptions,
   PostInstallAction,
-  MIN_SUPPORTED_SOLIDITY_VERSION,
+  DEFAULT_SOLIDITY_VERSION,
   SUPPORTED_SOLIDITY_RANGE,
   isSupportedSolidityVersion,
 } from '@neo-devpack-solidity/types';
@@ -404,7 +404,7 @@ export class ProjectScaffolder extends EventEmitter {
         author: 'Neo DevPack for Solidity Team',
         description: 'Basic Neo DevPack for Solidity project',
         license: 'MIT',
-        solcVersion: MIN_SUPPORTED_SOLIDITY_VERSION,
+        solcVersion: DEFAULT_SOLIDITY_VERSION,
         includeTests: true,
         includeDocs: false,
         framework: 'hardhat'
@@ -414,7 +414,7 @@ export class ProjectScaffolder extends EventEmitter {
         author: 'Neo DevPack for Solidity Team',
         description: 'ERC20 Token project',
         license: 'MIT',
-        solcVersion: MIN_SUPPORTED_SOLIDITY_VERSION,
+        solcVersion: DEFAULT_SOLIDITY_VERSION,
         includeTests: true,
         includeDocs: true,
         framework: 'hardhat',
@@ -500,7 +500,7 @@ export class TemplateRegistry implements ITemplateRegistry {
 
 export class TemplateGenerator implements ITemplateGenerator {
   private validateSolcVersion(version?: string): void {
-    const effective = version || MIN_SUPPORTED_SOLIDITY_VERSION;
+    const effective = version || DEFAULT_SOLIDITY_VERSION;
     if (!isSupportedSolidityVersion(effective)) {
       throw new Error(
         `Unsupported Solidity version "${effective}". Supported range is ${SUPPORTED_SOLIDITY_RANGE}.`

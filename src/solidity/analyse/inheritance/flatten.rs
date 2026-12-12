@@ -420,6 +420,7 @@ pub(crate) fn flatten_contract_inheritance(
 
     Ok((
         ContractIR {
+            dialect: contract.dialect,
             name: contract.name,
             kind: contract.kind,
             bases: contract.bases,
