@@ -2,6 +2,7 @@
 """Replay the V4 callback fixtures with a precompiled manager on a disposable Neo Express chain."""
 
 import argparse
+import base64
 import json
 import os
 from pathlib import Path
@@ -33,14 +34,21 @@ def check_callbacks(compiler, work, run, xp, manager, level, callt, fixtures):
     """Run the same unmodified PoolManager callback cases as the EVM oracle."""
     invoke = work / "callback.neo-invoke.json"
 
-    def deploy(name, args, source="CallbackProbe.sol"):
+    sender = None
+
+    def deploy(name, args, source="CallbackProbe.sol", *, flags=None):
         prefix = work / name
-        run(compiler, fixtures / source, "--contract", name, "--nef-source", source,
+        options = []
+        if flags is not None:
+            options = ["--deployer", sender, "--hook-flags", hex(flags)]
+        run(compiler, fixtures / source, *options, "--contract", name, "--nef-source", source,
             f"-O{level}", *(["--callt"] if callt else []), "--format", "deploy",
             "--deploy-args", json.dumps([{"hash160": arg} for arg in args]), "-o", prefix)
         address = xp("contract", "hash", prefix.with_suffix(".nef"), "node1")
-        xp("execute", "-j", "-a", "node1", prefix.with_suffix(".deploy.hex"))
-        return address
+        if flags is not None and int(address, 16) & 0x3fff != flags:
+            raise ValueError(f"Neo Express computed unexpected hook address {address}")
+        tx = json.loads(xp("execute", "-j", "-a", "node1", prefix.with_suffix(".deploy.hex")))
+        return address, tx
 
     def check(address, method, args, expected, *, commit=False):
         invoke.write_text(json.dumps(dict(contract=address, operation=method, args=args)), encoding="utf-8")
@@ -63,13 +71,18 @@ def check_callbacks(compiler, work, run, xp, manager, level, callt, fixtures):
 
     # Exercise both typed transient fields and assembly slots on the same
     # contract, including read-only reentry and a caught reverting child.
-    transient = deploy("TransientCalls", [], "TransientCalls.sol")
+    transient, deployment = deploy("TransientCalls", [], "TransientCalls.sol")
     check(transient, "roundtrip", [], 409, commit=True)
     check_cleanup(transient)
     check(transient, "roundtrip", [], 409)
 
-    coins = sorted(deploy(name, []) for name in ("Coin", "OtherCoin"))
-    probe = deploy("CallbackProbe", [manager, *coins])
+    coins = sorted(deploy(name, [])[0] for name in ("Coin", "OtherCoin"))
+    # Read the public sender from an earlier deployment by the same account.
+    detail = json.loads(xp("show", "transaction", deployment))
+    sender = detail["transaction"]["signers"][0]["account"]
+    hook, _ = deploy("SwapHook", [manager], flags=0x3fff)
+    fee_hook, _ = deploy("FeeHook", [manager], flags=0x1080)
+    probe, _ = deploy("CallbackProbe", [manager, *coins, hook, fee_hook])
     rows = json.loads((fixtures / "pool_flow.json").read_text(encoding="utf-8"))
     for mode, first, *rest in rows:
         if first is None:
@@ -93,7 +106,55 @@ def check_callbacks(compiler, work, run, xp, manager, level, callt, fixtures):
         raise ValueError("Expected a single liquidity removal event")
     check(probe, "balances", [], (2 << 96) | (2 << 64) | (3094 << 32) | 2994)
     check_cleanup(manager)
+
+    def packed(values):
+        result = 0
+        for value in values:
+            result = (result << 32) | value
+        return result
+
+    # The outer call catches the error and commits. Its failed child must
+    # roll back the attempted pool initialization, token transfer and phase.
+    errors = ["1e048e1d", "90bfb865"]
+    for mode, selector in enumerate(errors, 18):
+        failed = check(probe, "caught", [mode], int(selector, 16), commit=True)
+        if failed["notifications"]:
+            raise ValueError(f"Reverted hook {mode} retained notifications")
+        check(hook, "phase", [], 0)
+        check(probe, "hookBalances", [], 0)
+        check(probe, "balances", [], packed([2, 2, 3094, 2994]))
+        check_cleanup(manager)
+
+    hooked = json.loads((fixtures / "pool_hooks.json").read_text(encoding="utf-8"))
+    for row in hooked:
+        first, second = row["delta"]
+        log = check(probe, "run", [row["mode"]], (first << 128) | (second % (1 << 128)), commit=True)
+        actual = [e["eventname"] for e in log["notifications"] if e["contract"] == manager]
+        if actual != row["events"]:
+            raise ValueError(f"Unexpected events with hooks: {actual}")
+        check(hook, "phase", [], row["phase"])
+        check(probe, "balances", [], packed(row["balances"]))
+        check(probe, "hookBalances", [], packed(row["hook"]))
+        check_cleanup(manager)
+    fees = json.loads((fixtures / "pool_fees.json").read_text(encoding="utf-8"))
+    for row in fees:
+        if "error" in row:
+            log = check(probe, "caught", [row["mode"]], int(row["error"], 16), commit=True)
+            if log["notifications"]:
+                raise ValueError("Invalid fee override retained notifications")
+        else:
+            log = check(probe, "run", [row["mode"]], (-100 << 128) | row["out"], commit=True)
+            swaps = [e for e in log["notifications"] if e["contract"] == manager and e["eventname"] == "Swap"]
+            if len(swaps) != 1:
+                raise ValueError(f"Expected one swap with dynamic fee, got {swaps}")
+            data = base64.b64decode(swaps[0]["state"]["value"][-1]["value"])
+            if len(data) != 192 or int.from_bytes(data[160:], "big") != row["fee"]:
+                raise ValueError(f"Unexpected Swap event for {row}: {data.hex()}")
+        check(probe, "balances", [], packed(row["balances"]))
+        check_cleanup(manager)
     return dict(cases=len(rows), events=events, balances=[3096, 2898, 0, 98],
+                dynamicHookFlags=0x1080, dynamicFees=fees,
+                hookFlags=0x3fff, hookTransactions=hooked, hookErrors=errors,
                 afterRemoval=[2, 2, 3094, 2994], cleanup=True, transient=409)
 
 

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Add `--hook-flags` with `--deployer` to select Uniswap V4 hook permissions through NEF source metadata. Check all ten callbacks, both swap deltas, dynamic fees, withdrawal and three caught failures on Neo Express and EthereumJS.
+
 - Share typed and Yul transient maps across synchronous Neo callbacks using temporary storage. Verify child rollback, cleanup and independent top-level calls.
 - Run unmodified Uniswap V4 PoolManager liquidity changes, swaps, settlement, donation and expected reverts on Neo Express against 14 EthereumJS reference cases.
 - Fix signed ABI returns, dynamic bytes and string assignments, interface dispatch, qualified struct constructors, memory tuple targets, address comparisons and nested mapping struct copies and deletes. Share repeated large constants and dynamic native calls at optimization levels 2 and 3.

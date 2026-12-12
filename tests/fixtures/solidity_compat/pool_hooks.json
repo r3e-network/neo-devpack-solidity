@@ -1,0 +1,5 @@
+[
+  {"mode": 15, "delta": [-100, 90], "phase": 6, "balances": [3093, 2905, 3094, 3084], "hook": [5, 3], "events": ["Initialize", "ModifyLiquidity", "Swap"]},
+  {"mode": 16, "delta": [-11, -17], "phase": 8, "balances": [3104, 2922, 3094, 3084], "hook": [5, 3], "events": ["Donate"]},
+  {"mode": 17, "delta": [3098, 2917], "phase": 10, "balances": [4, 5, 6192, 6001], "hook": [7, 3], "events": ["ModifyLiquidity"]}
+]

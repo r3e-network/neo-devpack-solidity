@@ -43,6 +43,7 @@ neo-solc --standard-json --input input.json --output output.json
 | `--callt`                     |       |            |            | Emit CALLT + method tokens for native calls                                          |
 | `--analyze`                   |       |            |            | Print a JSON upgrade/readiness analysis instead of compiling artifacts               |
 | `--nef-source`                |       | `STRING`   |            | Override the source string embedded in generated NEF metadata                        |
+| `--hook-flags`                |       | `MASK`     |            | Match the low 14 bits of a V4 hook address using the deployment sender                |
 | `--deployer`                  |       | `HASH160`  |            | Deployer account hash used for deterministic contract hash calculation               |
 | `--json-errors`               |       |            |            | Emit diagnostics as JSON errors                                                      |
 | `--json-warnings`             |       |            |            | Emit diagnostics as JSON warnings                                                    |
@@ -53,6 +54,22 @@ neo-solc --standard-json --input input.json --output output.json
 | `--deny-wildcard-methods`     |       |            |            | Fail if manifest needs wildcard method permission                                    |
 | `--manifest-permissions`      |       | `FILE`     |            | JSON file with manifest permissions                                                  |
 | `--manifest-permissions-mode` |       | `MODE`     | `merge`    | How to apply permission overrides: `merge` or `replace-wildcards`                    |
+
+### Uniswap V4 hook addresses
+
+Uniswap V4 selects hook callbacks from the low 14 bits of a contract address. Use `--hook-flags` with the actual deployer's public UInt160 in big-endian hex. For a contract implementing just `beforeSwap` and `afterSwap` with no return deltas, the mask is `0x00c0` (decimal 192).
+
+```bash
+neo-solc SwapObserver.sol --contract SwapObserver -O3 --callt --format deploy \
+  --deployer 0x0123456789abcdef0123456789abcdef01234567 \
+  --hook-flags 0x00c0 --nef-source SwapObserver.sol -o SwapObserver
+```
+
+The compiler keeps the original NEF source label if its predicted address already matches. Otherwise it searches up to 524,288 deterministic source fragments, such as `SwapObserver.sol#neo-hook=000001`. A fragment changes the NEF checksum while preserving the VM script, method tokens and manifest. Use a short, stable `--nef-source` for reproducible builds. The label including the suffix must fit in 256 UTF-8 bytes. If the search is exhausted, use a different label.
+
+Select one input and one contract. The supported formats are `deploy`, `complete`, `nef` and `json`. Set only the permissions your hook implements. The compiler rejects out-of-range masks and return-delta flags missing their corresponding callback bit. It does not verify callback bodies or infer a mask from the ABI. The address also depends on the final manifest name and sender. Rebuild when these change, and verify the predicted hash against the deployment tool before submitting a transaction.
+
+See the [hook integration tests](https://github.com/r3e-network/neo-devpack-solidity/blob/main/third_party/famous-contracts/README.md) for a local example with all ten callbacks, dynamic fees and both swap deltas.
 
 ### Base Path and Include Paths
 

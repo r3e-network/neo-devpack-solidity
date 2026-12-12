@@ -49,6 +49,12 @@ pub(crate) fn run_single_file(matches: &clap::ArgMatches) {
         .get_one::<String>("format")
         .map(|s| s.as_str())
         .unwrap_or("complete");
+    let hook_flags = matches.get_one::<u16>("hook-flags").copied();
+    if hook_flags.is_some()
+        && (sources.len() != 1 || !matches!(format, "nef" | "complete" | "deploy" | "json"))
+    {
+        crate::fatal_error!("error: --hook-flags requires one input and a NEF-producing format");
+    }
     let deploy_args = matches.get_one::<String>("deploy-args");
     if deploy_args.is_some() && format != "deploy" {
         crate::fatal_error!("error: --deploy-args requires --format deploy");
@@ -464,6 +470,7 @@ pub(crate) fn run_single_file(matches: &clap::ArgMatches) {
             input_file,
             nef_source_override,
             deployer: deployer_le,
+            hook_flags,
             json_errors,
             json_warnings,
         };

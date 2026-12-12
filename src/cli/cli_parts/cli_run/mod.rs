@@ -3,6 +3,7 @@ use super::*;
 mod run;
 pub use run::*;
 mod args;
+mod hook_flags;
 pub(crate) use args::*;
 mod imports;
 pub(crate) use imports::*;

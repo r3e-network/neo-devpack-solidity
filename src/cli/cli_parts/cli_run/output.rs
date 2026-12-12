@@ -59,6 +59,7 @@ pub(crate) struct OutputConfig<'a> {
     pub(crate) input_file: &'a str,
     pub(crate) nef_source_override: Option<&'a str>,
     pub(crate) deployer: Option<[u8; 20]>,
+    pub(crate) hook_flags: Option<u16>,
     pub(crate) json_errors: bool,
     pub(crate) json_warnings: bool,
 }
@@ -100,7 +101,25 @@ pub(crate) fn write_contract_outputs(
     // collision before any write so one artifact cannot silently overwrite
     // another.
     let mut prefixes = std::collections::HashSet::new();
-    let source = config.nef_source();
+    let mut source = config.nef_source();
+    if let Some(flags) = config.hook_flags {
+        let ([artifact], Some(sender)) = (artifacts, config.deployer) else {
+            crate::fatal_error!("error: --hook-flags requires --deployer and exactly one contract, select it with --contract");
+        };
+        source = match hook_flags::match_source(
+            artifact,
+            manifest_name(artifact),
+            sender,
+            &source,
+            flags,
+        ) {
+            Ok(label) => label,
+            Err(err) => {
+                emit_error(&err, "HOOK_ADDRESS_ERROR", config.json_errors);
+                std::process::exit(1);
+            }
+        };
+    }
     for (index, artifact) in artifacts.iter().enumerate() {
         let prefix = contract_output_prefix(
             config.output_prefix,

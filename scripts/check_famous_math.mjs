@@ -76,7 +76,7 @@ async function deploy(name) {
 
 async function checkCallbacks(engine, manager, artifacts) {
   async function install(name, byte, args = []) {
-    const to = createAddressFromString("0x" + byte.repeat(20));
+    const to = createAddressFromString("0x" + (byte.length === 2 ? byte.repeat(20) : byte));
     await engine.stateManager.putAccount(to, new Account());
     const code = Buffer.from(artifacts[name].evm.bytecode.object + args.map(word).join(""), "hex");
     const init = await engine.runCode({ to, code, gasLimit: 100_000_000n });
@@ -86,7 +86,9 @@ async function checkCallbacks(engine, manager, artifacts) {
   }
   const a = await install("Coin", "11");
   const b = await install("OtherCoin", "ee");
-  const to = await install("CallbackProbe", "33", [manager, a, b].map(address => address.toString()));
+  const hook = await install("SwapHook", "44".repeat(18) + "ffff", [manager.toString()]);
+  const feeHook = await install("FeeHook", "55".repeat(18) + "1080", [manager.toString()]);
+  const to = await install("CallbackProbe", "33", [manager, a, b, hook, feeHook].map(address => address.toString()));
   const selector = artifacts.CallbackProbe.evm.methodIdentifiers["run(uint256)"];
   const rows = JSON.parse(fixture("pool_flow.json"));
   for (const [mode, first, second] of rows) {
@@ -109,21 +111,52 @@ async function checkCallbacks(engine, manager, artifacts) {
   }
   // Keep the position across two calls. The packed balances list both
   // manager balances first, then the caller's balances in currency order.
-  const balances = artifacts.CallbackProbe.evm.methodIdentifiers["balances()"];
-  for (const [mode, delta, amounts] of [
-    [5, (-100n << 128n) | 98n, [3096, 2898, 0, 98]],
-    [14, (3094n << 128n) | 2896n, [2, 2, 3094, 2994]],
-  ]) {
-    for (const [payload, expected] of [
-      [selector + word(mode), delta],
-      [balances, amounts.reduce((n, part) => (n << 32n) | BigInt(part), 0n)],
-    ]) {
-      const data = Buffer.from(payload, "hex");
-      const { execResult } = await engine.runCall({ to, data, gasLimit: 100_000_000n });
-      assert.ifError(execResult.exceptionError);
-      assert.equal(Buffer.from(execResult.returnValue).toString("hex"), word(expected));
-    }
+  const methods = artifacts.CallbackProbe.evm.methodIdentifiers;
+  const phase = artifacts.SwapHook.evm.methodIdentifiers["phase()"];
+  const packed = amounts => amounts.reduce((n, part) => (n << 32n) | BigInt(part), 0n);
+  async function expect(target, payload, expected) {
+    const data = Buffer.from(payload, "hex");
+    const { execResult } = await engine.runCall({ to: target, data, gasLimit: 100_000_000n });
+    assert.ifError(execResult.exceptionError);
+    assert.equal(Buffer.from(execResult.returnValue).toString("hex"), word(expected), payload);
+    return execResult.logs;
   }
+  async function checkState(stage, hookBalances, balances) {
+    await expect(hook, phase, stage);
+    await expect(to, methods["hookBalances()"], packed(hookBalances));
+    await expect(to, methods["balances()"], packed(balances));
+  }
+  await expect(to, selector + word(5), (-100n << 128n) | 98n);
+  await expect(to, methods["balances()"], packed([3096, 2898, 0, 98]));
+  await expect(to, selector + word(14), (3094n << 128n) | 2896n);
+  await checkState(0, [0, 0], [2, 2, 3094, 2994]);
+
+  // Same two currencies and caller, with a second pool distinguished by its hook.
+  for (const [mode, error] of [[18, "1e048e1d"], [19, "90bfb865"]]) {
+    const logs = await expect(to, methods["caught(uint256)"] + word(mode), "0x" + error);
+    assert.equal(logs.length, 0);
+    await checkState(0, [0, 0], [2, 2, 3094, 2994]);
+  }
+  for (const row of JSON.parse(fixture("pool_hooks.json"))) {
+    const [first, second] = row.delta.map(BigInt);
+    const logs = await expect(to, selector + word(row.mode), (first << 128n) | BigInt.asUintN(128, second));
+    assert.equal(logs.length, row.events.length);
+    await checkState(row.phase, row.hook, row.balances);
+  }
+  for (const row of JSON.parse(fixture("pool_fees.json"))) {
+    if (row.error) {
+      const logs = await expect(to, methods["caught(uint256)"] + word(row.mode), "0x" + row.error);
+      assert.equal(logs.length, 0);
+    } else {
+      const logs = await expect(to, selector + word(row.mode), (-100n << 128n) | BigInt(row.out));
+      const data = Buffer.from(logs.at(-1)[2]);
+      assert.equal(data.length, 192);
+      assert.equal(data.subarray(160).toString("hex"), word(row.fee));
+    }
+    await expect(to, methods["balances()"], packed(row.balances));
+  }
+  console.log("PoolManager dynamic fee override, rejection, zero fee and restoration passed");
+  console.log("PoolManager ten callbacks, two rollbacks, signed hook deltas and three-party balances passed");
   console.log(rows.length, "PoolManager unlock, settlement, liquidity and swap cases passed");
   console.log("PoolManager persisted swap and subsequent position withdrawal passed");
 }

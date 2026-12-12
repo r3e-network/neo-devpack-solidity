@@ -148,6 +148,15 @@ pub(crate) fn build_cli_command() -> Command {
                 .num_args(1),
         )
         .arg(
+            Arg::new("hook-flags")
+                .long("hook-flags")
+                .value_name("MASK")
+                .requires("deployer")
+                .conflicts_with_all(["standard-json", "analyze"])
+                .value_parser(hook_flags::parse_flags)
+                .help("Match Uniswap V4 hook address bits (decimal or hex) by varying the NEF source fragment"),
+        )
+        .arg(
             Arg::new("include-path")
                 .short('I')
                 .long("include-path")

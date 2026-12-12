@@ -443,6 +443,9 @@ neo-solc contract.sol --nef-source https://example.com/src.sol --json-warnings
 # Predict the deployed contract hash (Neo derives it from sender + NEF checksum + manifest name)
 neo-solc contract.sol --deployer 0x0123456789abcdef0123456789abcdef01234567
 
+# Match Uniswap V4 beforeSwap and afterSwap flags with no return deltas
+neo-solc SwapObserver.sol --contract SwapObserver --format deploy --nef-source SwapObserver.sol --deployer 0x0123456789abcdef0123456789abcdef01234567 --hook-flags 0xc0
+
 # Only emit outputs for specific contracts (repeatable; useful when imports include extra contracts)
 neo-solc contract.sol --contract MyContract -o build/MyContract
 
