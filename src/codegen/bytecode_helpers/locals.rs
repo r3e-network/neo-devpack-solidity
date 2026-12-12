@@ -1,11 +1,6 @@
-use super::*;
 use crate::opcode::OpCode;
 
-pub(crate) fn emit_load_parameter(
-    bytecode: &mut Vec<u8>,
-    _method: &FunctionMetadata,
-    index: usize,
-) {
+pub(crate) fn emit_load_parameter(bytecode: &mut Vec<u8>, index: usize) {
     if index <= 6 {
         bytecode.push(OpCode::ldarg(index as u8).byte());
     } else {

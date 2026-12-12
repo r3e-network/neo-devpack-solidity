@@ -619,3 +619,36 @@ fn cross_package_relative_imports_resolve_via_virtual_path() {
     assert!(names.contains(&"A"));
     assert!(names.contains(&"B"));
 }
+
+#[test]
+fn virtual_package_duplicates_require_matching_paths_and_sources() {
+    let temp = tempfile::tempdir().unwrap();
+    let roots = [temp.path().join("vendor"), temp.path().join("installed")];
+    let [vendor, installed] = roots.clone().map(|dir| dir.join("@scope/pkg"));
+    fs::create_dir_all(&vendor).unwrap();
+    fs::create_dir_all(&installed).unwrap();
+    let entry = vendor.join("App.sol");
+    fs::write(
+        &entry,
+        r#"import "./Bridge.sol"; import "./Shared.sol"; contract App is Shared {}"#,
+    )
+    .unwrap();
+    fs::write(installed.join("Bridge.sol"), r#"import "./Shared.sol";"#).unwrap();
+    fs::write(installed.join("Shared.sol"), "contract Shared {}\n").unwrap();
+    fs::write(vendor.join("Shared.sol"), "contract Shared {}\r\n").unwrap();
+
+    let resolved = resolve_solidity_sources_with_imports(&entry, &roots).unwrap();
+    assert_eq!(resolved.files.len(), 3);
+    assert_eq!(
+        resolved.combined_source.matches("contract Shared").count(),
+        1
+    );
+
+    fs::write(vendor.join("Shared.sol"), "contract Shared { uint x; }\n").unwrap();
+    let distinct = resolve_solidity_sources_with_imports(&entry, &roots).unwrap();
+    assert_eq!(
+        distinct.files.len(),
+        4,
+        "preserve conflicting package versions"
+    );
+}

@@ -130,8 +130,7 @@ pub(crate) fn lower_storage_reference_push(
     };
 
     if !reference.field_path.is_empty() {
-        let field_keys: Vec<[u8; 32]> =
-            reference.field_path.iter().map(|field| field.key).collect();
+        let field_keys = reference.field_keys();
         instructions.push(Instruction::StoreStructArrayElement {
             state_index: reference.state_index,
             key_types: reference.key_types.clone(),
@@ -256,8 +255,7 @@ pub(crate) fn lower_storage_reference_pop(
     });
 
     if !reference.field_path.is_empty() {
-        let field_keys: Vec<[u8; 32]> =
-            reference.field_path.iter().map(|field| field.key).collect();
+        let field_keys = reference.field_keys();
         instructions.push(Instruction::LoadStructArrayElement {
             state_index: reference.state_index,
             key_types: reference.key_types.clone(),
@@ -293,8 +291,7 @@ pub(crate) fn lower_storage_reference_pop(
         load_expression(expr, ctx, instructions);
     }
     if !reference.field_path.is_empty() {
-        let field_keys: Vec<[u8; 32]> =
-            reference.field_path.iter().map(|field| field.key).collect();
+        let field_keys = reference.field_keys();
         instructions.push(Instruction::StoreStructArrayElement {
             state_index: reference.state_index,
             key_types: reference.key_types.clone(),

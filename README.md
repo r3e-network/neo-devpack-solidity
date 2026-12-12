@@ -110,6 +110,9 @@ make test-deploy-smoke-full
 
 ### Deploy Famous Upstream EVM Contracts on Neo N3
 
+For reproducible scans of **unmodified OpenZeppelin 5.4.0 and 5.6.1 sources**, see
+[OpenZeppelin compatibility and local chain checks](docs/solidity/openzeppelin-compatibility.md).
+
 To demonstrate compiler capability on widely used upstream contracts (OpenZeppelin, Aave, Safe, Uniswap, Chainlink), run:
 
 ```bash

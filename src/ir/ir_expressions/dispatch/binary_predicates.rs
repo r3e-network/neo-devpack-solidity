@@ -154,14 +154,8 @@ pub(crate) fn should_emit_u256_arith_guard(
     is_uint256_operand(left, ctx) || is_uint256_operand(right, ctx)
 }
 
-/// Batch-#30 H1: detect narrow unsigned integer operands (uint8/16/32/64/128)
-/// so we can emit a width-aware post-op overflow check. The runtime performs
-/// arithmetic through the i64/BigInt stack-item paths which DON'T wrap at the
-/// narrow Solidity width; `uint8(255) + uint8(1)` evaluates to `256` on the
-/// stack instead of Panic(0x11). Returns the bit width when BOTH operand
-/// types are the same narrow unsigned width (Solidity rejects mixed-width
-/// arithmetic at parse time unless one side is an untyped literal, in which
-/// case we rely on the typed operand's width).
+/// Widen to the larger narrow operand. Untyped literals adapt to
+/// the typed operand, and the caller handles 256-bit values separately.
 pub(crate) fn narrow_unsigned_bits(
     left: &Expression,
     right: &Expression,
@@ -176,7 +170,7 @@ pub(crate) fn narrow_unsigned_bits(
             _ => None,
         }
     }
-    narrow_bits(left, ctx).or_else(|| narrow_bits(right, ctx))
+    narrow_bits(left, ctx).max(narrow_bits(right, ctx))
 }
 
 /// Batch-#30 H1: gate for narrow unsigned (uintN, N in {8,16,32,64,128})
@@ -213,14 +207,8 @@ pub(crate) fn should_emit_narrow_u_arith_guard(
     narrow_unsigned_bits(left, right, ctx)
 }
 
-/// Task #154: detect narrow signed integer operands (int8/16/32/64/128) so we
-/// can emit a width-aware post-op overflow check. The runtime performs
-/// arithmetic through the i64/BigInt stack-item paths which DON'T wrap at the
-/// narrow Solidity width; `int128(type(int128).max) + int128(1)` evaluates to
-/// `2^127` on the stack instead of Panic(0x11). Returns the bit width when
-/// BOTH operand types are the same narrow signed width (Solidity rejects
-/// mixed-width arithmetic at parse time unless one side is an untyped literal,
-/// in which case we rely on the typed operand's width).
+/// Widen to the larger narrow operand. Untyped literals adapt to
+/// the typed operand, and the caller handles 256-bit values separately.
 pub(crate) fn narrow_signed_bits(
     left: &Expression,
     right: &Expression,
@@ -234,7 +222,7 @@ pub(crate) fn narrow_signed_bits(
             _ => None,
         }
     }
-    narrow_bits(left, ctx).or_else(|| narrow_bits(right, ctx))
+    narrow_bits(left, ctx).max(narrow_bits(right, ctx))
 }
 
 /// Task #154: gate for narrow signed (intN, N in {8,16,32,64,128}) Add/Sub/Mul

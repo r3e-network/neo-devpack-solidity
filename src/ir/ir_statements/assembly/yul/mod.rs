@@ -3,15 +3,10 @@ use super::*;
 // ===========================================================================
 // Task #99 — yul (inline assembly) lowering.
 //
-// Scope (per the task plan):
-//   * mstore/mload/return  — the three memory opcodes exercised by the
-//     `batch39_n3_yul_mstore_mload_return_ignored_until_task_99` harness.
-//   * `let x := expr` / `x := expr` — yul local variable declarations and
-//     assignments (the harness uses `let v := mload(0x40)`).
-//   * A handful of pure-arithmetic opcodes: add/sub/mul/div + iszero/eq/lt/gt
-//     which show up alongside mstore/mload in real yul idioms. Everything
-//     else (for/switch/sload/sstore/call/...) falls back to the legacy no-op
-//     warning path so contracts using more exotic yul still compile.
+// Lower the supported arithmetic, memory, storage and control flow
+// operations transactionally. Unknown blocks retain a named warning.
+// Typed buffers and arrays bypass the raw memory space when their
+// address patterns are recognized (see buffers.rs and arrays.rs).
 //
 // Memory model:
 //   Yul exposes a flat byte-addressed memory. We materialise it as a NeoVM
@@ -44,6 +39,16 @@ pub(crate) fn lower_yul_block(
     let snapshot = instructions.len();
 
     let mut state = YulLoweringState::new();
+    if arrays::retype_words(block, ctx, instructions).is_some() {
+        return true;
+    }
+    if let Some(ok) = buffers::bind_cursor(block, &mut state, ctx, instructions) {
+        return ok;
+    }
+    if let Some(array_init) = arrays::singleton_allocations(block, ctx) {
+        instructions.extend(array_init);
+        return true;
+    }
 
     for stmt in &block.statements {
         if !lower_yul_statement(stmt, &mut state, ctx, instructions) {
@@ -54,20 +59,12 @@ pub(crate) fn lower_yul_block(
         }
     }
 
-    // Prepend memory-buffer AND transient-map initialisation at the snapshot
-    // boundary. The memory buffer is always per-block (yul memory is scratch,
-    // cleared each call to `assembly`). The transient map is initialised
-    // only in the block that first introduces `__yul_transient` — later
-    // blocks in the same function resolve the slot by name and reuse the
-    // already-live map (EIP-1153 per-tx persistence across yul blocks).
-    // Task #184 mirrors the transient-map pattern for `__yul_returndata`:
-    // allocated function-wide, initialised once in the first block that
-    // references it.
+    // Memory is block-local. Transient storage lives in the invocation's
+    // static slots, so branches and internal calls need no map prelude.
     let needs_memory_init = state.memory_local.is_some();
-    let needs_transient_init = state.transient_allocated_here;
     let needs_returndata_init = state.returndata_allocated_here;
 
-    if needs_memory_init || needs_transient_init || needs_returndata_init {
+    if needs_memory_init || needs_returndata_init {
         let mut init: Vec<Instruction> = Vec::new();
         if let Some(mem_local) = state.memory_local {
             init.push(Instruction::PushLiteral(LiteralValue::Integer(
@@ -75,22 +72,6 @@ pub(crate) fn lower_yul_block(
             )));
             init.push(Instruction::NewBuffer);
             init.push(Instruction::StoreLocal(mem_local));
-        }
-        if needs_transient_init {
-            // `transient_allocated_here ⇒ transient_local` is a compiler
-            // invariant (`ensure_transient` sets both together). Under
-            // `panic = "abort"` a future refactor that broke the pairing
-            // would abort the process instantly; degrade to a diagnostic
-            // and roll back this block instead.
-            let Some(transient_local) = state.transient_local else {
-                ctx.record_error(
-                    "internal: transient_allocated_here set but transient_local was not populated",
-                );
-                instructions.truncate(snapshot);
-                return false;
-            };
-            init.push(Instruction::NewMap);
-            init.push(Instruction::StoreLocal(transient_local));
         }
         if needs_returndata_init {
             let Some(rd_local) = state.returndata_local else {
@@ -130,18 +111,6 @@ pub(crate) const YUL_MEMORY_BYTES: u64 = 256;
 /// variable names to NeoVM local slots.
 pub(crate) struct YulLoweringState {
     memory_local: Option<usize>,
-    /// Task #100 — the transient-storage map local. Unlike `memory_local`,
-    /// this is allocated at the FUNCTION level (via the shared
-    /// `__yul_transient` name) so it persists across multiple `assembly { }`
-    /// blocks in the same function — which is what EIP-1153 requires
-    /// (tstore in block A; tload in block B must return the stored value).
-    transient_local: Option<usize>,
-    /// True iff this block is the one that first introduced the transient
-    /// map. The block prelude will emit `NEWMAP + StoreLocal` so the map is
-    /// initialised before any tstore/tload. Subsequent yul blocks in the
-    /// same function find the slot via `ctx.resolve_local("__yul_transient")`
-    /// and skip the init.
-    transient_allocated_here: bool,
     /// Task #184 — the yul-visible returndata buffer. EVM exposes the result
     /// of the most-recent external call through `returndatasize` / `returndatacopy`.
     /// NeoVM has no native returndata concept, so we model it as a per-function
@@ -166,8 +135,6 @@ impl YulLoweringState {
     pub(crate) fn new() -> Self {
         Self {
             memory_local: None,
-            transient_local: None,
-            transient_allocated_here: false,
             returndata_local: None,
             returndata_allocated_here: false,
             yul_locals: std::collections::HashMap::new(),
@@ -187,34 +154,8 @@ impl YulLoweringState {
         slot
     }
 
-    /// Lazily allocate the yul transient-storage map local. Unlike
-    /// `ensure_memory`, this is keyed on a FUNCTION-wide name so later yul
-    /// blocks in the same function pick up the same slot (and the same
-    /// already-initialised map). The block that first introduces the local
-    /// sets `transient_allocated_here` so `lower_yul_block` emits the
-    /// NEWMAP prelude before the body.
-    pub(crate) fn ensure_transient(&mut self, ctx: &mut LoweringContext) -> usize {
-        if let Some(slot) = self.transient_local {
-            return slot;
-        }
-        // If an earlier yul block in the SAME function already allocated
-        // `__yul_transient`, reuse that slot — the map is already live and
-        // any stored values must persist (EIP-1153 per-tx semantics).
-        if let Some(existing) = ctx.resolve_local("__yul_transient") {
-            self.transient_local = Some(existing);
-            return existing;
-        }
-        // First use anywhere in the function: allocate the slot and mark
-        // this block as the one responsible for emitting the NEWMAP
-        // init prelude.
-        let slot = ctx.allocate_local("__yul_transient".to_string(), None);
-        self.transient_local = Some(slot);
-        self.transient_allocated_here = true;
-        slot
-    }
-
     /// Task #184 — lazily allocate the yul returndata buffer local. Mirrors
-    /// `ensure_transient` in that the slot is function-scoped (so a hypothetical
+    /// other function-scoped scratch slots (so a hypothetical
     /// future "stash return value after Target(t).f()" shim can write to the
     /// same buffer that `returndatacopy` reads from across yul blocks). The
     /// block that first introduces the slot sets `returndata_allocated_here`
@@ -282,6 +223,8 @@ fn lower_two_arg_yul_call(
     true
 }
 
+mod arrays;
+mod buffers;
 mod dispatch;
 pub(crate) use dispatch::*;
 mod opcodes;

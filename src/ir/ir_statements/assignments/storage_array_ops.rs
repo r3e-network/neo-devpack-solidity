@@ -161,20 +161,51 @@ pub(crate) fn lower_storage_array_assign_from_memory(
 /// Integer`. Mirror-image of `lower_storage_array_assign_from_memory`: read
 /// each element via the same slot layout the writer used and SETITEM it into
 /// the new array. Leaves nothing on the stack (stores into `dst_slot` itself).
-pub(crate) fn lower_storage_array_read_to_memory(
-    state_index: usize,
-    element_type: ValueType,
+pub(crate) fn try_copy_storage_array(
+    expr: &Expression,
     dst_slot: usize,
     ctx: &mut LoweringContext,
     instructions: &mut Vec<Instruction>,
-) {
+) -> bool {
+    if !matches!(ctx.local_type(dst_slot), Some(ValueType::Array(_))) {
+        return false;
+    }
+    // Storage roots can be shadowed by memory locals and parameters.
+    let mut root = expr;
+    while let Expression::MemberAccess(_, inner, _) | Expression::ArraySubscript(_, inner, _) = root
+    {
+        root = inner;
+    }
+    if let Expression::Variable(id) = root {
+        if ctx.storage_alias(&id.name).is_none()
+            && (ctx.param_index_map.contains_key(&id.name) || ctx.resolve_local(&id.name).is_some())
+        {
+            return false;
+        }
+    }
+    let Some(mut reference) = resolve_storage_reference(expr, ctx) else {
+        return false;
+    };
+    let ValueType::Array(element) = &reference.value_type else {
+        return false;
+    };
+    let element_type = (**element).clone();
+    if !capture_storage_keys(&mut reference, ctx, instructions) {
+        return true;
+    }
+    let state_index = reference.state_index;
     let uint256 = ValueType::Integer {
         signed: false,
         bits: 256,
     };
     // len = length scalar in the state slot.
     let len_local = ctx.allocate_local("__arr_copy_len".to_string(), Some(uint256.clone()));
-    instructions.push(Instruction::LoadState(state_index));
+    if reference.key_types.is_empty() && reference.field_path.is_empty() {
+        instructions.push(Instruction::LoadState(state_index));
+    } else if !emit_storage_load(&reference, ctx, instructions) {
+        ctx.record_error("cannot read storage array length");
+        return true;
+    }
     instructions.push(Instruction::StoreLocal(len_local));
 
     // dst = new array[len] (zero-initialized; overwritten below).
@@ -204,17 +235,36 @@ pub(crate) fn lower_storage_array_read_to_memory(
     instructions.push(Instruction::LoadLocal(dst_slot));
     instructions.push(Instruction::LoadLocal(idx_local));
     instructions.push(Instruction::LoadLocal(idx_local));
-    if matches!(element_type, ValueType::Struct { .. }) {
+    for key in reference
+        .trailing_key_expressions
+        .iter()
+        .rev()
+        .chain(reference.key_expressions.iter().rev())
+    {
+        load_expression(key, ctx, instructions);
+    }
+    if !reference.trailing_key_expressions.is_empty() {
+        let mut trailing_key_types = reference.trailing_key_types.clone();
+        trailing_key_types.push(uint256);
+        instructions.push(Instruction::LoadStructFieldMappingElement {
+            state_index,
+            key_types: reference.key_types.clone(),
+            field_keys: reference.field_keys(),
+            trailing_key_types,
+            value_type: element_type,
+        });
+    } else if !reference.field_path.is_empty() || matches!(element_type, ValueType::Struct { .. }) {
         instructions.push(Instruction::LoadStructArrayElement {
             state_index,
-            key_types: Vec::new(),
-            field_keys: Vec::new(),
-            element_type: element_type.clone(),
+            key_types: reference.key_types.clone(),
+            field_keys: reference.field_keys(),
+            element_type,
         });
     } else {
+        reference.key_types.push(uint256);
         instructions.push(Instruction::LoadMappingElement {
             state_index,
-            key_types: vec![uint256.clone()],
+            key_types: reference.key_types,
         });
     }
     instructions.push(Instruction::ArraySet);
@@ -228,6 +278,7 @@ pub(crate) fn lower_storage_array_read_to_memory(
     instructions.push(Instruction::StoreLocal(idx_local));
     instructions.push(Instruction::Jump { target: cond_label });
     instructions.push(Instruction::Label(end_label));
+    true
 }
 
 // ============================================================================
@@ -265,6 +316,19 @@ pub(crate) fn is_this_external_tuple_call(rhs: &Expression, ctx: &mut LoweringCo
         "call" | "staticcall" | "delegatecall" | "callcode"
     ) {
         return false;
+    }
+
+    // Library namespaces can infer as Address. Their merged methods and
+    // super calls return VM items directly, including tuple arrays.
+    if let Some(base) = resolve_static_library_base(inner, ctx) {
+        if base == "super"
+            || ctx
+                .selector_registry
+                .internal_library_functions
+                .contains_key(&base)
+        {
+            return false;
+        }
     }
 
     // Shape 1 — `this.method()`.

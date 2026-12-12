@@ -107,6 +107,55 @@ pub(crate) fn generate_contract_bytecode(
     let mut call_fixups: Vec<CallPatch> = Vec::new();
     let mut token_fixups: Vec<MethodTokenPatch> = Vec::new();
 
+    // Initialize only on manifest entry. CALL_L and PUSHA must target the
+    // function body after the prelude, even for an internally called public
+    // function. Re-running INITSSLOT in an existing context faults on N3.
+    let mut static_loads = ir_module
+        .functions
+        .iter()
+        .flat_map(|f| &f.basic_blocks)
+        .flat_map(|b| &b.instructions);
+    let transient_map = static_loads
+        .clone()
+        .any(|instr| matches!(instr, ir::Instruction::LoadTransientMap));
+    let yul_arrays = static_loads.any(|instr| matches!(instr, ir::Instruction::LoadYulArrays));
+    let transient_fields: Vec<_> = ir_module
+        .state_variables
+        .iter()
+        .filter(|v| v.is_transient)
+        .collect();
+    let mut prelude = Vec::new();
+    if yul_arrays || transient_map || !transient_fields.is_empty() {
+        let slots = if yul_arrays {
+            3
+        } else if transient_fields.is_empty() {
+            1
+        } else {
+            2
+        };
+        prelude.extend([OpCode::INITSSLOT.byte(), slots]);
+        if yul_arrays {
+            prelude.extend([OpCode::NEWMAP.byte(), OpCode::STSFLD2.byte()]);
+        }
+        if transient_map {
+            prelude.extend([OpCode::NEWMAP.byte(), OpCode::STSFLD0.byte()]);
+        }
+        if !transient_fields.is_empty() {
+            prelude.push(OpCode::NEWMAP.byte());
+            for field in transient_fields {
+                prelude.push(OpCode::DUP.byte());
+                push_data(&mut prelude, &field.storage_key);
+                append_default_value(&mut prelude, &field.ty);
+                prelude.push(OpCode::SETITEM.byte());
+            }
+            prelude.push(OpCode::STSFLD1.byte());
+        }
+    }
+    let mut offset_map = HashMap::new();
+    metadata
+        .methods
+        .retain(|method| !method.is_storage_template());
+
     // Sort methods so that public/external methods are emitted before internal/private ones.
     // This ensures the first public method (typically `run`) starts at offset 0, which is
     // where the runtime begins execution. Internal helper functions are placed after.
@@ -160,6 +209,14 @@ pub(crate) fn generate_contract_bytecode(
 
         let offset = bytecode.len() as u32;
         method.offset = offset;
+        if matches!(
+            method.visibility,
+            VisibilityKind::Public | VisibilityKind::External
+        ) || method.name == "_deploy"
+        {
+            bytecode.extend_from_slice(&prelude);
+        }
+        offset_map.insert(method_name.clone(), bytecode.len() as u32);
 
         if verbose {
             println!(
@@ -168,7 +225,7 @@ pub(crate) fn generate_contract_bytecode(
         }
 
         let (function_bytes, patches, token_patches) =
-            emit_ir_function(ir_function, ir_module, method, use_callt)?;
+            emit_ir_function(ir_function, ir_module, method.parameters.len(), use_callt)?;
         let base_position = bytecode.len();
         bytecode.extend_from_slice(&function_bytes);
 
@@ -188,11 +245,25 @@ pub(crate) fn generate_contract_bytecode(
         }
     }
 
-    let offset_map: HashMap<String, u32> = metadata
-        .methods
-        .iter()
-        .map(|method| (method.neo_name.clone(), method.offset))
-        .collect();
+    // These private arithmetic routines use ordinary CALL_L fixups but
+    // have no manifest entries. Emit each referenced routine exactly once.
+    let needed = |name: &str| call_fixups.iter().any(|patch| patch.target == name);
+    let helpers = needed(ir::MULMOD_HELPER)
+        .then(ir::mulmod_helper)
+        .into_iter()
+        .chain(
+            ir::YUL_ARITHMETIC
+                .into_iter()
+                .filter(|(name, _)| needed(name))
+                .map(|(name, op)| ir::yul_arithmetic_helper(name, op)),
+        );
+    for helper in helpers {
+        let (bytes, calls, tokens) =
+            emit_ir_function(&helper, ir_module, helper.parameters.len(), use_callt)?;
+        debug_assert!(calls.is_empty() && tokens.is_empty());
+        offset_map.insert(helper.name, bytecode.len() as u32);
+        bytecode.extend(bytes);
+    }
 
     for fixup in call_fixups {
         if let Some(target_offset) = offset_map.get(&fixup.target) {

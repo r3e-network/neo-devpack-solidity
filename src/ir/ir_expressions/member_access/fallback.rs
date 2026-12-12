@@ -83,6 +83,30 @@ pub(crate) fn lower_generic_member_access(
                 return true;
             }
 
+            // A qualified internal function value (e.g. Comparators.lt)
+            // uses the same PUSHA/CALLA representation as a bare function.
+            // Only an unambiguous method keeps its unmangled name.
+            if ctx
+                .selector_registry
+                .internal_library_functions
+                .get(&namespace_id.name)
+                .is_some_and(|functions| functions.contains(&member.name))
+            {
+                if ctx.function_overloads.iter().any(|((name, _), bucket)| {
+                    name == &member.name && bucket.iter().any(|(_, neo)| neo == name)
+                }) {
+                    instructions.push(Instruction::PushFunctionOffset {
+                        name: member.name.clone(),
+                    });
+                    return true;
+                }
+                ctx.record_error(format!(
+                    "cannot resolve overloaded library function reference '{}.{}'",
+                    namespace_id.name, member.name
+                ));
+                return false;
+            }
+
             // The namespace is a known contract/library/enum type, but `member`
             // is not one of its constants, state variables, or enum variants.
             // Previously this fell through to the generic handler below and was

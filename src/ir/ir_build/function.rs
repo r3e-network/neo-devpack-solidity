@@ -1,4 +1,5 @@
 use super::*;
+use crate::type_system::NeoType;
 
 impl Function {
     #[allow(clippy::too_many_arguments)]
@@ -89,6 +90,25 @@ impl Function {
             storage_pointer_returning_fns,
             using_operator_bindings,
         );
+
+        // Hand-written assembly may consume the sole unnamed uint256[N]
+        // memory parameter directly from the first decoded words at 0x80.
+        if let [param] = metadata.parameters.as_slice() {
+            if let Some(NeoType::Array(element, Some(n))) = &param.neo_type {
+                if param.name.as_deref().is_none_or(str::is_empty)
+                    && param.storage.as_deref() == Some("memory")
+                    && matches!(
+                        element.as_ref(),
+                        NeoType::Integer {
+                            signed: false,
+                            bits: 256
+                        }
+                    )
+                {
+                    ctx.yul_input_words = *n;
+                }
+            }
+        }
 
         // Task #186 — register function-pointer bindings for parameters whose
         // declared Solidity type is `function (...) ... returns (...)`. The

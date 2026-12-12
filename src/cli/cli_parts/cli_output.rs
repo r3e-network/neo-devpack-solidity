@@ -105,9 +105,7 @@ pub(crate) fn write_nef_file(
     source: &str,
     json_warnings: bool,
 ) -> Result<u32, String> {
-    let resolved_source = canonicalize_source_path(source);
-
-    let (clamped, truncated) = clamp_nef_source_with_flag(&resolved_source);
+    let (clamped, truncated) = clamp_nef_source_with_flag(source);
     if truncated {
         let msg = format!("NEF source exceeds {NEF_SOURCE_MAX_BYTES} bytes and was truncated");
         emit_warning(&msg, None, json_warnings, Some("NEF_SOURCE_TRUNCATED"));
@@ -145,9 +143,7 @@ pub(crate) fn write_json_file(
     source: &str,
     json_warnings: bool,
 ) -> Result<(), String> {
-    let resolved_source = canonicalize_source_path(source);
-
-    let (clamped, truncated) = clamp_nef_source_with_flag(&resolved_source);
+    let (clamped, truncated) = clamp_nef_source_with_flag(source);
     if truncated {
         let msg = format!("NEF source exceeds {NEF_SOURCE_MAX_BYTES} bytes and was truncated");
         emit_warning(&msg, None, json_warnings, Some("NEF_SOURCE_TRUNCATED"));

@@ -21,8 +21,10 @@ pub(crate) fn find_named_struct_type(value_type: &ValueType, name: &str) -> Opti
             // The exact-match branch wins when both qualified and short
             // forms are searched in turn, so callers that pass a qualified
             // name still disambiguate against duplicates.
-            if struct_name.eq_ignore_ascii_case(name)
-                || last_segment(struct_name).eq_ignore_ascii_case(lookup_short)
+            // Solidity names are case-sensitive. In particular, the method
+            // m.set(k,v) must not construct an unrelated struct named Set.
+            if struct_name == name
+                || (!name.contains('.') && last_segment(struct_name) == lookup_short)
             {
                 return Some(value_type.clone());
             }

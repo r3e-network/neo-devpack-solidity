@@ -105,9 +105,6 @@ pub(crate) fn lower_variable_expression(
                 field_path: Vec::new(),
                 trailing_key_expressions: Vec::new(),
                 trailing_key_types: Vec::new(),
-                is_transient: ctx
-                    .state_metadata(state_index)
-                    .is_some_and(|m| m.is_transient),
             };
             return emit_storage_load(&reference, ctx, instructions);
         }

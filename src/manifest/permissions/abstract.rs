@@ -24,7 +24,7 @@ pub(crate) fn apply_instruction(
         CallIndirect, Convert, Drop, Dup, EmitEvent, EmitEventByName, EndTry, GetSize, HasKey,
         IsType, Jump, JumpIf, Label, LoadLocal, LoadMappingElement, LoadParameter,
         LoadRuntimeValue, LoadState, LoadStorageDynamic, LoadStructArrayElement, LoadStructField,
-        LoadStructFieldMappingElement, LogicalNot, MemCpy, NewArray, NewBuffer, NewMap,
+        LoadStructFieldMappingElement, LoadTransientMap, LogicalNot, MemCpy, NewArray, NewBuffer,
         PushFunctionOffset, PushLiteral, Return, ReturnDefault, ReturnVoid, ReverseItems,
         StoreArrayDeepCopy, StoreLocal, StoreMappingElement, StoreParameter, StoreState,
         StoreStructArrayElement, StoreStructField, StoreStructFieldMappingElement, Substr, Swap,
@@ -120,6 +120,10 @@ pub(crate) fn apply_instruction(
             pop_value(&mut state.stack)?;
             state.stack.push(AbstractValue::Unknown);
         }
+        crate::ir::Instruction::NativeModMul => {
+            pop_n(&mut state.stack, 3)?;
+            state.stack.push(AbstractValue::Unknown);
+        }
         CallFunction { name, arg_count } => {
             pop_n(&mut state.stack, *arg_count)?;
             let returns_value = ir_module
@@ -177,7 +181,7 @@ pub(crate) fn apply_instruction(
             pop_value(&mut state.stack)?;
             state.stack.push(AbstractValue::Unknown);
         }
-        NewMap => {
+        LoadTransientMap | crate::ir::Instruction::LoadYulArrays => {
             state.stack.push(AbstractValue::Unknown);
         }
         ArrayGet => {

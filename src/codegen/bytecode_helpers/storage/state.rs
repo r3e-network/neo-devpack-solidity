@@ -7,6 +7,16 @@ pub(crate) fn emit_load_state(bytecode: &mut Vec<u8>, module: &ir::Module, index
         .get(index)
         .map(|state| state.storage_key.as_slice())
         .unwrap_or(&[]);
+    if module
+        .state_variables
+        .get(index)
+        .is_some_and(|s| s.is_transient)
+    {
+        bytecode.push(OpCode::LDSFLD1.byte());
+        push_data(bytecode, key);
+        bytecode.push(OpCode::PICKITEM.byte());
+        return;
+    }
     let value_type = module.state_variables.get(index).map(|state| &state.ty);
 
     push_data(bytecode, key);
@@ -24,6 +34,16 @@ pub(crate) fn emit_store_state(bytecode: &mut Vec<u8>, module: &ir::Module, inde
         .map(|state| state.storage_key.as_slice())
         .unwrap_or(&[]);
 
+    if module
+        .state_variables
+        .get(index)
+        .is_some_and(|s| s.is_transient)
+    {
+        bytecode.push(OpCode::LDSFLD1.byte());
+        push_data(bytecode, key);
+        bytecode.extend([OpCode::ROT.byte(), OpCode::SETITEM.byte()]);
+        return;
+    }
     push_data(bytecode, key);
     emit_syscall(bytecode, "System.Storage.GetContext");
     // Stack order for System.Storage.Put: [value, key, context]

@@ -1,5 +1,13 @@
 use super::*;
 
+/// A field hash and its position among the dynamic indexes of a slot.
+/// In root.groups[k].items[i], groups follows zero keys and items follows one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct StorageFieldKey {
+    pub after_keys: usize,
+    pub key: [u8; 32],
+}
+
 /// IR module representing a compiled contract
 #[derive(Debug)]
 pub struct Module {
@@ -70,6 +78,8 @@ pub struct StateVariable {
     pub is_constant: bool,
     pub is_immutable: bool,
     pub storage_key: Vec<u8>,
+    /// Typed transient state lives in a separate static map from Yul slots.
+    pub is_transient: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -196,25 +206,25 @@ pub enum Instruction {
     LoadStructField {
         state_index: usize,
         key_types: Vec<ValueType>,
-        field_keys: Vec<[u8; 32]>,
+        field_keys: Vec<StorageFieldKey>,
         field_type: ValueType,
     },
     StoreStructField {
         state_index: usize,
         key_types: Vec<ValueType>,
-        field_keys: Vec<[u8; 32]>,
+        field_keys: Vec<StorageFieldKey>,
         field_type: ValueType,
     },
     LoadStructArrayElement {
         state_index: usize,
         key_types: Vec<ValueType>,
-        field_keys: Vec<[u8; 32]>,
+        field_keys: Vec<StorageFieldKey>,
         element_type: ValueType,
     },
     StoreStructArrayElement {
         state_index: usize,
         key_types: Vec<ValueType>,
-        field_keys: Vec<[u8; 32]>,
+        field_keys: Vec<StorageFieldKey>,
         element_type: ValueType,
     },
     // Task #82: nested mapping inside struct-field access, e.g. `slots[k].balances[a]`.
@@ -223,14 +233,14 @@ pub enum Instruction {
     LoadStructFieldMappingElement {
         state_index: usize,
         key_types: Vec<ValueType>,
-        field_keys: Vec<[u8; 32]>,
+        field_keys: Vec<StorageFieldKey>,
         trailing_key_types: Vec<ValueType>,
         value_type: ValueType,
     },
     StoreStructFieldMappingElement {
         state_index: usize,
         key_types: Vec<ValueType>,
-        field_keys: Vec<[u8; 32]>,
+        field_keys: Vec<StorageFieldKey>,
         trailing_key_types: Vec<ValueType>,
     },
     LoadRuntimeValue(RuntimeValue),
@@ -282,10 +292,12 @@ pub enum Instruction {
     NewArray {
         element_type: ValueType,
     },
-    /// Allocate a new empty map (NeoVM `NEWMAP`). Used by Task #100 yul
-    /// `tstore`/`tload` lowering to back `__yul_transient` with an in-memory
-    /// key-value store that lives for the duration of the current invocation.
-    NewMap,
+    /// Load the invocation-local Yul tstore/tload map (NeoVM LDSFLD0).
+    LoadTransientMap,
+    /// Invocation-local table of memory arrays accessed via Yul word pointers.
+    LoadYulArrays,
+    /// Native full-product remainder for nonnegative operands.
+    NativeModMul,
     ArrayGet,
     ArraySet,
     /// NeoVM `HASKEY` opcode: pops `[collection, key]`, pushes `Boolean` — `true`

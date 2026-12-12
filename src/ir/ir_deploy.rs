@@ -253,7 +253,9 @@ pub(crate) fn build_deploy_function_with_warnings(
                         name: constructor.name.clone(),
                         arg_count: param_count,
                     });
-                    instructions.push(Instruction::Jump { target: end_dispatch });
+                    instructions.push(Instruction::Jump {
+                        target: end_dispatch,
+                    });
                 }
                 instructions.push(Instruction::Label(next_label));
                 // Default fallback (constructor 0 for i==0, last for is_last):

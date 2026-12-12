@@ -17,7 +17,7 @@ pub(crate) use builtins::*;
 mod member_calls;
 pub(crate) use member_calls::*;
 mod member_storage;
-pub(crate) use member_storage::*;
+use member_storage::try_inline_storage_call;
 mod member_resolution;
 pub(crate) use member_resolution::*;
 mod variable_calls;

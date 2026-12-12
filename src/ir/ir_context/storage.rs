@@ -1,5 +1,44 @@
 use super::*;
 
+/// A storage pointer captures its indexes at the binding site. Replaying
+/// the original expression on every access repeats side effects and lets
+/// a helper's parameter accidentally shadow a caller's key.
+pub(crate) fn capture_storage_keys(
+    reference: &mut StorageReference,
+    ctx: &mut LoweringContext,
+    instructions: &mut Vec<Instruction>,
+) -> bool {
+    let keys = reference
+        .key_expressions
+        .iter_mut()
+        .zip(&reference.key_types)
+        .chain(
+            reference
+                .trailing_key_expressions
+                .iter_mut()
+                .zip(&reference.trailing_key_types),
+        );
+    for (expr, ty) in keys {
+        if matches!(expr, Expression::Variable(id) if id.name.starts_with("#slot:")) {
+            continue;
+        }
+        if !try_lower_bytesn_literal_canonical(expr, ty, ctx, instructions)
+            && !lower_expression(expr, ctx, instructions)
+        {
+            ctx.record_error("could not evaluate storage pointer index");
+            return false;
+        }
+        let name = format!("#slot:{}", ctx.next_label());
+        let slot = ctx.allocate_local(name.clone(), Some(ty.clone()));
+        instructions.push(Instruction::StoreLocal(slot));
+        *expr = Expression::Variable(Identifier {
+            loc: solang_parser::pt::Loc::Implicit,
+            name,
+        });
+    }
+    true
+}
+
 pub(crate) fn resolve_storage_reference(
     expression: &Expression,
     ctx: &LoweringContext,
@@ -30,9 +69,6 @@ pub(crate) fn resolve_storage_reference(
                         state_type,
                         ValueType::Struct { .. } | ValueType::Array(_) | ValueType::Mapping { .. }
                     ) {
-                        let is_transient = ctx
-                            .state_metadata(state_index)
-                            .is_some_and(|m| m.is_transient);
                         return Some(StorageReference {
                             state_index,
                             key_expressions: Vec::new(),
@@ -41,7 +77,6 @@ pub(crate) fn resolve_storage_reference(
                             field_path: Vec::new(),
                             trailing_key_expressions: Vec::new(),
                             trailing_key_types: Vec::new(),
-                            is_transient,
                         });
                     }
                 }
@@ -71,9 +106,6 @@ pub(crate) fn resolve_storage_reference(
                 state_type,
                 ValueType::Struct { .. } | ValueType::Array(_) | ValueType::Mapping { .. }
             ) {
-                let is_transient = ctx
-                    .state_metadata(state_index)
-                    .is_some_and(|m| m.is_transient);
                 Some(StorageReference {
                     state_index,
                     key_expressions: Vec::new(),
@@ -82,7 +114,6 @@ pub(crate) fn resolve_storage_reference(
                     field_path: Vec::new(),
                     trailing_key_expressions: Vec::new(),
                     trailing_key_types: Vec::new(),
-                    is_transient,
                 })
             } else {
                 None
@@ -90,17 +121,8 @@ pub(crate) fn resolve_storage_reference(
         }
         Expression::MemberAccess(_, inner, member) => {
             let mut base = resolve_storage_reference(inner, ctx)?;
-            // Field access only makes sense on a struct-typed current value (not on a
-            // mapping/array tail — those must be subscripted first).
-            if !base.trailing_key_expressions.is_empty() {
-                return None;
-            }
             let field = find_struct_field(&base.value_type, &member.name)?;
-            base.field_path.push(StorageReferenceField {
-                key: field.key,
-                ty: field.ty.clone(),
-            });
-            base.value_type = field.ty.clone();
+            base.select_field(field.key, field.ty.clone());
             Some(base)
         }
         Expression::ArraySubscript(_, inner, Some(index_expr)) => {
@@ -146,13 +168,6 @@ pub(crate) fn emit_storage_load(
     ctx: &mut LoweringContext,
     instructions: &mut Vec<Instruction>,
 ) -> bool {
-    // Task #204 — `transient` state variables (Solidity 0.8.28+, EIP-1153)
-    // route to the per-invocation `__yul_transient` map instead of persistent
-    // storage, giving real EIP-1153 semantics (values cleared at end of tx).
-    if reference.is_transient {
-        return emit_transient_load(reference, ctx, instructions);
-    }
-
     let tmp_id = ctx.next_label();
 
     // Evaluate mapping/array keys left-to-right (Solidity semantics) and store them so we can
@@ -213,8 +228,7 @@ pub(crate) fn emit_storage_load(
 
     // Task #82: nested mapping inside struct field — `slots[k].balances[a]`.
     if !reference.trailing_key_expressions.is_empty() && !reference.field_path.is_empty() {
-        let field_keys: Vec<[u8; 32]> =
-            reference.field_path.iter().map(|field| field.key).collect();
+        let field_keys = reference.field_keys();
         push_trailing_keys_for_slot(instructions);
         push_keys_for_slot(instructions);
         instructions.push(Instruction::LoadStructFieldMappingElement {
@@ -228,8 +242,7 @@ pub(crate) fn emit_storage_load(
     }
 
     if let Some(field) = reference.field_path.last() {
-        let field_keys: Vec<[u8; 32]> =
-            reference.field_path.iter().map(|field| field.key).collect();
+        let field_keys = reference.field_keys();
         push_keys_for_slot(instructions);
         instructions.push(Instruction::LoadStructField {
             state_index: reference.state_index,
@@ -274,7 +287,10 @@ pub(crate) fn emit_storage_load(
             instructions.push(Instruction::LoadStructField {
                 state_index: reference.state_index,
                 key_types: reference.key_types.clone(),
-                field_keys: vec![field.key],
+                field_keys: vec![StorageFieldKey {
+                    after_keys: reference.key_types.len(),
+                    key: field.key,
+                }],
                 field_type: field.ty.clone(),
             });
             instructions.push(Instruction::ArraySet);
@@ -292,105 +308,11 @@ pub(crate) fn emit_storage_load(
     true
 }
 
-/// Task #204 — load from a `transient` state variable via the per-invocation
-/// `__yul_transient` map (EIP-1153). Missing keys yield `0`, matching Solidity's
-/// default-initialized transient storage. The map is allocated as a function
-/// local `__yul_transient`; the first access in a function emits the NEWMAP
-/// prelude via `ctx.transient_map_init_pending`.
-pub(crate) fn emit_transient_load(
-    reference: &StorageReference,
-    ctx: &mut LoweringContext,
-    instructions: &mut Vec<Instruction>,
-) -> bool {
-    let transient_local = ensure_transient_local(ctx, instructions);
-
-    // Key: scalar transient vars use slot 0; struct fields use their index.
-    let key = transient_key(reference);
-
-    // [map, key] -> HASKEY -> if false: drop both, push 0; else PICKITEM.
-    instructions.push(Instruction::LoadLocal(transient_local));
-    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(key)));
-    instructions.push(Instruction::Dup);
-    instructions.push(Instruction::Swap);
-    instructions.push(Instruction::HasKey);
-    let hit_label = ctx.next_label();
-    let end_label = ctx.next_label();
-    // JumpIf branches when the condition is FALSE -> miss path.
-    instructions.push(Instruction::JumpIf { target: hit_label });
-    instructions.push(Instruction::Drop(ValueType::Any));
-    instructions.push(Instruction::Drop(ValueType::Any));
-    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(BigInt::zero())));
-    instructions.push(Instruction::Jump { target: end_label });
-    instructions.push(Instruction::Label(hit_label));
-    instructions.push(Instruction::ArrayGet);
-    instructions.push(Instruction::Label(end_label));
-    true
-}
-
-/// Task #204 — store into a `transient` state variable via `__yul_transient`.
-/// The caller has already lowered the value, leaving it on top of the stack;
-/// we push `[map, key]` beneath it via a local stash so SETITEM sees
-/// `[map, key, value]`.
-pub(crate) fn emit_transient_store(
-    reference: &StorageReference,
-    ctx: &mut LoweringContext,
-    instructions: &mut Vec<Instruction>,
-) -> bool {
-    let transient_local = ensure_transient_local(ctx, instructions);
-    let key = transient_key(reference);
-
-    // Stash the value (already on the stack) so we can push map+key beneath it.
-    let tmp = ctx.next_label();
-    let value_local = ctx.allocate_local(format!("__transient_val_{tmp}"), None);
-    instructions.push(Instruction::StoreLocal(value_local));
-
-    instructions.push(Instruction::LoadLocal(transient_local));
-    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(key)));
-    instructions.push(Instruction::LoadLocal(value_local));
-    instructions.push(Instruction::ArraySet); // SETITEM [map, key, value]
-    true
-}
-
-/// Compute the map key for a transient reference: struct field index or 0.
-fn transient_key(reference: &StorageReference) -> BigInt {
-    match &reference.field_path.last() {
-        Some(field) => BigInt::from(
-            reference
-                .field_path
-                .iter()
-                .position(|f| f.key == field.key)
-                .unwrap_or(0),
-        ),
-        _ => BigInt::zero(),
-    }
-}
-
-/// Ensure `__yul_transient` exists as a live NEWMAP for this function.
-/// Allocates the local and, on first use in this function, queues a
-/// `NEWMAP; StoreLocal` prelude via `ctx.transient_map_init_pending`.
-fn ensure_transient_local(ctx: &mut LoweringContext, instructions: &mut Vec<Instruction>) -> usize {
-    if let Some(slot) = ctx.resolve_local("__yul_transient") {
-        return slot;
-    }
-    let slot = ctx.allocate_local("__yul_transient".to_string(), None);
-    // Emit the NEWMAP prelude inline right here — it is stack-neutral and
-    // idempotent because subsequent calls resolve the existing slot above.
-    instructions.push(Instruction::NewMap);
-    instructions.push(Instruction::StoreLocal(slot));
-    slot
-}
-
 pub(crate) fn emit_storage_store(
     reference: &StorageReference,
     ctx: &mut LoweringContext,
     instructions: &mut Vec<Instruction>,
 ) -> bool {
-    // Task #204 — `transient` state variables route to the per-invocation
-    // `__yul_transient` map (EIP-1153 semantics).
-    if reference.is_transient {
-        return emit_transient_store(reference, ctx, instructions);
-    }
-
     let tmp_id = ctx.next_label();
 
     // Evaluate mapping/array keys left-to-right and store them in locals so we can re-push them
@@ -449,8 +371,7 @@ pub(crate) fn emit_storage_store(
 
     // Task #82: nested mapping inside struct field — `slots[k].balances[a] = v`.
     if !reference.trailing_key_expressions.is_empty() && !reference.field_path.is_empty() {
-        let field_keys: Vec<[u8; 32]> =
-            reference.field_path.iter().map(|field| field.key).collect();
+        let field_keys = reference.field_keys();
         push_trailing_keys_for_slot(instructions);
         push_keys_for_slot(instructions);
         instructions.push(Instruction::StoreStructFieldMappingElement {
@@ -463,8 +384,7 @@ pub(crate) fn emit_storage_store(
     }
 
     if let Some(field) = reference.field_path.last() {
-        let field_keys: Vec<[u8; 32]> =
-            reference.field_path.iter().map(|field| field.key).collect();
+        let field_keys = reference.field_keys();
         push_keys_for_slot(instructions);
         instructions.push(Instruction::StoreStructField {
             state_index: reference.state_index,
@@ -503,7 +423,10 @@ pub(crate) fn emit_storage_store(
             instructions.push(Instruction::StoreStructField {
                 state_index: reference.state_index,
                 key_types: reference.key_types.clone(),
-                field_keys: vec![field.key],
+                field_keys: vec![StorageFieldKey {
+                    after_keys: reference.key_types.len(),
+                    key: field.key,
+                }],
                 field_type: field.ty.clone(),
             });
         }

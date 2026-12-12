@@ -190,12 +190,12 @@ pub fn analyze_upgrade_patterns(source: &str) -> Vec<UpgradeFinding> {
     if ETHER_UNIT_RE.is_match(source) {
         findings.push(UpgradeFinding::new(
             "source_scan",
-            UpgradeSeverity::Error,
+            UpgradeSeverity::Warning,
             UpgradeCategory::ManualMigration,
             Some("SCAN_ETHER_UNITS"),
             None::<String>,
-            "Ether-denominated value units are EVM-specific and do not map directly to Neo N3 execution.",
-            Some("Use integer GAS fractions (10^8) or NEP-17 payment flows instead."),
+            "Ether units preserve Solidity's numeric multipliers without conversion to GAS.",
+            Some("Review native payments because 1 GAS = 10^8 fractions."),
         ));
     }
 

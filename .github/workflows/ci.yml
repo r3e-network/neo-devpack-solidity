@@ -208,7 +208,11 @@ jobs:
   # compiled (not run) by the default/all-features jobs and only executed here.
   # ==========================================================================
   neoxp-diff:
-    name: Neo-Express Differential
+    name: Neo-Express Differential (OpenZeppelin ${{ matrix.oz }})
+    strategy:
+      fail-fast: false
+      matrix:
+        oz: ['5.4.0', '5.6.1']
     needs: daily-gate
     if: needs.daily-gate.outputs.should_run == 'true'
     runs-on: ubuntu-latest
@@ -241,5 +245,10 @@ jobs:
           sudo apt-get install -y -qq jq xxd
       - name: Pin neo-solc binary for the differential harness
         run: echo "NEO_SOLC=$PWD/target/release/neo-solc" >> "$GITHUB_ENV"
+      - name: Check unmodified OpenZeppelin sources
+        run: |
+          npm install --prefix "$RUNNER_TEMP/oz" --no-save --ignore-scripts @openzeppelin/contracts@${{ matrix.oz }} @openzeppelin/contracts-upgradeable@${{ matrix.oz }}
+          echo "NEO_SOL_OZ_INSTALL_DIR=$RUNNER_TEMP/oz/node_modules" >> "$GITHUB_ENV"
+          python3 scripts/check_openzeppelin_compat.py "$NEO_SOLC" "$RUNNER_TEMP/oz/node_modules" --fail-on-runtime-trap
       - name: Run neoxp differential tests
-        run: cargo test --features neoxp-diff -- --ignored
+        run: cargo test --locked --features neoxp-diff --test neoxp_differential -- --ignored --test-threads=1

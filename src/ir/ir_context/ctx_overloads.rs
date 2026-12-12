@@ -21,6 +21,24 @@ pub(crate) fn overload_arg_matches(arg: &ValueType, param: &ValueType) -> bool {
 }
 
 impl<'a> LoweringContext<'a> {
+    pub(crate) fn qualified_library_method(
+        &self,
+        owner: &str,
+        name: &str,
+        arity: usize,
+    ) -> Option<&str> {
+        let signature = self
+            .selector_registry
+            .library_signatures
+            .get(&(owner.to_owned(), name.to_owned(), arity))?
+            .as_deref()?;
+        self.function_overloads
+            .get(&(name.to_owned(), arity))?
+            .iter()
+            .find(|(_, neo)| neo == name || neo == signature)
+            .map(|(_, neo)| neo.as_str())
+    }
+
     pub(crate) fn neo_function_name(&self, name: &str, arg_count: usize) -> Option<String> {
         self.function_overloads
             .get(&(name.to_string(), arg_count))

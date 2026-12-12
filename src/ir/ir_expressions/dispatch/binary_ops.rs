@@ -12,9 +12,7 @@ fn lower_binary_expr_with_udo(
     instructions: &mut Vec<Instruction>,
     operator: BinaryOperator,
 ) -> bool {
-    if try_lower_user_defined_operator(left, right, ctx, instructions, operator)
-        .unwrap_or(false)
-    {
+    if try_lower_user_defined_operator(left, right, ctx, instructions, operator).unwrap_or(false) {
         return true;
     }
     lower_binary_expr(left, right, ctx, instructions, operator)

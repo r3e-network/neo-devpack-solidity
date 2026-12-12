@@ -74,6 +74,15 @@ pub(crate) fn emit_mapping_slot(
 
     push_data(bytecode, &base_slot);
 
+    emit_key_path(bytecode, key_types, use_callt, token_patches);
+}
+
+fn emit_key_path(
+    bytecode: &mut Vec<u8>,
+    key_types: &[ValueType],
+    use_callt: bool,
+    token_patches: &mut Vec<MethodTokenPatch>,
+) {
     for key_type in key_types {
         bytecode.push(OpCode::SWAP.byte()); // swap slot <-> key
         emit_serialize_key(bytecode, key_type, use_callt, token_patches);
@@ -95,20 +104,21 @@ pub(crate) fn emit_struct_field_slot(
     module: &ir::Module,
     state_index: usize,
     key_types: &[ValueType],
-    field_keys: &[[u8; 32]],
+    field_keys: &[ir::StorageFieldKey],
     use_callt: bool,
     token_patches: &mut Vec<MethodTokenPatch>,
 ) {
-    emit_mapping_slot(
-        bytecode,
-        module,
-        state_index,
-        key_types,
-        use_callt,
-        token_patches,
-    );
-    for field_key in field_keys {
-        push_data(bytecode, field_key);
+    emit_mapping_slot(bytecode, module, state_index, &[], use_callt, token_patches);
+    let mut consumed = 0;
+    for field in field_keys {
+        emit_key_path(
+            bytecode,
+            &key_types[consumed..field.after_keys],
+            use_callt,
+            token_patches,
+        );
+        consumed = field.after_keys;
+        push_data(bytecode, &field.key);
         bytecode.push(OpCode::SWAP.byte()); // swap slot and field key bytes
         bytecode.push(OpCode::CAT.byte()); // concatenate
         emit_native_contract_call(
@@ -120,6 +130,7 @@ pub(crate) fn emit_struct_field_slot(
             token_patches,
         );
     }
+    emit_key_path(bytecode, &key_types[consumed..], use_callt, token_patches);
 }
 
 pub(crate) fn emit_load_mapping(
@@ -299,7 +310,7 @@ pub(crate) struct StructFieldMappingSlot<'a> {
     pub(crate) module: &'a ir::Module,
     pub(crate) state_index: usize,
     pub(crate) key_types: &'a [ValueType],
-    pub(crate) field_keys: &'a [[u8; 32]],
+    pub(crate) field_keys: &'a [ir::StorageFieldKey],
     pub(crate) trailing_key_types: &'a [ValueType],
     pub(crate) use_callt: bool,
 }

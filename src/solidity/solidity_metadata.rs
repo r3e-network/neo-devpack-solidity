@@ -1,7 +1,85 @@
 use super::*;
 
+impl FunctionMetadata {
+    /// Direct storage-pointer forwarder. The caller still checks that the
+    /// returned identifier names a state variable in the current contract.
+    pub fn storage_root_name(&self) -> Option<String> {
+        let [result] = self.return_parameters.as_slice() else {
+            return None;
+        };
+        if !self.parameters.is_empty() || result.storage.as_deref() != Some("storage") {
+            return None;
+        }
+        match extract_return_expression(&self.body)? {
+            Expression::Variable(id) => Some(id.name),
+            _ => None,
+        }
+    }
+
+    /// Internal helpers specialized by the IR at a concrete storage path.
+    /// They have no standalone NeoVM calling convention or entry offset.
+    pub fn is_storage_template(&self) -> bool {
+        matches!(
+            self.visibility,
+            VisibilityKind::Internal | VisibilityKind::Private
+        ) && self.kind == FunctionKind::Regular
+            && self.body.is_some()
+            && self.parameters.first().is_some_and(|p| {
+                p.storage.as_deref() == Some("storage")
+                    && (matches!(p.neo_type, Some(NeoType::Struct { .. }))
+                        || self.is_array_length_writer())
+            })
+            && self
+                .parameters
+                .iter()
+                .all(|p| p.name.as_ref().is_some_and(|name| !name.is_empty()))
+    }
+
+    /// A storage array's root holds its length on both backends. Only
+    /// specialize an exact root write, never arbitrary EVM slot arithmetic.
+    pub fn is_array_length_writer(&self) -> bool {
+        use solang_parser::pt::{YulExpression as Expr, YulStatement as Stmt};
+        let [array, len] = self.parameters.as_slice() else {
+            return false;
+        };
+        if array.storage.as_deref() != Some("storage")
+            || !matches!(array.neo_type, Some(NeoType::Array(_, None)))
+            || !self.return_parameters.is_empty()
+        {
+            return false;
+        }
+        let Some(Statement::Block { statements, .. }) = self.body.as_ref() else {
+            return false;
+        };
+        let [Statement::Assembly { block, .. }] = statements.as_slice() else {
+            return false;
+        };
+        let [Stmt::FunctionCall(call)] = block.statements.as_slice() else {
+            return false;
+        };
+        let [Expr::SuffixAccess(_, base, suffix), Expr::Variable(value)] =
+            call.arguments.as_slice()
+        else {
+            return false;
+        };
+        call.id.name == "sstore"
+            && suffix.name == "slot"
+            && matches!(base.as_ref(), Expr::Variable(id) if array.name.as_ref() == Some(&id.name))
+            && len.name.as_ref() == Some(&value.name)
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct SelectorRegistry {
+    /// A unique signature within a library can become overloaded after
+    /// merging peers (e.g. Math.min and SignedMath.min). None means there
+    /// are multiple candidates even within the declaring library.
+    pub library_signatures: std::collections::HashMap<(String, String, usize), Option<String>>,
+    pub library_value_types: std::collections::HashSet<(String, String)>,
+    /// Internal functions that can be referenced as code pointers by library
+    /// name. Keep the declaring namespace even after merging helper bodies.
+    pub internal_library_functions:
+        std::collections::HashMap<String, std::collections::HashSet<String>>,
     /// Mapping of Solidity type name -> method name -> list of selectors (one per overload).
     ///
     /// This supports lowering expressions like `IERC20.transfer.selector` into a constant
@@ -170,7 +248,7 @@ pub struct StateVariableMetadata {
     pub ty: String,
     pub is_constant: bool,
     pub is_immutable: bool,
-    /// `transient` data location (0.8.28+). Persisted on NeoVM; warned.
+    /// `transient` data location (0.8.28+). Scoped to one NeoVM invocation.
     pub is_transient: bool,
     pub visibility: Option<String>,
     pub neo_type: Option<NeoType>,

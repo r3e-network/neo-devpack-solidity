@@ -17,6 +17,7 @@ impl StateVariable {
             ),
             is_constant: symbol.is_constant,
             is_immutable: symbol.is_immutable,
+            is_transient: symbol.is_transient,
             storage_key,
         }
     }

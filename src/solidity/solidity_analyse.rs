@@ -28,8 +28,10 @@ use super::*;
 
 pub(crate) mod classify;
 pub(crate) mod convert_stage;
+mod library_references;
 pub(crate) mod library_validation;
 pub(crate) mod sibling_merge;
+mod storage_namespaces;
 pub(crate) mod type_sharing;
 
 pub(crate) use classify::*;
@@ -95,11 +97,5 @@ pub fn analyse_all_sources(source: &str) -> Result<Vec<ContractMetadata>, Solidi
         .collect();
 
     let selected = if has_primary { primary } else { fallback };
-    convert_all_contracts(
-        selected,
-        &contract_map,
-        &contract_types,
-        &libraries,
-        has_primary,
-    )
+    convert_all_contracts(selected, &contract_map, &contract_types, &libraries)
 }

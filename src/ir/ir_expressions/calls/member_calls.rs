@@ -132,6 +132,17 @@ pub(crate) fn try_lower_member_call(
         // `TypeName.wrap(value)` and `TypeName.unwrap(value)` are identity operations
         // on NeoVM since user-defined value types are transparent type aliases.
         if (member.name == "wrap" || member.name == "unwrap") && args.len() == 1 {
+            if let Expression::MemberAccess(_, owner, alias) = inner.as_ref() {
+                if let Some(base) = resolve_static_library_base(owner, ctx) {
+                    if ctx
+                        .selector_registry
+                        .library_value_types
+                        .contains(&(base, alias.name.clone()))
+                    {
+                        return Some(lower_expression(&args[0], ctx, instructions));
+                    }
+                }
+            }
             if let Expression::Variable(type_id) = inner.as_ref() {
                 let is_type_alias = !ctx.param_index_map.contains_key(&type_id.name)
                     && ctx.resolve_local(&type_id.name).is_none()
@@ -163,6 +174,9 @@ pub(crate) fn try_lower_member_call(
         let chained_call_binds_to_using_library = inner_is_function_call
             && ctx.has_using_directives()
             && ctx.function_names.contains(&member.name)
+            && infer_type_from_expression(inner, ctx).is_none_or(|ty| {
+                ctx.receiver_matches_function_overload(&member.name, args.len() + 1, &ty)
+            })
             && ctx
                 .neo_function_name(&member.name, args.len() + 1)
                 .is_some();
@@ -383,6 +397,24 @@ pub(crate) fn try_lower_member_call(
                 // Namespaced library call `Lib.f(0x01..)`: args are parameters
                 // 0.. (no receiver). Canonicalize a bytesN literal arg to its BE
                 // ByteString so the library callee gets the right bytes.
+                let resolved = static_library_base
+                    .as_deref()
+                    .and_then(|owner| ctx.qualified_library_method(owner, &member.name, args.len()))
+                    .map(str::to_owned)
+                    .or_else(|| resolve_library_call(&member.name, None, args, ctx));
+                let Some(neo_name) = resolved else {
+                    ctx.record_error(format!(
+                        "no matching library overload for '{}'",
+                        member.name
+                    ));
+                    return Some(false);
+                };
+                if let Some(result) =
+                    try_inline_storage_call(&neo_name, None, args, ctx, instructions)
+                {
+                    return Some(result);
+                }
+                let is_void = ctx.is_void_function(&neo_name);
                 for (index, arg) in args.iter().enumerate() {
                     if !lower_call_arg_canonical(
                         &member.name,
@@ -397,23 +429,14 @@ pub(crate) fn try_lower_member_call(
                 }
 
                 if success {
-                    if let Some(neo_name) = ctx.neo_function_name(&member.name, args.len()) {
-                        instructions.push(Instruction::CallFunction {
-                            name: neo_name,
-                            arg_count: args.len(),
-                        });
-                    } else {
-                        for _ in args {
-                            instructions.push(Instruction::Drop(ValueType::Any));
-                        }
-                        instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
-                            BigInt::zero(),
-                        )));
-                    }
+                    instructions.push(Instruction::CallFunction {
+                        name: neo_name,
+                        arg_count: args.len(),
+                    });
                 }
                 // Void functions don't push a value onto the stack, so return
                 // false to prevent the caller from emitting a spurious DROP.
-                if ctx.is_void_function(&member.name) {
+                if is_void {
                     return Some(false);
                 }
                 return Some(success);
@@ -423,7 +446,7 @@ pub(crate) fn try_lower_member_call(
             let without_receiver = ctx.neo_function_name(&member.name, args.len());
             let receiver_type = infer_type_from_expression(inner.as_ref(), ctx);
 
-            let (neo_name, arg_count, use_receiver) = if let Some(name) = with_receiver {
+            let (arg_count, use_receiver) = if with_receiver.is_some() {
                 if !ctx.has_using_directives() {
                     ctx.record_error_with_suggestion(
                         format!(
@@ -540,38 +563,11 @@ pub(crate) fn try_lower_member_call(
                     }
                 }
 
-                // Task #91 — storage-pointer receiver inlining. When the
-                // library function declares `T storage d` as its first
-                // parameter, a regular `CallFunction` would materialise the
-                // receiver into a struct copy and `d.x = v` would mutate a
-                // local. Inline the body with `d` aliased to the caller's
-                // `StorageReference` instead. See
-                // `inline_library_storage_call` below.
-                if let Some(body_info) = ctx
-                    .library_storage_body(&member.name, args.len() + 1)
-                    .cloned()
-                {
-                    if let Some(reference) = resolve_storage_reference(inner.as_ref(), ctx) {
-                        let produces_value = body_info.return_type.is_some();
-                        let _ = inline_library_storage_call(
-                            body_info,
-                            reference,
-                            args,
-                            ctx,
-                            instructions,
-                        );
-                        // Void library calls must report `false` so the outer
-                        // expression-statement lowering does not emit a
-                        // spurious `Drop` against an empty stack.
-                        return Some(produces_value);
-                    }
-                }
-
-                (name, args.len() + 1, true)
-            } else if let Some(name) = without_receiver {
+                (args.len() + 1, true)
+            } else if without_receiver.is_some() {
                 // Compatibility fallback for merged library helpers where the
                 // receiver parameter is erased in the lowered signature.
-                (name, args.len(), false)
+                (args.len(), false)
             } else {
                 let mut success = true;
                 if !lower_expression(inner.as_ref(), ctx, instructions) {
@@ -591,6 +587,21 @@ pub(crate) fn try_lower_member_call(
                 )));
                 return Some(success);
             };
+
+            let receiver = use_receiver.then_some(inner.as_ref());
+            let Some(neo_name) = resolve_library_call(&member.name, receiver, args, ctx) else {
+                ctx.record_error(format!(
+                    "no matching library overload for '{}'",
+                    member.name
+                ));
+                return Some(false);
+            };
+            if let Some(result) =
+                try_inline_storage_call(&neo_name, receiver, args, ctx, instructions)
+            {
+                return Some(result);
+            }
+            let is_void = ctx.is_void_function(&neo_name);
 
             // The receiver `inner` is the library function's FIRST parameter
             // when `use_receiver` (e.g. `(0x01..).f()` via `using ... for`); the
@@ -640,7 +651,7 @@ pub(crate) fn try_lower_member_call(
             // does not emit a trailing DROP against an empty stack — a
             // "Stack underflow" VM fault. Mirrors the namespaced `Lib.f(...)`
             // void path above.
-            if ctx.is_void_function(&member.name) {
+            if is_void {
                 return Some(false);
             }
             return Some(success);

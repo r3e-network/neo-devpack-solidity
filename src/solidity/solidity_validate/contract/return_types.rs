@@ -68,6 +68,17 @@ pub(crate) fn validate_return_types(
             }
         }
 
+        if !is_exposed
+            && function.storage_root_name().is_some_and(|name| {
+                metadata.state_variables.iter().any(|state| {
+                    state.name.as_ref() == Some(&name)
+                        && state.neo_type == function.return_parameters[0].neo_type
+                        && state.neo_type.is_some()
+                })
+            })
+        {
+            continue;
+        }
         for ret_param in &function.return_parameters {
             if let Some(storage) = &ret_param.storage {
                 if storage == "storage" {

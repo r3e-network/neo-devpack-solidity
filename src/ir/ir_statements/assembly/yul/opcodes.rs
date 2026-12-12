@@ -52,9 +52,7 @@ pub(crate) fn lower_yul_exp(
         BigInt::zero(),
     )));
     instructions.push(Instruction::BinaryOp(BinaryOperator::Ne));
-    instructions.push(Instruction::JumpIf {
-        target: skip_mul,
-    });
+    instructions.push(Instruction::JumpIf { target: skip_mul });
     instructions.push(Instruction::LoadLocal(result_local));
     instructions.push(Instruction::LoadLocal(base_local));
     emit_u256_unchecked_mul_ir(ctx, instructions);
@@ -146,8 +144,9 @@ pub(crate) fn lower_yul_addmod(
 }
 
 /// Emit `mulmod(a, b, m)` — `(a * b) mod m` with full 512-bit intermediate.
-/// Reuses `emit_u256_mulmod_512bit_ir`; the caller guarantees `m != 0`
-/// (EVM mulmod by zero yields 0, so callers guard).
+/// Keep operands on the stack until the shared wide arithmetic routine
+/// consumes them. Nested calls cannot overwrite arguments of the outer
+/// operation, and unrolled blocks need no per-multiplication locals.
 pub(crate) fn lower_yul_mulmod(
     a_expr: &solang_parser::pt::YulExpression,
     b_expr: &solang_parser::pt::YulExpression,
@@ -156,45 +155,27 @@ pub(crate) fn lower_yul_mulmod(
     ctx: &mut LoweringContext,
     instructions: &mut Vec<Instruction>,
 ) -> bool {
-    let tmp = ctx.next_label();
-    let a_local = ctx.allocate_local(format!("__yul_mulmod_a_{tmp}"), None);
-    let b_local = ctx.allocate_local(format!("__yul_mulmod_b_{tmp}"), None);
-    let m_local = ctx.allocate_local(format!("__yul_mulmod_m_{tmp}"), None);
-
-    if !lower_yul_expression(a_expr, state, ctx, instructions) {
-        return false;
+    for operand in [a_expr, b_expr, m_expr] {
+        if !lower_yul_expression(operand, state, ctx, instructions) {
+            return false;
+        }
     }
-    instructions.push(Instruction::StoreLocal(a_local));
-    if !lower_yul_expression(b_expr, state, ctx, instructions) {
-        return false;
-    }
-    instructions.push(Instruction::StoreLocal(b_local));
-    if !lower_yul_expression(m_expr, state, ctx, instructions) {
-        return false;
-    }
-    instructions.push(Instruction::StoreLocal(m_local));
-
-    // EVM mulmod(a, b, 0) == 0.
-    let nonzero = ctx.next_label();
+    let zero = ctx.next_label();
     let done = ctx.next_label();
-    instructions.push(Instruction::LoadLocal(m_local));
-    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
-        BigInt::zero(),
-    )));
-    instructions.push(Instruction::BinaryOp(BinaryOperator::Eq));
-    instructions.push(Instruction::JumpIf { target: nonzero });
-    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
-        BigInt::zero(),
-    )));
-    instructions.push(Instruction::Jump { target: done });
-
-    instructions.push(Instruction::Label(nonzero));
-    instructions.push(Instruction::LoadLocal(a_local));
-    instructions.push(Instruction::LoadLocal(b_local));
-    instructions.push(Instruction::LoadLocal(m_local));
-    emit_u256_mulmod_512bit_ir(ctx, instructions);
-    instructions.push(Instruction::Label(done));
-    let _ = state;
+    instructions.extend([Instruction::Dup, Instruction::JumpIf { target: zero }]);
+    instructions.push(Instruction::CallFunction {
+        name: MULMOD_HELPER.to_owned(),
+        arg_count: 3,
+    });
+    instructions.extend([
+        Instruction::Jump { target: done },
+        Instruction::Label(zero),
+        Instruction::Drop(ValueType::Any),
+        Instruction::Drop(ValueType::Any),
+        Instruction::Drop(ValueType::Any),
+        Instruction::PushLiteral(LiteralValue::Integer(BigInt::zero())),
+        Instruction::Label(done),
+    ]);
     true
 }
 
@@ -332,6 +313,46 @@ pub(crate) fn lower_yul_mstore(
     instructions: &mut Vec<Instruction>,
 ) -> bool {
     let mem_local = state.ensure_memory(ctx);
+
+    // Fixed bytes and Yul string literals are left aligned in memory.
+    // Copy them in source order, including trailing zeros. Reversing them
+    // through the integer path would change the hash of overlapping writes.
+    use solang_parser::pt::YulExpression as Expr;
+    let literal = match value_expr {
+        Expr::HexStringLiteral(part, _) => decode_hex_segments(std::slice::from_ref(part)),
+        Expr::StringLiteral(part, _) => Some(string_literal_bytes(std::slice::from_ref(part))),
+        _ => None,
+    };
+    let fixed = match value_expr {
+        Expr::Variable(id) if !state.yul_locals.contains_key(&id.name) => matches!(
+            ctx.variable_type(&id.name),
+            Some(ValueType::ByteArray {
+                fixed_len: Some(32)
+            })
+        ),
+        _ => false,
+    };
+    if literal.is_some() || fixed {
+        instructions.push(Instruction::LoadLocal(mem_local));
+        if !lower_yul_expression(offset_expr, state, ctx, instructions) {
+            return false;
+        }
+        if let Some(mut bytes) = literal {
+            if bytes.len() > 32 {
+                return false;
+            }
+            bytes.resize(32, 0);
+            instructions.push(Instruction::PushLiteral(LiteralValue::ByteArray(bytes)));
+        } else if !lower_yul_expression(value_expr, state, ctx, instructions) {
+            return false;
+        }
+        instructions.extend([
+            Instruction::PushLiteral(LiteralValue::Integer(BigInt::zero())),
+            Instruction::PushLiteral(LiteralValue::Integer(32.into())),
+            Instruction::MemCpy,
+        ]);
+        return true;
+    }
 
     // Evaluate value first and stash it in a local so BE-encoding can work
     // without juggling offset on the stack at the same time.
@@ -507,12 +528,7 @@ pub(crate) fn lower_yul_return(
     true
 }
 
-/// Emit `tstore(slot, value)` — store `value` in the transient map under
-/// key `slot`. The `__yul_transient` map is lazily allocated in the first
-/// yul block that uses transient storage and reused (by name lookup) by
-/// every subsequent yul block in the same function, which gives EIP-1153's
-/// per-transaction persistence for the lifetime of this invocation.
-///
+/// Emit `tstore(slot, value)` using the invocation-wide static map.
 /// Stack shape for NeoVM SETITEM (0xD0): bottom → top = [collection, key, value].
 /// After the op, the map has been mutated in place and the stack is empty.
 pub(crate) fn lower_yul_tstore(
@@ -522,10 +538,8 @@ pub(crate) fn lower_yul_tstore(
     ctx: &mut LoweringContext,
     instructions: &mut Vec<Instruction>,
 ) -> bool {
-    let transient_local = state.ensure_transient(ctx);
-
     // Push [map, slot, value] in the order SETITEM expects.
-    instructions.push(Instruction::LoadLocal(transient_local));
+    instructions.push(Instruction::LoadTransientMap);
     if !lower_yul_expression(slot_expr, state, ctx, instructions) {
         return false;
     }
@@ -549,8 +563,6 @@ pub(crate) fn lower_yul_tload(
     ctx: &mut LoweringContext,
     instructions: &mut Vec<Instruction>,
 ) -> bool {
-    let transient_local = state.ensure_transient(ctx);
-
     // Stash the slot in a local so we can use it twice (once for HASKEY,
     // once for PICKITEM) without re-evaluating the expression.
     let tmp_id = ctx.next_label();
@@ -567,7 +579,7 @@ pub(crate) fn lower_yul_tload(
     let missing_label = ctx.next_label();
     let end_label = ctx.next_label();
 
-    instructions.push(Instruction::LoadLocal(transient_local));
+    instructions.push(Instruction::LoadTransientMap);
     instructions.push(Instruction::LoadLocal(slot_local));
     instructions.push(Instruction::HasKey);
     instructions.push(Instruction::JumpIf {
@@ -575,7 +587,7 @@ pub(crate) fn lower_yul_tload(
     });
 
     // key present → push map[slot]
-    instructions.push(Instruction::LoadLocal(transient_local));
+    instructions.push(Instruction::LoadTransientMap);
     instructions.push(Instruction::LoadLocal(slot_local));
     instructions.push(Instruction::ArrayGet); // PICKITEM 0xCE — works on Maps.
     instructions.push(Instruction::Jump { target: end_label });
@@ -785,7 +797,10 @@ pub(crate) fn lower_yul_env_call(
         }),
         "coinbase" => {
             // dBFT has no PoW miner; return address(0) (20 zero bytes).
-            instructions.push(Instruction::PushLiteral(LiteralValue::ByteArray(vec![0u8; 20])));
+            instructions.push(Instruction::PushLiteral(LiteralValue::ByteArray(vec![
+                0u8;
+                20
+            ])));
         }
         "difficulty" | "prevrandao" => instructions.push(Instruction::CallBuiltin {
             builtin: BuiltinCall::Syscall("System.Runtime.GetRandom".to_string()),
@@ -807,7 +822,10 @@ pub(crate) fn lower_yul_env_call(
             instructions.push(Instruction::BinaryOp(BinaryOperator::Eq));
             instructions.push(Instruction::JumpIf { target: notnull });
             instructions.push(Instruction::Drop(ValueType::Any));
-            instructions.push(Instruction::PushLiteral(LiteralValue::ByteArray(vec![0u8; 32])));
+            instructions.push(Instruction::PushLiteral(LiteralValue::ByteArray(vec![
+                0u8;
+                32
+            ])));
             instructions.push(Instruction::Jump { target: end });
             instructions.push(Instruction::Label(notnull));
             instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
@@ -828,9 +846,7 @@ pub(crate) fn lower_yul_env_call(
             // Neo N3 exposes the current contract hash via
             // `System.Runtime.GetExecutingScriptHash`.
             instructions.push(Instruction::CallBuiltin {
-                builtin: BuiltinCall::Syscall(
-                    "System.Runtime.GetExecutingScriptHash".to_string(),
-                ),
+                builtin: BuiltinCall::Syscall("System.Runtime.GetExecutingScriptHash".to_string()),
                 arg_count: 0,
             });
             instructions.push(Instruction::CallBuiltin {
@@ -862,7 +878,10 @@ pub(crate) fn lower_yul_env_call(
         "extcodehash" => {
             // No EVM code hash on Neo; return bytes32(0).
             instructions.push(Instruction::Drop(ValueType::Any));
-            instructions.push(Instruction::PushLiteral(LiteralValue::ByteArray(vec![0u8; 32])));
+            instructions.push(Instruction::PushLiteral(LiteralValue::ByteArray(vec![
+                0u8;
+                32
+            ])));
         }
         "extcodecopy" => {
             // extcodecopy(addr, dst, len): no EVM code; zero-fill memory[dst..].
@@ -882,7 +901,9 @@ pub(crate) fn lower_yul_env_call(
             instructions.push(Instruction::LoadLocal(mem_local));
             instructions.push(Instruction::LoadLocal(dst_local));
             instructions.push(Instruction::LoadLocal(zero_local));
-            instructions.push(Instruction::PushLiteral(LiteralValue::Integer(BigInt::zero())));
+            instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+                BigInt::zero(),
+            )));
             instructions.push(Instruction::LoadLocal(len_local));
             instructions.push(Instruction::MemCpy);
             // extcodecopy returns nothing; push a dummy 0 for statement-form Drop.

@@ -186,7 +186,7 @@ impl Module {
             .methods
             .iter()
             .filter(|method| method.return_parameters.is_empty())
-            .map(|method| method.name.clone())
+            .flat_map(|method| [method.name.clone(), method.neo_name.clone()])
             .collect();
 
         // Bug-hunt #9 — externally-callable (Public/External) functions keyed by
@@ -249,6 +249,12 @@ impl Module {
             }
             if let Some(first_return) = method.return_parameters.first() {
                 function_return_types.insert(key.clone(), ValueType::from_parameter(first_return));
+                if method.neo_name != method.name {
+                    function_return_types.insert(
+                        (method.neo_name.clone(), method.parameters.len()),
+                        ValueType::from_parameter(first_return),
+                    );
+                }
             }
             let param_names: Vec<String> = method
                 .parameters
@@ -334,7 +340,10 @@ impl Module {
                 let first_param = method.parameters.first()?;
                 let is_storage_pointer = first_param.storage.as_deref() == Some("storage");
                 let first_ty = first_param.neo_type.as_ref().map(ValueType::from_neotype)?;
-                if !is_storage_pointer || !matches!(first_ty, ValueType::Struct { .. }) {
+                if !is_storage_pointer
+                    || !(matches!(first_ty, ValueType::Struct { .. })
+                        || method.is_array_length_writer())
+                {
                     return None;
                 }
                 let body = method.body.clone()?;
@@ -357,12 +366,16 @@ impl Module {
                     .first()
                     .and_then(|p| p.neo_type.as_ref().map(ValueType::from_neotype));
                 Some((
-                    (method.name.clone(), method.parameters.len()),
+                    (method.neo_name.clone(), method.parameters.len()),
                     LibraryStorageBody {
                         param_names,
                         value_param_types,
                         body,
                         return_type,
+                        return_name: match method.return_parameters.as_slice() {
+                            [ret] => ret.name.clone(),
+                            _ => None,
+                        },
                     },
                 ))
             })
@@ -396,21 +409,7 @@ impl Module {
             .methods
             .iter()
             .filter_map(|method| {
-                if !method.parameters.is_empty() {
-                    return None;
-                }
-                if method.return_parameters.len() != 1 {
-                    return None;
-                }
-                let ret_param = method.return_parameters.first()?;
-                if ret_param.storage.as_deref() != Some("storage") {
-                    return None;
-                }
-                let body_expr = crate::solidity::extract_return_expression(&method.body)?;
-                let state_var_name = match body_expr {
-                    solang_parser::pt::Expression::Variable(id) => id.name,
-                    _ => return None,
-                };
+                let state_var_name = method.storage_root_name()?;
                 if !state_index_map.contains_key(&state_var_name) {
                     return None;
                 }
@@ -423,10 +422,18 @@ impl Module {
         let mut deploy_metadata: Option<&FunctionMetadata> = None;
         let mut errors = Vec::new();
         let mut warnings = Vec::new();
+        let mut templates = std::collections::HashSet::new();
 
         for method in metadata.methods.iter() {
             if method.name == "_deploy" {
                 deploy_metadata = Some(method);
+                continue;
+            }
+            // An internal storage parameter denotes a caller's slot, not
+            // a by-value VM argument. Specialize the body at each call
+            // site once the actual storage root and key path are known.
+            if method.is_storage_template() {
+                templates.insert(method.neo_name.as_str());
                 continue;
             }
 
@@ -516,6 +523,22 @@ impl Module {
             }
         }
 
+        // Never leave an unresolved template call or function pointer in
+        // the emitted module. This also checks constructor/deploy bodies.
+        if !templates.is_empty() {
+            for (caller, callees) in build_call_graph(&functions) {
+                for name in callees {
+                    if templates.contains(name.as_str()) {
+                        errors.push(IrDiagnostic {
+                            function_name: caller.clone(),
+                            message: format!("cannot resolve storage receiver for '{name}'"),
+                            suggestion: None,
+                            code: None,
+                        });
+                    }
+                }
+            }
+        }
         let hazards = compute_transitive_hazard_map(&functions);
         errors.extend(validate_safe_methods(metadata, &hazards));
         errors.extend(validate_pure_methods(metadata, &hazards));

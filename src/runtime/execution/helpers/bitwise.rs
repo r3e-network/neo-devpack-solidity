@@ -241,10 +241,11 @@ impl ExecutionContext {
         }
     }
 
-    /// True when the LHS is a wide ByteArray (>8 bytes) that would otherwise
-    /// be truncated by the narrow i64/u64 shift path. Task #H4.
-    fn shift_lhs_is_wide(item: &StackItem) -> bool {
-        matches!(item, StackItem::ByteArray { data: bytes, .. } if bytes.borrow().len() > 8)
+    /// NeoVM shift operands also accept integer-convertible stack
+    /// items. Short byte strings need signed LE decoding just as wide
+    /// values do, while the scalar fast paths expect integer variants.
+    fn shift_needs_conversion(item: &StackItem) -> bool {
+        matches!(item, StackItem::ByteArray { .. } | StackItem::Boolean(_))
     }
 
     pub(crate) fn shift_left(
@@ -263,7 +264,7 @@ impl ExecutionContext {
             // EIP-145: shift >= operand width silently produces 0.
             return Ok(Self::u256_bigint_to_stack_item(num_bigint::BigInt::from(0)));
         }
-        if Self::shift_lhs_is_wide(&value) || amount >= 64 {
+        if Self::shift_needs_conversion(&value) || amount >= 64 {
             let x =
                 self.coerce_item_to_bigint(&value)
                     .ok_or_else(|| RuntimeError::ExecutionError {
@@ -318,7 +319,7 @@ impl ExecutionContext {
         if amount >= 256 {
             return Ok(Self::u256_bigint_to_stack_item(num_bigint::BigInt::from(0)));
         }
-        if Self::shift_lhs_is_wide(&value) {
+        if Self::shift_needs_conversion(&value) {
             let x =
                 self.coerce_item_to_bigint(&value)
                     .ok_or_else(|| RuntimeError::ExecutionError {

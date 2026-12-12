@@ -8,6 +8,5 @@ mod helpers;
 pub(crate) use helpers::*;
 mod resolve_core;
 pub(crate) use resolve_core::*;
-mod resolve;
-pub use resolve::builtin_intrinsic_surface;
+pub(in crate::ir) mod resolve;
 pub(crate) use resolve::*;

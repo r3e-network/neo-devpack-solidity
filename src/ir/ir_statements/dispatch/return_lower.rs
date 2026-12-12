@@ -22,6 +22,12 @@ pub(crate) fn lower_return_statement(
     // emitting a raw `Return` that would exit the caller function.
     if let Some((slot, end_label)) = ctx.inline_return_target() {
         if let Some(expression) = expr {
+            if slot
+                .is_some_and(|index| try_copy_storage_array(expression, index, ctx, instructions))
+            {
+                instructions.push(Instruction::Jump { target: end_label });
+                return true;
+            }
             if lower_expression(expression, ctx, instructions) {
                 if let Some(index) = slot {
                     instructions.push(Instruction::StoreLocal(index));

@@ -274,7 +274,7 @@ impl ExecutionContext {
     /// for downstream BigInt comparisons. Small-fit values return narrow
     /// `Integer` so the existing narrow comparison path keeps working for
     /// legacy tests; wider values return the signed-LE ByteArray directly.
-    fn bigint_to_stack_item(value: num_bigint::BigInt) -> StackItem {
+    pub(super) fn bigint_to_stack_item(value: num_bigint::BigInt) -> StackItem {
         use num_bigint::{BigInt, Sign};
         if value == BigInt::from(0) {
             return StackItem::Integer(0);

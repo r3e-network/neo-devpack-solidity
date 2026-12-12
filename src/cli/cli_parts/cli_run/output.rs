@@ -67,8 +67,12 @@ impl<'a> OutputConfig<'a> {
     /// Falls back to the compiled input file when the caller did not
     /// override it. Centralised so the three format branches below cannot
     /// drift apart.
-    fn nef_source(&self) -> &str {
-        self.nef_source_override.unwrap_or(self.input_file)
+    fn nef_source(&self) -> String {
+        // Explicit source labels must remain stable even when a file
+        // with the same relative name exists in the working directory.
+        self.nef_source_override
+            .map(str::to_owned)
+            .unwrap_or_else(|| super::super::cli_output::canonicalize_source_path(self.input_file))
     }
 }
 
@@ -95,6 +99,7 @@ pub(crate) fn write_contract_outputs(
     // collision before any write so one artifact cannot silently overwrite
     // another.
     let mut prefixes = std::collections::HashSet::new();
+    let source = config.nef_source();
     for (index, artifact) in artifacts.iter().enumerate() {
         let prefix = contract_output_prefix(
             config.output_prefix,
@@ -134,7 +139,7 @@ pub(crate) fn write_contract_outputs(
                     &nef_path,
                     &artifact.bytecode,
                     &artifact.tokens,
-                    config.nef_source(),
+                    &source,
                     config.json_warnings,
                 ) {
                     Ok(checksum) => checksum,
@@ -182,7 +187,7 @@ pub(crate) fn write_contract_outputs(
                     &nef_path,
                     &artifact.bytecode,
                     &artifact.tokens,
-                    config.nef_source(),
+                    &source,
                     config.json_warnings,
                 ) {
                     Ok(checksum) => checksum,
@@ -224,7 +229,7 @@ pub(crate) fn write_contract_outputs(
                     &artifact.tokens,
                     &artifact.manifest,
                     &artifact.metadata,
-                    config.nef_source(),
+                    &source,
                     config.json_warnings,
                 ) {
                     emit_error(&err, "OUTPUT_WRITE_ERROR", config.json_errors);

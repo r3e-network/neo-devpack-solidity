@@ -44,7 +44,7 @@ see `docs/internals/parity-and-limitations.md`.
 | `string.concat(...)`                     | ✅     | Same implementation as `bytes.concat` via CAT opcode chain            |
 | Contract types (e.g., `IERC20`)          | ✅     | Resolved to Neo UInt160 address; interface types tracked              |
 | Tuple types                              | ✅     | Represented as NeoVM arrays internally                                |
-| Function types (`function(...) internal / external`) | ❌     | Not representable on NeoVM; state variables, locals, params, and return types of function type are rejected by the `NeoType` resolver. Use named functions and inheritance instead of function pointers. |
+| Function types (`function(...) internal / external`) | ⚠️ | Internal function parameters and locals support NeoVM `PUSHA` and `CALLA`, including unambiguous references such as `Comparators.lt`. External function values and persistent function pointers remain unsupported. |
 
 ---
 
@@ -214,7 +214,7 @@ see `docs/internals/parity-and-limitations.md`.
 | `address.balance`                       | ✅     | Auto-mapped to `GAS.balanceOf(address)`                                                                                             |
 | `address.code`                          | ⚠️     | Returns Neo contract script bytes; non-contracts return empty bytes. `address.code.length` still maps to a contract-existence check |
 | `address.codehash`                      | ✅     | Auto-mapped to contract script hash with warning; non-contract → bytes32(0)                                                         |
-| Ether units (`wei`, `gwei`, `ether`)    | ⚠️     | Parsed; warning that Neo uses GAS token (10^8 decimals)                                                                             |
+| Ether units (`wei`, `gwei`, `ether`)    | ⚠️ | Solidity multipliers are preserved. `W_ETHER_UNITS` flags the difference from GAS (10^8 fractions per GAS). |
 | Time units (`seconds`, `minutes`, etc.) | ✅     | Compile-time constants (normalized to seconds)                                                                                      |
 | `this` keyword                          | ✅     | Maps to `Runtime.GetExecutingScriptHash()`; correct Neo equivalent                                                                  |
 | `type(X).creationCode`                  | ⚠️     | Compiler-emitted deterministic NEF3-shaped payload for hashing compatibility; not EVM bytecode and requires an in-graph type        |
@@ -251,9 +251,9 @@ Neo N3 uses the `onNEP17Payment(address from, uint256 amount, bytes data)` callb
 
 | Status | Count |
 | --- | ---: |
-| ✅ supported | 118 |
+| ✅ supported | 119 |
 | ⚠️ approximate | 31 |
 | 🔁 manual_migration | 0 |
-| ❌ unsupported | 2 |
+| ❌ unsupported | 1 |
 | 🚫 blocked | 1 |
 | **Total** | **152** |

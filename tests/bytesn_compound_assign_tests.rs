@@ -18,8 +18,8 @@
 //! silently byte-reversing.
 
 use neo_devpack_solidity::cli::compile_contracts;
-use neo_devpack_solidity::runtime::{NeoRuntime, RuntimeConfig};
 use neo_devpack_solidity::runtime::types::StackItem;
+use neo_devpack_solidity::runtime::{NeoRuntime, RuntimeConfig};
 use num_bigint::BigUint;
 
 /// Compile `src`, execute `method` with no args, and return the raw return
@@ -118,7 +118,10 @@ contract C {
     let arts = compile_contracts(src, false, 2).expect("compile");
     let art = arts.iter().find(|a| a.metadata.name == "C").expect("C");
     if std::env::var("DUMP_ASM").is_ok() {
-        println!("{}", neo_devpack_solidity::cli::disassemble_neovm_bytecode(&art.bytecode));
+        println!(
+            "{}",
+            neo_devpack_solidity::cli::disassemble_neovm_bytecode(&art.bytecode)
+        );
     }
     let mut rt = NeoRuntime::new(RuntimeConfig::default()).expect("runtime");
     let res = rt
@@ -135,7 +138,11 @@ contract C {
         .expect("run");
     assert!(res.success, "run must succeed; exc={:?}", res.exception);
     // 0x11223344 | 0x01010101 == 0x11233345
-    assert_encodes(&res.return_data, &[0x11, 0x23, 0x33, 0x45], "bytes4 plain |");
+    assert_encodes(
+        &res.return_data,
+        &[0x11, 0x23, 0x33, 0x45],
+        "bytes4 plain |",
+    );
 }
 #[test]
 fn bytes4_plain_and_xor_two_runtime_operands() {
@@ -153,7 +160,13 @@ contract C {
     let b = StackItem::byte_array(vec![0xf0, 0xf0, 0xf0, 0xf0]);
     // 0xdeadbeef & 0xf0f0f0f0 == 0xd0a0b0e0
     let r = rt
-        .call_method(&art.bytecode, &art.tokens, &art.manifest, "runAnd", &[a.clone(), b.clone()])
+        .call_method(
+            &art.bytecode,
+            &art.tokens,
+            &art.manifest,
+            "runAnd",
+            &[a.clone(), b.clone()],
+        )
         .expect("runAnd");
     assert!(r.success, "runAnd must succeed; exc={:?}", r.exception);
     assert_encodes(&r.return_data, &[0xd0, 0xa0, 0xb0, 0xe0], "bytes4 plain &");
@@ -183,7 +196,10 @@ contract C {
     let arts = compile_contracts(src, false, 2).expect("compile");
     let art = arts.iter().find(|a| a.metadata.name == "C").expect("C");
     if std::env::var("DUMP_ASM").is_ok() {
-        println!("{}", neo_devpack_solidity::cli::disassemble_neovm_bytecode(&art.bytecode));
+        println!(
+            "{}",
+            neo_devpack_solidity::cli::disassemble_neovm_bytecode(&art.bytecode)
+        );
     }
     let mut rt = NeoRuntime::new(RuntimeConfig::default()).expect("runtime");
     use neo_devpack_solidity::runtime::types::StackItem;
@@ -204,12 +220,18 @@ contract C {
     // The uint256 return is the minimal two's-complement little-endian encoding
     // (RET → stack_item_to_bytes), so compare by VALUE under both conventions.
     let be = BigUint::from_bytes_be(rd);
-    let le = if rd.is_empty() { BigUint::from(0u8) } else { BigUint::from_bytes_le(rd) };
+    let le = if rd.is_empty() {
+        BigUint::from(0u8)
+    } else {
+        BigUint::from_bytes_le(rd)
+    };
     let expected = BigUint::from_bytes_be(&[0x11, 0x23, 0x33, 0x45]);
     assert!(
         be == expected || le == expected,
         "uint256(a | b) must recover face value 0x11233345, got rd={} be=0x{:x} le=0x{:x}",
-        hex::encode(rd), be, le
+        hex::encode(rd),
+        be,
+        le
     );
 }
 
@@ -365,7 +387,11 @@ contract C {
 }"#;
     let rd = run_noarg(src, "run");
     // 0xffeeddccbbbaa9 & 0xffff00ffff00ff == 0xffee00ccbb00a9
-    assert_encodes(&rd, &[0xff, 0xee, 0x00, 0xcc, 0xbb, 0x00, 0xa9], "bytes8 &= mapping");
+    assert_encodes(
+        &rd,
+        &[0xff, 0xee, 0x00, 0xcc, 0xbb, 0x00, 0xa9],
+        "bytes8 &= mapping",
+    );
 }
 
 // ---------------------------------------------------------------------------
@@ -412,5 +438,9 @@ contract C {
         )
         .expect("run call 2");
     assert!(res2.success, "run2 must succeed; exc={:?}", res2.exception);
-    assert_encodes(&res2.return_data, &[0xaa, 0xbb, 0xcc, 0xdd], "bytes4 |= param");
+    assert_encodes(
+        &res2.return_data,
+        &[0xaa, 0xbb, 0xcc, 0xdd],
+        "bytes4 |= param",
+    );
 }

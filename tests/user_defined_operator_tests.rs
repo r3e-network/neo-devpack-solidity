@@ -43,7 +43,10 @@ contract C {
     let rd = run(src, "f", &[int(3), int(4)]);
     // addI(3,4) == 7
     let v: i64 = i64::from_le_bytes(rd[..8].try_into().unwrap());
-    assert_eq!(v, 7, "`a + b` must dispatch to addI(a,b), not raw int256 add");
+    assert_eq!(
+        v, 7,
+        "`a + b` must dispatch to addI(a,b), not raw int256 add"
+    );
 }
 
 #[test]
@@ -61,7 +64,11 @@ contract C {
     assert_eq!(rd, vec![1], "`a == b` must dispatch to eqI and return true");
     // not equal
     let rd = run(src, "f", &[int(5), int(6)]);
-    assert_eq!(rd, vec![0], "`a == b` must dispatch to eqI and return false");
+    assert_eq!(
+        rd,
+        vec![0],
+        "`a == b` must dispatch to eqI and return false"
+    );
 }
 
 // Bind `*` to a function that ADDS: raw 2*3=6, bound mulI(2,3)=2+3=5.
@@ -78,5 +85,8 @@ contract C {
 }"#;
     let rd = run(src, "f", &[int(2), int(3)]);
     let v: i64 = i64::from_le_bytes(rd[..8].try_into().unwrap());
-    assert_eq!(v, 5, "`a * b` must dispatch to mulI(a,b)=5, not raw multiply=6");
+    assert_eq!(
+        v, 5,
+        "`a * b` must dispatch to mulI(a,b)=5, not raw multiply=6"
+    );
 }

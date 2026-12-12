@@ -3,7 +3,7 @@ use crate::interop::interop_id_bytes;
 use crate::solidity::analyse_source;
 use crate::{
     frontend::VisibilityKind,
-    solidity::{FunctionKind, FunctionMetadata, StateMutability, ParameterMetadata},
+    solidity::{FunctionKind, FunctionMetadata, ParameterMetadata, StateMutability},
 };
 
 include!("tests/integration.rs");

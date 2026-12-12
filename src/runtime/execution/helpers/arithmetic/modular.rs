@@ -40,9 +40,25 @@ impl ExecutionContext {
                 let result = product % (m as u128);
                 Ok(StackItem::UnsignedInteger(result as u64))
             }
-            _ => Err(RuntimeError::ExecutionError {
-                message: "Invalid operands for MODMUL".to_string(),
-            }),
+            (a, b, m) => {
+                // The VM also represents wide integers as signed LE bytes.
+                // Preserve the full intermediate product before reducing it.
+                let number = |item: &StackItem| {
+                    self.coerce_item_to_bigint(item)
+                        .ok_or_else(|| RuntimeError::ExecutionError {
+                            message: "Invalid operands for MODMUL".to_string(),
+                        })
+                };
+                let modulus = number(&m)?;
+                if modulus == num_bigint::BigInt::from(0) {
+                    return Err(RuntimeError::ExecutionError {
+                        message: "MODMUL modulus cannot be zero".to_string(),
+                    });
+                }
+                Ok(Self::bigint_to_stack_item(
+                    (number(&a)? * number(&b)?) % modulus,
+                ))
+            }
         }
     }
 

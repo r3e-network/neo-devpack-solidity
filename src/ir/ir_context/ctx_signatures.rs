@@ -11,6 +11,7 @@ pub(crate) struct LibraryStorageBody {
     pub(crate) value_param_types: Vec<Option<ValueType>>,
     pub(crate) body: Statement,
     pub(crate) return_type: Option<ValueType>,
+    pub(crate) return_name: Option<String>,
 }
 
 /// Task #186 — per-binding metadata for an internal function-pointer local or

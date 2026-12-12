@@ -36,6 +36,9 @@ pub(crate) fn lower_power_expression(
                 // (Panic 0x11) / unchecked (mod 2^N wrap) semantics correctly.
                 let two_255 = BigInt::one() << 255usize;
                 if result < two_255 && result >= -(&two_255) {
+                    if has_ether_unit(left) || has_ether_unit(right) {
+                        warn_ether_units(ctx);
+                    }
                     instructions.push(Instruction::PushLiteral(LiteralValue::Integer(result)));
                     return true;
                 }

@@ -1,5 +1,19 @@
 use super::*;
 
+pub(crate) fn warn_ether_units(ctx: &mut LoweringContext) {
+    if !ctx
+        .warnings
+        .iter()
+        .any(|w| w.code.as_deref() == Some("W_ETHER_UNITS"))
+    {
+        ctx.warnings.push(crate::solidity::Diagnostic::warning(
+            "ether units retain Solidity's wei scale (1 ether = 10^18, 1 gwei = 10^9)",
+        ).with_code("W_ETHER_UNITS").with_suggestion(
+            "no automatic GAS conversion is performed. Review native payments because 1 GAS = 10^8 fractions",
+        ));
+    }
+}
+
 // Expression lowering.
 //
 // `stacker::maybe_grow` at the entry point lets the compiler handle
@@ -57,10 +71,7 @@ pub(crate) fn lower_expression_inner(
         // technically correct (wei=1, gwei=10^9, ether=10^18) but semantically
         // misleading on Neo N3 where the native token is GAS with 10^8 decimals.
         if has_ether_unit(expr) {
-            ctx.record_error_with_suggestion(
-                "ether units (wei/gwei/ether) are not applicable on Neo N3",
-                "use GAS token with 10^8 decimals (1 GAS = 100_000_000 fractions)",
-            );
+            warn_ether_units(ctx);
         }
         instructions.push(Instruction::PushLiteral(literal));
         true

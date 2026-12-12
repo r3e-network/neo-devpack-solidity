@@ -29,7 +29,7 @@ pub(crate) use ir_expressions::*;
 pub(crate) use ir_statements::*;
 pub use ir_types::*;
 
-pub use ir_context::builtin_intrinsic_surface;
+pub use ir_context::builtins::resolve::builtin_intrinsic_surface;
 
 #[cfg(test)]
 mod tests;

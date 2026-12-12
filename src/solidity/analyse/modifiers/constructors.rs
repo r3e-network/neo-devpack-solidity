@@ -109,9 +109,12 @@ pub(crate) fn apply_base_constructors_and_modifiers(
                             args.iter()
                                 .map(|expr| rewrite_expression(expr, &substitutions))
                                 .collect()
+                        } else if matches!(contract.kind, ContractKind::AbstractContract) {
+                            // A deferred intermediate constructor also defers
+                            // its forwarding call. Its parameters do not exist
+                            // in this host's scope until a descendant binds them.
+                            continue;
                         } else {
-                            // Keep original expression if the child constructor arguments
-                            // are deferred (e.g. in abstract contracts).
                             args
                         }
                     };
@@ -140,6 +143,8 @@ pub(crate) fn apply_base_constructors_and_modifiers(
                             args.iter()
                                 .map(|expr| rewrite_expression(expr, &substitutions))
                                 .collect()
+                        } else if matches!(contract.kind, ContractKind::AbstractContract) {
+                            continue;
                         } else {
                             args
                         }

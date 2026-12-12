@@ -65,6 +65,11 @@ where
         Expression::NumberLiteral(_, integer, exp, unit) => {
             let mut value = parse_decimal_bigint(integer)?;
             let exponent = parse_signed_decimal_i32(exp)?;
+            // Scale before checking integrality: 1e-3 ether and 1e-1 minutes
+            // are exact integers in Solidity's base units.
+            if let Some(unit) = unit.as_ref() {
+                value *= unit_multiplier(unit)?;
+            }
 
             if exponent >= 0 {
                 // `try_pow10` rejects exponents > `MAX_DECIMAL_EXPONENT`
@@ -78,10 +83,6 @@ where
                 } else {
                     return None;
                 }
-            }
-
-            if let Some(unit) = unit.as_ref() {
-                value *= unit_multiplier(unit)?;
             }
 
             if let Some(msg) = neovm_integer_limit_warning(&value) {
@@ -100,7 +101,11 @@ where
             Some(LiteralValue::Integer(number))
         }
         Expression::RationalNumberLiteral(_, integer, fraction, exp, unit) => {
-            let int_part = parse_decimal_bigint(integer)?;
+            let int_part = if integer.is_empty() {
+                BigInt::zero()
+            } else {
+                parse_decimal_bigint(integer)?
+            };
             let fraction_digits = sanitize_numeric_token(fraction);
             let frac_len = fraction_digits.len() as u32;
             let frac_part = if fraction_digits.trim().is_empty() {
@@ -131,7 +136,11 @@ where
             }
 
             if (&numerator % &denominator).is_zero() {
-                Some(LiteralValue::Integer(numerator / denominator))
+                let value = numerator / denominator;
+                if let Some(msg) = neovm_integer_limit_warning(&value) {
+                    on_warning(msg);
+                }
+                Some(LiteralValue::Integer(value))
             } else {
                 on_warning(format!(
                     "non-integer rational literal {integer}.{fraction} cannot be represented as an integer; fractional values are not supported on NeoVM"

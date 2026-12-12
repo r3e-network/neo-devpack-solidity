@@ -42,9 +42,12 @@ unchecked {
 
 **`assembly { ... }`** — Inline assembly parses as Yul and lowers a compatibility
 subset for common library patterns: Yul locals and assignments, reads from
-Solidity locals and parameters, bounded `mstore`/`mload`/`return`, transient
+Solidity constants, locals and parameters, big-endian `byte`, bounded `mstore`/`mload`/`return`, transient
 `tstore`/`tload`, `returndatasize`, guarded `returndatacopy`, arithmetic,
-bitwise, shift, comparison helpers, and simple nested control flow. EVM-only
+bitwise, shift, comparison helpers, and simple nested control flow.
+[OpenZeppelin compatibility](../openzeppelin-compatibility.md) describes
+the supported typed buffer, array cursor and storage length patterns.
+Skipped blocks include the enclosing function name in the diagnostic. EVM-only
 operations such as raw `sload`, `sstore`, `call`, and `create` should be
 rewritten with Solidity or Neo devpack/native-contract helpers.
 

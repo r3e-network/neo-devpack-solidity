@@ -254,6 +254,12 @@ pub(crate) fn convert_contract(
                         return t.clone();
                     }
                     let stripped = t.trim();
+                    // Targets are lowercased in the frontend. An elementary
+                    // type such as 'bytes' must win over a library named
+                    // 'Bytes' before the case-insensitive contract lookup.
+                    if NeoType::from_solidity(stripped, &[], &[], &[]).is_ok() {
+                        return t.clone();
+                    }
                     // (a) User-defined value type alias: `type Currency is address;`
                     //     resolves `using L for Currency;` to `using L for address;`.
                     if let Some(underlying) = contract

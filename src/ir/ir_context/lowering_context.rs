@@ -132,7 +132,7 @@ pub(crate) struct LoweringContext<'a> {
     /// Used to resolve `super.method()` calls during IR lowering.
     pub(crate) super_method_map: &'a HashMap<String, String>,
     /// Task #91 — library functions whose first parameter is `T storage`,
-    /// keyed by (name, arg_count). `member_calls.rs` inlines the body at
+    /// keyed by (neo_name, arg_count). `member_calls.rs` inlines the body at
     /// the call site rather than emitting `CallFunction`, so storage writes
     /// (`d.x = v`) hit the caller's slot instead of a materialised copy.
     pub(crate) library_storage_bodies: &'a HashMap<(String, usize), LibraryStorageBody>,
@@ -154,6 +154,8 @@ pub(crate) struct LoweringContext<'a> {
     /// `slot` and jump to `end_label` instead of emitting a raw `Return`
     /// that would exit the caller.
     pub(crate) inline_return_stack: Vec<(Option<usize>, usize)>,
+    /// Storage helpers currently being expanded in this function.
+    pub(crate) active_storage_helpers: HashSet<String>,
     /// Task #114 — modifier-epilogue return redirect. When set by
     /// `function.rs` for a function whose body was wrapped by at least one
     /// modifier with an epilogue (statements after `_;`), every
@@ -188,6 +190,11 @@ pub(crate) struct LoweringContext<'a> {
     pub(crate) scope_stack: Vec<Vec<String>>,
     pub(crate) storage_aliases: HashMap<String, StorageReference>,
     pub(crate) call_data_locals: HashMap<usize, String>,
+    /// An unnamed, fixed-length word array decoded at the start of memory.
+    pub(crate) yul_input_words: usize,
+    /// Local pointer slot -> captured Solidity bytes/string buffer. The
+    /// pointer is represented as a byte index relative to the payload.
+    pub(crate) yul_buffer_pointers: HashMap<usize, usize>,
     pub(crate) local_count: u16,
     /// Lazily-allocated pool of scratch local slots reused by the inline
     /// software uint256 routines (add/sub/mul over 128-bit limbs). The routines
@@ -309,6 +316,7 @@ impl<'a> LoweringContext<'a> {
             library_storage_bodies,
             storage_pointer_returning_fns,
             inline_return_stack: Vec::new(),
+            active_storage_helpers: HashSet::new(),
             modifier_return_redirect: None,
             modifier_break_stack: Vec::new(),
             catch_frame_depth: 0,
@@ -317,6 +325,8 @@ impl<'a> LoweringContext<'a> {
             scope_stack: vec![Vec::new()],
             storage_aliases: HashMap::new(),
             call_data_locals: HashMap::new(),
+            yul_input_words: 0,
+            yul_buffer_pointers: HashMap::new(),
             local_count: 0,
             u256_scratch: Vec::new(),
             abi_nested_scratch: Vec::new(),

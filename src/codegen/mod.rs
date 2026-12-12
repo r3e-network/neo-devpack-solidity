@@ -27,7 +27,7 @@
 
 use crate::frontend::VisibilityKind;
 use crate::ir::{self, LiteralValue, ValueType};
-use crate::solidity::{ContractMetadata, FunctionKind, FunctionMetadata};
+use crate::solidity::{ContractMetadata, FunctionKind};
 
 #[cfg(test)]
 use crate::solidity::NatspecDoc;

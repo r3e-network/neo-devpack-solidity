@@ -176,7 +176,10 @@ pub(crate) fn try_lower_variable_call(
                 instructions.push(Instruction::LoadLocal(lhs_slot));
                 instructions.push(Instruction::LoadLocal(rhs_slot));
                 instructions.push(Instruction::LoadLocal(modulus_slot));
-                emit_u256_mulmod_512bit_ir(ctx, instructions);
+                instructions.push(Instruction::CallFunction {
+                    name: MULMOD_HELPER.to_owned(),
+                    arg_count: 3,
+                });
             } else {
                 emit_u256_addmod_ir(ctx, instructions, lhs_slot, rhs_slot, modulus_slot);
             }
@@ -247,41 +250,13 @@ pub(crate) fn try_lower_variable_call(
         }
 
         if ctx.function_names.contains(&identifier.name) {
-            // Task #8 — storage-pointer receiver inlining for a PLAIN positional
-            // call `f(accts[a])` where `f`'s first parameter is `T storage`. A
-            // regular `CallFunction` materialises the storage struct into a
-            // detached NeoVM copy and the callee's `x.nonce += 1` mutates that
-            // copy, which is discarded on return (the field write is lost).
-            // Mirror the member-call storage-pointer path (member_calls.rs:615)
-            // by inlining the body with the first param aliased to the caller's
-            // `StorageReference`, so field stores write through to the real slot.
-            // Keyed by (name, args.len()) because the storage pointer is the
-            // FIRST positional arg here (vs. the implicit receiver in `x.f(..)`).
-            if !args.is_empty() {
-                if let Some(body_info) = ctx
-                    .library_storage_body(&identifier.name, args.len())
-                    .cloned()
-                {
-                    if let Some(reference) = resolve_storage_reference(&args[0], ctx) {
-                        let produces_value = body_info.return_type.is_some();
-                        let _ = inline_library_storage_call(
-                            body_info,
-                            reference,
-                            &args[1..],
-                            ctx,
-                            instructions,
-                        );
-                        return Some(produces_value);
-                    }
+            let resolved = resolve_library_call(&identifier.name, None, args, ctx);
+            if let Some(name) = &resolved {
+                if let Some(result) = try_inline_storage_call(name, None, args, ctx, instructions) {
+                    return Some(result);
                 }
             }
-            // Infer argument types BEFORE lowering (lowering consumes the
-            // expressions onto the stack) so a same-arity overload can be
-            // resolved by type.
-            let arg_types: Vec<Option<ValueType>> = args
-                .iter()
-                .map(|arg| infer_type_from_expression(arg, ctx))
-                .collect();
+            let is_void = ctx.is_void_function(resolved.as_ref().unwrap_or(&identifier.name));
             let mut success = true;
             for (index, arg) in args.iter().enumerate() {
                 // Canonicalize a bytesN literal arg to its BE ByteString using
@@ -301,18 +276,7 @@ pub(crate) fn try_lower_variable_call(
             }
 
             if success {
-                // A positive integer literal arg is convertible to any integer
-                // param (Solidity), so mark it for the overload resolver.
-                let arg_is_int_literal: Vec<bool> = args
-                    .iter()
-                    .map(|a| matches!(a, Expression::NumberLiteral(..)))
-                    .collect();
-                if let Some(neo_name) = ctx.resolve_overload(
-                    &identifier.name,
-                    args.len(),
-                    &arg_types,
-                    &arg_is_int_literal,
-                ) {
+                if let Some(neo_name) = resolved {
                     instructions.push(Instruction::CallFunction {
                         name: neo_name,
                         arg_count: args.len(),
@@ -361,7 +325,7 @@ pub(crate) fn try_lower_variable_call(
 
             // Void functions don't push a value onto the stack, so return
             // false to prevent the caller from emitting a spurious DROP.
-            if ctx.is_void_function(&identifier.name) {
+            if is_void {
                 return Some(false);
             }
             return Some(success);

@@ -92,12 +92,7 @@ pub(crate) fn try_lower_user_defined_operator(
     if !lower_call_arg_canonical(func_name, 2, 1, right, ctx, instructions) {
         return Some(false);
     }
-    let neo_name = ctx.resolve_overload(
-        func_name,
-        2,
-        &arg_types,
-        &arg_is_int_literal,
-    )?;
+    let neo_name = ctx.resolve_overload(func_name, 2, &arg_types, &arg_is_int_literal)?;
     instructions.push(Instruction::CallFunction {
         name: neo_name,
         arg_count: 2,

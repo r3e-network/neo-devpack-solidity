@@ -38,7 +38,11 @@ contract C {
     let (ok, rd, exc) = compile_and_run(src, "f", &[]);
     assert!(ok, "number() must succeed; exc={exc:?}");
     // On a fresh runtime the block index is 0.
-    assert_eq!(as_u256(&rd), 0, "number() must return the current block index");
+    assert_eq!(
+        as_u256(&rd),
+        0,
+        "number() must return the current block index"
+    );
 }
 
 #[test]
@@ -89,7 +93,10 @@ contract C {
     let (ok, rd, exc) = compile_and_run(src, "f", &[]);
     assert!(ok, "chainid() must succeed; exc={exc:?}");
     // GetNetwork returns the Neo N3 network magic (non-zero).
-    assert!(as_u256(&rd) > 0, "chainid() must return the Neo network magic");
+    assert!(
+        as_u256(&rd) > 0,
+        "chainid() must return the Neo network magic"
+    );
 }
 
 #[test]
@@ -162,7 +169,11 @@ contract C {
     let (ok, rd, exc) = compile_and_run(src, "f", &[]);
     assert!(ok, "extcodesize() must succeed; exc={exc:?}");
     // Address 0x01 is not a deployed contract; isContract returns false (0).
-    assert_eq!(as_u256(&rd), 0, "extcodesize() must be 0 for a non-contract address");
+    assert_eq!(
+        as_u256(&rd),
+        0,
+        "extcodesize() must be 0 for a non-contract address"
+    );
 }
 
 #[test]
@@ -203,10 +214,6 @@ contract C {
     }
 }
 "#;
-    let (ok, _rd, exc) = compile_and_run(
-        src,
-        "f",
-        &[StackItem::byte_array(vec![0u8; 20])],
-    );
+    let (ok, _rd, exc) = compile_and_run(src, "f", &[StackItem::byte_array(vec![0u8; 20])]);
     assert!(ok, "selfdestruct() must not fault; exc={exc:?}");
 }

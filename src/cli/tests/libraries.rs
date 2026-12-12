@@ -219,3 +219,89 @@ fn member_style_library_calls_require_using_directive() {
         other => panic!("unexpected error variant: {other:?}"),
     }
 }
+
+#[test]
+fn library_helpers_follow_expanded_calls_initializers_and_cycles() {
+    let source = r#"
+        pragma solidity ^0.8.20;
+        library L {
+            function initial() internal pure returns (uint) { return 7; }
+            function pass(uint x) internal pure returns (bool) { return x > 0; }
+            function pick(uint x) internal pure returns (uint) { return x == 0 ? 0 : step(x-1); }
+            function step(uint x) internal pure returns (uint) { return pick(x); }
+            function unused() internal pure returns (uint) { return L.MISSING; }
+        }
+        contract C {
+            using L for uint;
+            uint value = L.initial();
+            modifier valid() { require(L.pass(value)); _; }
+            function run() public view valid returns (uint) { return 1 + value.pick(); }
+        }
+    "#;
+    let artifacts = compile_contracts(source, false, 2).expect("unused body is not lowered");
+    let names: Vec<_> = artifacts[0]
+        .metadata
+        .methods
+        .iter()
+        .map(|m| m.name.as_str())
+        .collect();
+    for name in ["initial", "pass", "pick", "step"] {
+        assert!(names.contains(&name), "missing {name} in {names:?}");
+    }
+    assert!(!names.contains(&"unused"));
+
+    let called = source.replace("value.pick()", "L.unused()");
+    let err = compile_contracts(&called, false, 2).expect_err("reachable error");
+    assert!(format!("{err:?}").contains("L::MISSING"));
+}
+
+#[test]
+fn standalone_libraries_can_call_peer_helpers_and_constants() {
+    let source = r#"
+        pragma solidity ^0.8.20;
+        library Numbers {
+            uint internal constant ONE = 1;
+            function inc(uint x) internal pure returns (uint) { return x + ONE; }
+        }
+        library Client {
+            using Numbers for uint;
+            function run() internal pure returns (uint) { return Numbers.ONE.inc(); }
+        }
+    "#;
+    let artifacts = compile_contracts(source, false, 2).expect("library-only unit");
+    let client = artifacts
+        .iter()
+        .find(|a| a.metadata.name == "Client")
+        .unwrap();
+    assert_eq!(
+        client
+            .metadata
+            .methods
+            .iter()
+            .filter(|m| m.name == "inc")
+            .count(),
+        1
+    );
+    assert!(client
+        .metadata
+        .state_variables
+        .iter()
+        .any(|v| v.name.as_deref() == Some("ONE")));
+}
+
+#[test]
+fn library_pointer_must_belong_to_the_declaring_namespace() {
+    let source = r#"
+        pragma solidity ^0.8.20;
+        library A { function less(uint a, uint b) internal pure returns (bool) { return a < b; } }
+        library B { function more(uint a, uint b) internal pure returns (bool) { return a > b; } }
+        contract C {
+            function run() public pure returns (bool) {
+                function(uint,uint) internal pure returns (bool) cmp = B.less;
+                return cmp(1,2);
+            }
+        }
+    "#;
+    let err = compile_contracts(source, false, 2).expect_err("wrong library");
+    assert!(format!("{err:?}").contains("B::less"));
+}

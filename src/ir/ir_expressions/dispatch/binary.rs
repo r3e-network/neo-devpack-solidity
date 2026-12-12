@@ -645,8 +645,7 @@ fn try_lower_bytesn_bitwise_runtime_runtime(
 
     // Stash rhs, convert lhs to face-value integer.
     let tmp_id = ctx.next_label();
-    let rhs_local = ctx
-        .allocate_local(format!("__bytesn_bitwise_rhs_{tmp_id}"), None);
+    let rhs_local = ctx.allocate_local(format!("__bytesn_bitwise_rhs_{tmp_id}"), None);
     instructions.push(Instruction::StoreLocal(rhs_local)); // [.., left]
 
     // `materialize_byte_array_buffer` stores its input into a fresh local, so

@@ -21,7 +21,10 @@ use neo_devpack_solidity::runtime::{NeoRuntime, RuntimeConfig};
 /// deploy prologue's `jsonDeserialize`/`deserialize` attempts both throw on
 /// an Array (caught by the TRY/ENDTRY chain) and fall through to the
 /// original Array, so PICKITEM extracts the constructor's positional args.
-fn deploy_and_read(src: &str, deploy_args: Option<&[StackItem]>) -> (bool, Option<String>, Vec<u8>) {
+fn deploy_and_read(
+    src: &str,
+    deploy_args: Option<&[StackItem]>,
+) -> (bool, Option<String>, Vec<u8>) {
     let arts = compile_contracts(src, false, 2).expect("compile");
     let art = arts.iter().find(|a| a.metadata.name == "C").expect("C");
     let mut rt = NeoRuntime::new(RuntimeConfig::default()).expect("runtime");
@@ -75,7 +78,11 @@ fn multi_constructor_dispatch_first() {
         Some(&[StackItem::Integer(0), StackItem::Integer(42)]),
     );
     assert!(ok, "deploy must succeed; exc={exc:?}");
-    assert_eq!(read_u64_le(&rd), 42, "ctor 0: value = 42 (selector 0 + arg 42)");
+    assert_eq!(
+        read_u64_le(&rd),
+        42,
+        "ctor 0: value = 42 (selector 0 + arg 42)"
+    );
 }
 
 #[test]
@@ -84,7 +91,11 @@ fn multi_constructor_dispatch_second() {
     // [10, 20] -> value = 10 + 20 = 30.
     let (ok, exc, rd) = deploy_and_read(
         MULTI_SRC,
-        Some(&[StackItem::Integer(1), StackItem::Integer(10), StackItem::Integer(20)]),
+        Some(&[
+            StackItem::Integer(1),
+            StackItem::Integer(10),
+            StackItem::Integer(20),
+        ]),
     );
     assert!(ok, "deploy must succeed; exc={exc:?}");
     assert_eq!(read_u64_le(&rd), 30, "ctor 1: 10 + 20 = 30");

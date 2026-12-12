@@ -18,6 +18,5 @@ mod helpers;
 pub(crate) use helpers::*;
 mod storage;
 pub(crate) use storage::*;
-mod builtins;
-pub use builtins::builtin_intrinsic_surface;
+pub(super) mod builtins;
 pub(crate) use builtins::*;

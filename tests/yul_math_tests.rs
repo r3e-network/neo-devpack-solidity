@@ -56,27 +56,39 @@ contract C {
     }
 }"#;
     // addmod(7, 5, 6) = (7+5) mod 6 = 0
-    let (ok, rd, exc) = compile_and_run(src, "f", &[
-        StackItem::Integer(7),
-        StackItem::Integer(5),
-        StackItem::Integer(6),
-    ]);
+    let (ok, rd, exc) = compile_and_run(
+        src,
+        "f",
+        &[
+            StackItem::Integer(7),
+            StackItem::Integer(5),
+            StackItem::Integer(6),
+        ],
+    );
     assert!(ok, "addmod must succeed; exc={exc:?}");
     assert_eq!(as_u256(&rd), 0, "addmod(7,5,6) = 0");
     // addmod(7, 5, 4) = 12 mod 4 = 0
-    let (ok, rd, exc) = compile_and_run(src, "f", &[
-        StackItem::Integer(7),
-        StackItem::Integer(5),
-        StackItem::Integer(4),
-    ]);
+    let (ok, rd, exc) = compile_and_run(
+        src,
+        "f",
+        &[
+            StackItem::Integer(7),
+            StackItem::Integer(5),
+            StackItem::Integer(4),
+        ],
+    );
     assert!(ok, "addmod must succeed; exc={exc:?}");
     assert_eq!(as_u256(&rd), 0, "addmod(7,5,4) = 0");
     // addmod by zero -> 0
-    let (ok, rd, exc) = compile_and_run(src, "f", &[
-        StackItem::Integer(7),
-        StackItem::Integer(5),
-        StackItem::Integer(0),
-    ]);
+    let (ok, rd, exc) = compile_and_run(
+        src,
+        "f",
+        &[
+            StackItem::Integer(7),
+            StackItem::Integer(5),
+            StackItem::Integer(0),
+        ],
+    );
     assert!(ok, "addmod(...,0) must succeed; exc={exc:?}");
     assert_eq!(as_u256(&rd), 0, "addmod(...,0) = 0");
 }
@@ -93,19 +105,27 @@ contract C {
     }
 }"#;
     // mulmod(7, 5, 6) = 35 mod 6 = 5
-    let (ok, rd, exc) = compile_and_run(src, "f", &[
-        StackItem::Integer(7),
-        StackItem::Integer(5),
-        StackItem::Integer(6),
-    ]);
+    let (ok, rd, exc) = compile_and_run(
+        src,
+        "f",
+        &[
+            StackItem::Integer(7),
+            StackItem::Integer(5),
+            StackItem::Integer(6),
+        ],
+    );
     assert!(ok, "mulmod must succeed; exc={exc:?}");
     assert_eq!(as_u256(&rd), 5, "mulmod(7,5,6) = 5");
     // mulmod by zero -> 0
-    let (ok, rd, exc) = compile_and_run(src, "f", &[
-        StackItem::Integer(7),
-        StackItem::Integer(5),
-        StackItem::Integer(0),
-    ]);
+    let (ok, rd, exc) = compile_and_run(
+        src,
+        "f",
+        &[
+            StackItem::Integer(7),
+            StackItem::Integer(5),
+            StackItem::Integer(0),
+        ],
+    );
     assert!(ok, "mulmod(...,0) must succeed; exc={exc:?}");
     assert_eq!(as_u256(&rd), 0, "mulmod(...,0) = 0");
 }
@@ -126,25 +146,21 @@ contract C {
     // single byte 0x80 = 128 as u64 (minimal two's-complement: -128 needs one
     // byte 0x80 since high bit set means it IS the sign). as_u256 reads low
     // bytes; low byte = 0x80 = 128.
-    let (ok, rd, exc) = compile_and_run(src, "f", &[
-        StackItem::Integer(0),
-        StackItem::Integer(0x80),
-    ]);
+    let (ok, rd, exc) =
+        compile_and_run(src, "f", &[StackItem::Integer(0), StackItem::Integer(0x80)]);
     assert!(ok, "signextend must succeed; exc={exc:?}");
     assert_eq!(rd[0], 0x80, "signextend(0,0x80) low byte = 0x80");
     assert!(rd.len() <= 8, "signextend(0,0x80) minimal encoding");
     // signextend(0, 0x01) -> bit 7 clear => positive 1 => [0x01]
-    let (ok, rd, exc) = compile_and_run(src, "f", &[
-        StackItem::Integer(0),
-        StackItem::Integer(1),
-    ]);
+    let (ok, rd, exc) = compile_and_run(src, "f", &[StackItem::Integer(0), StackItem::Integer(1)]);
     assert!(ok, "signextend(0,1) must succeed; exc={exc:?}");
     assert_eq!(rd[0], 0x01, "signextend(0,1) low byte = 0x01");
     // signextend(31, x) = x (no-op, b >= 31)
-    let (ok, rd, exc) = compile_and_run(src, "f", &[
-        StackItem::Integer(31),
-        StackItem::Integer(0xdeadbeef),
-    ]);
+    let (ok, rd, exc) = compile_and_run(
+        src,
+        "f",
+        &[StackItem::Integer(31), StackItem::Integer(0xdeadbeef)],
+    );
     assert!(ok, "signextend(31,x) must succeed; exc={exc:?}");
     assert_eq!(as_u256(&rd), 0xdeadbeef, "signextend(31,x) = x");
 }
@@ -162,17 +178,19 @@ contract C {
 }"#;
     // sar(1, -1) = -1 (sign bit preserved). NeoVM BigInt: -1 >> 1 = -1,
     // minimal two's-complement LE = [0xFF] = 255 as u64.
-    let (ok, rd, exc) = compile_and_run(src, "f", &[
-        StackItem::Integer(1),
-        StackItem::Integer(-1i64),
-    ]);
+    let (ok, rd, exc) = compile_and_run(
+        src,
+        "f",
+        &[StackItem::Integer(1), StackItem::Integer(-1i64)],
+    );
     assert!(ok, "sar(1, -1) must succeed; exc={exc:?}");
     assert_eq!(rd[0], 0xFF, "sar(1, -1) = -1 (0xFF LE byte)");
     // sar(1, 2^62) = 2^61 (positive, no sign extension).
-    let (ok, rd, exc) = compile_and_run(src, "f", &[
-        StackItem::Integer(1),
-        StackItem::Integer(1i64 << 62),
-    ]);
+    let (ok, rd, exc) = compile_and_run(
+        src,
+        "f",
+        &[StackItem::Integer(1), StackItem::Integer(1i64 << 62)],
+    );
     assert!(ok, "sar(1, 2^62) must succeed; exc={exc:?}");
     assert_eq!(as_u256(&rd), (1i64 << 61) as u128, "sar(1, 2^62) = 2^61");
 }
@@ -194,24 +212,27 @@ contract C {
     }
 }"#;
     // slt(-1, 0) = 1
-    let (ok, rd, exc) = compile_and_run(src, "f", &[
-        StackItem::Integer(-1i64),
-        StackItem::Integer(0),
-    ]);
+    let (ok, rd, exc) = compile_and_run(
+        src,
+        "f",
+        &[StackItem::Integer(-1i64), StackItem::Integer(0)],
+    );
     assert!(ok, "slt(-1,0) must succeed; exc={exc:?}");
     assert_eq!(as_u256(&rd), 1, "slt(-1,0) = 1");
     // slt(0, -1) = 0
-    let (ok, rd, exc) = compile_and_run(src, "f", &[
-        StackItem::Integer(0),
-        StackItem::Integer(-1i64),
-    ]);
+    let (ok, rd, exc) = compile_and_run(
+        src,
+        "f",
+        &[StackItem::Integer(0), StackItem::Integer(-1i64)],
+    );
     assert!(ok, "slt(0,-1) must succeed; exc={exc:?}");
     assert_eq!(as_u256(&rd), 0, "slt(0,-1) = 0");
     // sgt(-1, 0) = 0
-    let (ok, rd, exc) = compile_and_run(src, "g", &[
-        StackItem::Integer(-1i64),
-        StackItem::Integer(0),
-    ]);
+    let (ok, rd, exc) = compile_and_run(
+        src,
+        "g",
+        &[StackItem::Integer(-1i64), StackItem::Integer(0)],
+    );
     assert!(ok, "sgt(-1,0) must succeed; exc={exc:?}");
     assert_eq!(as_u256(&rd), 0, "sgt(-1,0) = 0");
 }

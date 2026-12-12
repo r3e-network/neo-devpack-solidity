@@ -378,6 +378,40 @@ pub(crate) fn resolve_solidity_sources_with_options(
         &mut stack,
     )?;
 
+    // A partial vendor tree and an installed package can both supply the
+    // same source unit through different relative imports. Traverse both
+    // dependency trees first, then coalesce identical copies at the same
+    // virtual path. Keep distinct versions visible for normal diagnostics.
+    let roots: Vec<_> = effective_include_paths
+        .iter()
+        .filter_map(|root| root.canonicalize().ok())
+        .collect();
+    if roots.len() > 1 {
+        let mut seen = std::collections::HashMap::<PathBuf, Vec<usize>>::new();
+        let mut unique: Vec<(PathBuf, String)> = Vec::with_capacity(ordered.len());
+        for (path, source) in ordered {
+            let Some(relative) = roots
+                .iter()
+                .filter_map(|root| path.strip_prefix(root).ok())
+                .max_by_key(|p| p.components().count())
+            else {
+                unique.push((path, source));
+                continue;
+            };
+            let copies = seen.entry(relative.to_owned()).or_default();
+            if copies.iter().any(|&i| {
+                let previous = &unique[i].1;
+                previous == &source
+                    || previous.replace("\r\n", "\n") == source.replace("\r\n", "\n")
+            }) {
+                continue;
+            }
+            copies.push(unique.len());
+            unique.push((path, source));
+        }
+        ordered = unique;
+    }
+
     let mut combined = String::new();
     for (idx, (path, content)) in ordered.iter().enumerate() {
         if idx > 0 {

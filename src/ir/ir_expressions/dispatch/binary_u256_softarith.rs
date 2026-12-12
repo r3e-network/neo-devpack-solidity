@@ -20,6 +20,11 @@ pub(crate) fn emit_u256_mul_columns_ir(
     ins: &mut Vec<Instruction>,
 ) -> Vec<usize> {
     let s = ctx.u256_scratch_locals(15);
+    mul_columns(&s, ins);
+    s
+}
+
+fn mul_columns(s: &[usize], ins: &mut Vec<Instruction>) {
     // 0..3 a0..a3, 4..7 b0..b3, 8 acc, 9..12 r0..r3, 13 a, 14 b
     ins.push(Instruction::StoreLocal(s[14]));
     ins.push(Instruction::StoreLocal(s[13]));
@@ -62,7 +67,6 @@ pub(crate) fn emit_u256_mul_columns_ir(
         u256_bop(ins, BinaryOperator::Shr);
         ins.push(Instruction::StoreLocal(s[8]));
     }
-    s
 }
 
 /// Build the 32-byte two's-complement result from `r0..r3` (`s[9..12]`):
@@ -580,7 +584,7 @@ fn emit_u256_build_256_ir(
 /// `emit_u256_unsigned_compare`; all `& (2^255-1)`, `<< 1`, `| bit`, `>> 255`
 /// ops are canonicalized to 32 bytes by the runtime's bitwise/shift handlers.
 ///
-/// SCRATCH PARTITION (shared `u256_scratch_locals` pool, grown to index 29).
+/// Scratch partition in the private routine (30 slots).
 /// Loop-persistent state lives in `s[3..10]` so it survives the in-loop
 /// `emit_u256_unchecked_sub_ir` call, which transiently reuses `s[0..3]`:
 ///   s[3]=m  s[4]=R  s[5]=PHI  s[6]=PLO  s[7]=CTR
@@ -589,8 +593,10 @@ fn emit_u256_build_256_ir(
 /// one-shot combine temp) and are dead once PHI/PLO are written. No other
 /// u256 helper is invoked inside the loop, so there is no nested-slot
 /// collision.
-pub(crate) fn emit_u256_mulmod_512bit_ir(ctx: &mut LoweringContext, ins: &mut Vec<Instruction>) {
-    let s = ctx.u256_scratch_locals(30);
+pub(crate) fn mulmod_helper() -> Function {
+    let s = std::array::from_fn::<_, 30, _>(|i| i);
+    let mut instructions = Vec::new();
+    let ins = &mut instructions;
     // Loop-persistent state (kept out of s[0..3] so unchecked_sub is safe).
     let m = s[3];
     let r = s[4];
@@ -627,10 +633,53 @@ pub(crate) fn emit_u256_mulmod_512bit_ir(ctx: &mut LoweringContext, ins: &mut Ve
     let b_limbs = [b0, b1, b2, b3];
     let r_limbs = [r0, r1, r2, r3, r4, r5, r6, r7];
 
-    // ---- pop operands: entry stack [a, b, m] (m on top) ----
-    ins.push(Instruction::StoreLocal(m));
-    ins.push(Instruction::StoreLocal(b));
-    ins.push(Instruction::StoreLocal(a));
+    // For positive m, normalize negative-looking uint256 words before
+    // using signed MODMUL. x = 2 * (x >>u 1) + (x & 1). Reducing the
+    // doubling inside MODMUL means the increment can never exceed m.
+    let wide = 7;
+    ins.extend([
+        Instruction::LoadParameter(2),
+        Instruction::PushLiteral(LiteralValue::Integer(BigInt::zero())),
+        Instruction::BinaryOp(BinaryOperator::Gt),
+        Instruction::JumpIf { target: wide },
+    ]);
+    for i in 0..2 {
+        let positive = 8 + i;
+        ins.extend([Instruction::LoadParameter(i), Instruction::Dup]);
+        u256_push(ins, BigInt::zero());
+        u256_bop(ins, BinaryOperator::Lt);
+        ins.push(Instruction::JumpIf { target: positive });
+        u256_push(ins, BigInt::one());
+        u256_bop(ins, BinaryOperator::Shr);
+        u256_push(ins, (BigInt::one() << 255usize) - BigInt::one());
+        u256_bop(ins, BinaryOperator::BitAnd);
+        u256_push(ins, 2.into());
+        ins.extend([
+            Instruction::LoadParameter(2),
+            Instruction::NativeModMul,
+            Instruction::LoadParameter(i),
+        ]);
+        u256_push(ins, BigInt::one());
+        u256_bop(ins, BinaryOperator::BitAnd);
+        u256_bop(ins, BinaryOperator::Add);
+        ins.extend([
+            Instruction::LoadParameter(2),
+            Instruction::BinaryOp(BinaryOperator::Mod),
+            Instruction::Label(positive),
+        ]);
+    }
+    ins.extend([
+        Instruction::LoadParameter(2),
+        Instruction::NativeModMul,
+        Instruction::Return,
+        Instruction::Label(wide),
+        Instruction::LoadParameter(0),
+        Instruction::StoreLocal(a),
+        Instruction::LoadParameter(1),
+        Instruction::StoreLocal(b),
+        Instruction::LoadParameter(2),
+        Instruction::StoreLocal(m),
+    ]);
 
     // ---- extract 64-bit limbs a0..a3, b0..b3 ----
     for (i, &slot) in a_limbs.iter().enumerate() {
@@ -695,13 +744,7 @@ pub(crate) fn emit_u256_mulmod_512bit_ir(ctx: &mut LoweringContext, ins: &mut Ve
     ins.push(Instruction::StoreLocal(ctr));
 
     // ---- 512-iteration bit-serial reduction ----
-    let loop_top = ctx.next_label();
-    let body = ctx.next_label();
-    let check_ge = ctx.next_label();
-    let subtract = ctx.next_label();
-    let keep = ctx.next_label();
-    let after = ctx.next_label();
-    let end = ctx.next_label();
+    let (loop_top, body, check_ge, subtract, keep, after, end) = (0, 1, 2, 3, 4, 5, 6);
 
     ins.push(Instruction::Label(loop_top));
     // Continue while CTR != 0. JumpIf branches when FALSE => jump to body
@@ -741,13 +784,13 @@ pub(crate) fn emit_u256_mulmod_512bit_ir(ctx: &mut LoweringContext, ins: &mut Ve
     // the next iteration's BigInt bitwise/shift ops.
     ins.push(Instruction::LoadLocal(plo));
     ins.push(Instruction::LoadLocal(plo));
-    emit_u256_unchecked_add_ir(ctx, ins);
+    emit_u256_limb_op(BinaryOperator::Add, &s, ins);
     ins.push(Instruction::StoreLocal(plo));
 
     // PHI = ((PHI + PHI) mod 2^256) | carry_lo   (PHI<<1 with MSB=bit dropped)
     ins.push(Instruction::LoadLocal(phi));
     ins.push(Instruction::LoadLocal(phi));
-    emit_u256_unchecked_add_ir(ctx, ins);
+    emit_u256_limb_op(BinaryOperator::Add, &s, ins);
     ins.push(Instruction::LoadLocal(t_carry));
     u256_bop(ins, BinaryOperator::BitOr);
     ins.push(Instruction::StoreLocal(phi));
@@ -763,7 +806,7 @@ pub(crate) fn emit_u256_mulmod_512bit_ir(ctx: &mut LoweringContext, ins: &mut Ve
     // low = ((R + R) mod 2^256) | bit   (R<<1 with MSB=carry_R dropped)
     ins.push(Instruction::LoadLocal(r));
     ins.push(Instruction::LoadLocal(r));
-    emit_u256_unchecked_add_ir(ctx, ins);
+    emit_u256_limb_op(BinaryOperator::Add, &s, ins);
     ins.push(Instruction::LoadLocal(t_bit));
     u256_bop(ins, BinaryOperator::BitOr);
     ins.push(Instruction::StoreLocal(t_low));
@@ -781,7 +824,7 @@ pub(crate) fn emit_u256_mulmod_512bit_ir(ctx: &mut LoweringContext, ins: &mut Ve
     ins.push(Instruction::Label(subtract));
     ins.push(Instruction::LoadLocal(t_low));
     ins.push(Instruction::LoadLocal(m));
-    emit_u256_unchecked_sub_ir(ctx, ins); // [low - m], canonical 32-byte word
+    emit_u256_limb_op(BinaryOperator::Sub, &s, ins); // [low - m], canonical 32-byte word
     ins.push(Instruction::StoreLocal(r));
     ins.push(Instruction::Jump { target: after });
     ins.push(Instruction::Label(keep));
@@ -793,4 +836,54 @@ pub(crate) fn emit_u256_mulmod_512bit_ir(ctx: &mut LoweringContext, ins: &mut Ve
     ins.push(Instruction::Label(end));
 
     ins.push(Instruction::LoadLocal(r));
+    ins.push(Instruction::Return);
+    let word = ValueType::Integer {
+        signed: false,
+        bits: 256,
+    };
+    Function {
+        name: MULMOD_HELPER.to_owned(),
+        kind: FunctionKind::Regular,
+        parameters: vec![word.clone(); 3],
+        returns: vec![word],
+        basic_blocks: vec![BasicBlock { instructions }],
+        local_count: s.len() as u16,
+    }
+}
+
+// '#' cannot appear in a Solidity function name.
+pub(crate) const MULMOD_HELPER: &str = "#mulmod";
+
+pub(crate) const YUL_ARITHMETIC: [(&str, BinaryOperator); 3] = [
+    ("#yul_add", BinaryOperator::Add),
+    ("#yul_sub", BinaryOperator::Sub),
+    ("#yul_mul", BinaryOperator::Mul),
+];
+
+/// Share wrapping word arithmetic across Yul call sites. A native ADD on
+/// two large positive operands can fault before a following mask executes.
+pub(crate) fn yul_arithmetic_helper(name: &str, op: BinaryOperator) -> Function {
+    let mut instructions = vec![Instruction::LoadParameter(0), Instruction::LoadParameter(1)];
+    let slots = if op == BinaryOperator::Mul {
+        let s = std::array::from_fn::<_, 15, _>(|i| i);
+        mul_columns(&s, &mut instructions);
+        emit_u256_mul_build_result_ir(&mut instructions, &s);
+        15
+    } else {
+        emit_u256_limb_op(op, &[0, 1, 2], &mut instructions);
+        3
+    };
+    instructions.push(Instruction::Return);
+    let word = ValueType::Integer {
+        signed: false,
+        bits: 256,
+    };
+    Function {
+        name: name.to_owned(),
+        kind: FunctionKind::Regular,
+        parameters: vec![word.clone(); 2],
+        returns: vec![word],
+        basic_blocks: vec![BasicBlock { instructions }],
+        local_count: slots,
+    }
 }

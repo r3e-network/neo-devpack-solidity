@@ -29,7 +29,10 @@ pub(crate) fn lower_assignment(
 ) {
     if let Expression::Variable(identifier) = lhs {
         if ctx.storage_alias(&identifier.name).is_some() {
-            if let Some(source_reference) = resolve_storage_reference(rhs, ctx) {
+            if let Some(mut source_reference) = resolve_storage_reference(rhs, ctx) {
+                if !capture_storage_keys(&mut source_reference, ctx, instructions) {
+                    return;
+                }
                 ctx.set_storage_alias(identifier.name.clone(), source_reference);
                 return;
             }
@@ -102,11 +105,7 @@ pub(crate) fn lower_assignment(
             if ctor_name_matches {
                 for (index, field) in fields.iter().enumerate() {
                     let mut field_reference = reference.clone();
-                    field_reference.field_path.push(StorageReferenceField {
-                        key: field.key,
-                        ty: field.ty.clone(),
-                    });
-                    field_reference.value_type = field.ty.clone();
+                    field_reference.select_field(field.key, field.ty.clone());
 
                     let success = if let Some(named_args) = ctor_args_by_name {
                         if let Some(arg) = named_args.iter().find(|arg| arg.name.name == field.name)

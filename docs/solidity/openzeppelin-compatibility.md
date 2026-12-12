@@ -1,0 +1,174 @@
+# OpenZeppelin source compatibility on Neo N3
+
+The scan uses matching versions of the unmodified npm packages
+`@openzeppelin/contracts` and `@openzeppelin/contracts-upgradeable`. It compiles each
+`.sol` entry with its imports at `-O2`. A pass requires a successful compiler
+exit and at least one NEF. Every emitted file must pass NEF3 framing,
+checksum, token and script size checks. Each corresponding JSON manifest
+must have an ABI method list with offsets inside the script.
+
+| OpenZeppelin | v0.32.1 (`f6459182`) | v0.33.0 | Regressions | Skipped assembly warning | Runtime trap warning |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 5.4.0 | 240 / 291 | 291 / 291 | 0 | 101 | 0 |
+| 5.6.1 | 244 / 312 | 312 / 312 | 0 | 141 | 0 |
+
+Counts include libraries, interfaces, and abstract contracts. Each warning
+column counts entry files with at least one matching diagnostic anywhere in
+the compilation, including imported dependencies. The runtime trap count tracks the unresolved-overload diagnostic. A zero count does not rule out VM faults.
+Check the actual execution paths of a port before relying on its behavior.
+
+## What changed
+
+- The compiler follows library references from expanded contract bodies,
+  state initializers and operator bindings. It keeps every overload of a
+  referenced name and follows calls between helpers. An unused helper no
+  longer forces its body into the host's NeoVM code.
+- Library-only source units can use peer constants, types and helpers.
+  A library called `Bytes` no longer turns the target in `using Bytes for bytes`
+  into an address. Static and member calls use argument types to select
+  same-arity overloads, including helpers that update a storage struct.
+- An unambiguous internal reference such as `Comparators.lt` lowers to
+  `PUSHA` for invocation with `CALLA`. Overloaded function values still need
+  a wrapper with a unique name.
+- Relative imports can reach the same source through a vendor directory
+  and an installed package. The resolver coalesces copies with the same
+  virtual path and identical contents after CRLF normalization.
+- Storage helpers are specialized at the caller's storage path. Index
+  expressions are evaluated once when binding the pointer. Field hashes
+  and mapping keys are applied in source order, including paths such as
+  `groups[k].members[id].values[i]`.
+- A zero-argument internal accessor that assigns a literal or constant
+  hexadecimal slot to its named struct return in a single assembly statement
+  gets a private Neo storage root. The accessor may first bind a local
+  bytes32 from a unique no-argument pure getter returning the literal or
+  constant. The getter is resolved after inheritance and overrides.
+  Repeated uses of the same namespace
+  resolve to the same root. This covers the ERC-7201 pattern used in the
+  upgradeable package. The on-chain key layout remains Neo-specific.
+- Qualified calls keep the library's unique signature when peers declare
+  the same name and arity. Library tuple returns stay as VM arrays. The
+  compiler recognizes qualified value type conversions such as
+  `Memory.Pointer.wrap(0)`.
+- The Yul lowerer recognizes sequential single-element memory array
+  allocations and word-indexed reads of typed arrays. These support
+  ERC1155's single-token updates. Arbitrary EVM pointer arithmetic still
+  requires individual review.
+- Overlapping `mstore` writes preserve the order of string literals,
+  hex strings and typed bytes32 inputs. This covers the 66-byte EIP-712
+  and 60-byte EIP-191 messages in the node tests.
+- The Yul lowerer reads constants, implements big-endian `byte` and
+  recognizes byte cursors into allocated strings and dynamic bytes. It
+  supports aligned word reads and writes through array cursors passed to
+  internal helpers. The NeoVM array remains shared during in-place sorting.
+- Dynamic arrays nested in storage structs can be copied to memory when
+  returned from specialized helpers. A helper consisting of a length write
+  `sstore(array.slot, len)` updates the corresponding Neo storage root.
+  A word-array cast from `bytes32[]` to `uint256[]` converts a snapshot
+  element by element. Mutating the result does not update the source.
+- Yul addition, subtraction, multiplication and modular multiplication
+  share private arithmetic routines in each NEF. For a positive signed
+  modulus, unsigned operands are normalized for NeoVM `MODMUL`. The
+  upper half of the uint256 modulus range uses full-width reduction.
+
+## Reproduce the scan
+
+Run from the repository root with Python 3 and npm. On Windows, append
+`.exe` to the compiler path.
+
+```sh
+cargo build --locked --bin neo-solc
+npm install --prefix target/compat --no-save --ignore-scripts @openzeppelin/contracts@5.4.0 @openzeppelin/contracts-upgradeable@5.4.0
+python scripts/check_openzeppelin_compat.py target/debug/neo-solc target/compat/node_modules
+npm install --prefix target/compat-new --no-save --ignore-scripts @openzeppelin/contracts@5.6.1 @openzeppelin/contracts-upgradeable@5.6.1
+python scripts/check_openzeppelin_compat.py target/debug/neo-solc target/compat-new/node_modules
+```
+
+The script reports the first diagnostic for each failed entry and lists
+paths flagged by skipped assembly or runtime trap diagnostics.
+`skippedAssemblyFunctions` gives the affected function names per entry,
+including imported dependencies. Overloads with the same name share a
+listing. CI uses `--fail-on-runtime-trap` to reject newly unresolved
+overloads. Add `--fail-on-skipped-assembly` to reject skipped blocks too.
+Its default exit status is nonzero if any entry fails. Pass
+`--baseline /path/to/previous/neo-solc` to compile the same inputs twice
+and fail on regressions or any explicitly selected warning categories. Each probe uses a fresh directory.
+
+## Compile one entry
+
+The fixtures use ordinary Solidity imports. For example, compile the ERC20
+fixture from the repository root with the 5.6.1 installation above.
+
+```sh
+target/debug/neo-solc tests/fixtures/solidity_compat/Coins.sol -I target/compat-new/node_modules --nef-source examples/Coins.sol -O2 -o target/coins/Coins
+```
+
+Use `Coins-Coins.nef` and `Coins-Coins.manifest.json` for the derived
+contract. The explicit `--nef-source` label is embedded verbatim up to the
+NEF length limit, so moving the checkout does not change the checksum.
+Omitting the flag embeds the canonical input path.
+
+## Local chain checks
+
+With Neo-Express installed, set `NEO_SOL_OZ_INSTALL_DIR` to the absolute
+path of `target/compat/node_modules`. Run the following command to deploy
+the test contracts to temporary local chains.
+
+```sh
+cargo test --locked --features neoxp-diff --test neoxp_differential -- --ignored --nocapture --test-threads=1
+```
+
+The test imports the npm sources from the selected installation. The
+[fixtures](../../tests/fixtures/solidity_compat) exercise the following
+operations within individual invocations on temporary Neo Express chains.
+
+| Case | Checks |
+| --- | --- |
+| Math and ERC1155 metadata | Average, ceiling division, maximum, initial balance and constructor URI |
+| ERC20 | Mint, transfer, burn, supply, balances and allowance spending |
+| ERC20TemporaryApproval | Independent spenders and spending temporary credit before ordinary credit |
+| ERC721EnumerableUpgradeable | Ownership, transfer, burn, per-owner and global indexes |
+| ERC1155 | Mint, transfer and burn to ordinary addresses |
+| AccessControlEnumerableUpgradeable | Two roles, duplicate grants, revocation and enumeration |
+| EnumerableSet and EnumerableMap | Duplicate keys, value replacement, indexing, tuple results and removal |
+| Strings and Math | Decimal, signed and hexadecimal formatting, parse round trip, invalid digits, powers of two |
+| Arrays | Ascending and descending sort, aliases, duplicates, empty arrays and independent buffers |
+| Set snapshots | Copy, clear, reinsert and retain independent values under two mapping keys |
+| Initializable | Initial version, onlyInitializing, initializer, reinitializer and version transitions |
+| MessageHashUtils | EIP-191 and EIP-712 digests against independent Keccak-256 vectors |
+| Storage | Separate namespace roots, nested mappings, typed transient fields and Yul slots |
+
+The differential test also compiles the unmodified
+[PoseidonT3 sample](../../third_party/famous-contracts/samples/zkp/PoseidonT3.sol).
+It checks three independent reference outputs on a real Neo Express node
+for inputs `[1,2]`, `[0,0]` and `[33,450]`. The NEF measures 52,322 bytes
+with `-O2 --nef-source PoseidonT3.sol`. This case reads the sole unnamed
+`uint256[N] memory` input from aligned offsets starting at `0x80`.
+Other memory layouts require separate validation.
+
+With the same input path and `-O2`, the three-method `UseMath` example in
+[`tests/neoxp_differential.rs`](../../tests/neoxp_differential.rs) produced
+a 5,541-byte NEF, down from 112,551 bytes at `f6459182`. The original
+build reported three skipped assembly blocks in unused dependencies.
+The smaller build emitted no such warnings. Savings depend on how much of
+each imported library the contract uses.
+
+## Runtime limits
+
+NeoVM static fields share transient values across internal calls and reset
+at the next invocation. EIP-1153 can share values across separate calls in
+one transaction. Typed transient variables and Yul keys use separate maps.
+The compiler reports `W_TRANSIENT_INVOCATION` for typed transient state.
+
+Raw Yul scratch memory is block-local and bounded to 256 bytes. The
+recognized array and byte operations use separate NeoVM objects. Arbitrary
+pointer casts, overlapping writes and cross-block scratch data are outside
+the tested subset. The sorting checks use uint256 elements.
+
+The tests do not cover ERC1155 receiver callbacks, upgrade transactions,
+or every imported method. ERC1155 has no direct Neo token standard equivalent.
+Review compiler warnings and dynamic call permissions for each concrete contract.
+
+Native payments also need review. Solidity literals keep their exact
+multipliers, including `1e-3 ether == 10^15`. The compiler emits
+`W_ETHER_UNITS` because one GAS has 10^8 fractions. Use
+`--Werror=W_ETHER_UNITS` to reject these literals in a migration build.

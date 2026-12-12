@@ -16,12 +16,7 @@ pub(crate) fn u256_mask64() -> BigInt {
     (BigInt::one() << 64usize) - BigInt::one()
 }
 
-pub(crate) fn emit_u256_limb_op(
-    op: BinaryOperator,
-    ctx: &mut LoweringContext,
-    ins: &mut Vec<Instruction>,
-) {
-    let s = ctx.u256_scratch_locals(3);
+pub(crate) fn emit_u256_limb_op(op: BinaryOperator, s: &[usize], ins: &mut Vec<Instruction>) {
     let (al, bl, lo) = (s[0], s[1], s[2]);
     ins.push(Instruction::StoreLocal(bl));
     ins.push(Instruction::StoreLocal(al));
@@ -44,11 +39,11 @@ pub(crate) fn emit_u256_limb_op(
 }
 
 pub(crate) fn emit_u256_unchecked_add_ir(ctx: &mut LoweringContext, ins: &mut Vec<Instruction>) {
-    emit_u256_limb_op(BinaryOperator::Add, ctx, ins);
+    emit_u256_limb_op(BinaryOperator::Add, &ctx.u256_scratch_locals(3), ins);
 }
 
 pub(crate) fn emit_u256_unchecked_sub_ir(ctx: &mut LoweringContext, ins: &mut Vec<Instruction>) {
-    emit_u256_limb_op(BinaryOperator::Sub, ctx, ins);
+    emit_u256_limb_op(BinaryOperator::Sub, &ctx.u256_scratch_locals(3), ins);
 }
 
 pub(crate) fn emit_u256_hi_limb(ins: &mut Vec<Instruction>, loc: usize) {

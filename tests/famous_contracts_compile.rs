@@ -199,19 +199,10 @@ fn oz_corpus_with_install_compile_floor() {
             passed += 1;
         }
     }
-    // Before the refactor, only 7 of the 40 OZ contracts compiled even with
-    // a full install (most blocked by the pragma min-combinator bug and the
-    // library-`using` / sibling-modifier merge bugs). After the two-round
-    // refactor the entire OZ corpus compiles (40/40) — delegatecall and
-    // opaque address.call paths are now downgraded from compile errors to
-    // runtime traps (ABORTMSG), so dead-code paths that include them no
-    // longer block deployment of the surrounding contract. The floor is
-    // conservative to leave headroom for one or two intentional rejections
-    // as the refactor settles.
-    const FLOOR: usize = 35;
-    assert!(
-        passed >= FLOOR,
-        "OZ corpus (with install) compile-pass count regressed: got {passed}/{total}, floor is {FLOOR}."
+    assert!(total >= 40, "expected all 40 vendored OpenZeppelin sources");
+    assert_eq!(
+        passed, total,
+        "OpenZeppelin corpus regressed with dependencies installed"
     );
     eprintln!(
         "OZ corpus (install at {}): {passed}/{total} compiled",

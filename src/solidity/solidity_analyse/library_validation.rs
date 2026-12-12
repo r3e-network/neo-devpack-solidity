@@ -16,10 +16,6 @@ pub(crate) fn validate_libraries(
     fallback: &[ContractIR],
     contract_types: &[String],
 ) -> Result<Vec<ContractIR>, SolidityError> {
-    if !has_primary {
-        return Ok(Vec::new());
-    }
-
     let raw_libraries: Vec<ContractIR> = fallback
         .iter()
         .filter(|contract| matches!(contract.kind, ContractKind::Library))
@@ -29,6 +25,16 @@ pub(crate) fn validate_libraries(
         .filter(|contract| !is_builtin_library_name(contract.name.as_str()))
         .cloned()
         .collect();
+
+    // With no deployable contract, each library remains a validation root
+    // in its own right. Its peers still need internal visibility when used
+    // as dependencies (e.g. Math calling SafeCast and Panic).
+    if !has_primary {
+        return Ok(raw_libraries
+            .into_iter()
+            .map(normalize_library_for_neo)
+            .collect());
+    }
 
     // Validate user libraries before merging. Convert each library to metadata
     // and run the standard validation pipeline to catch library-specific errors

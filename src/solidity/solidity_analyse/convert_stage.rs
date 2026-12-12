@@ -46,7 +46,42 @@ pub(crate) fn build_selector_registry(
         std::collections::HashMap<String, Vec<[u8; 4]>>,
     > = std::collections::HashMap::new();
     let mut interface_types: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut internal_library_functions = std::collections::HashMap::new();
+    let mut library_signatures = std::collections::HashMap::new();
+    let mut library_value_types = std::collections::HashSet::new();
     for contract in contract_map.values() {
+        if matches!(contract.kind, ContractKind::Library)
+            && !is_builtin_library_name(&contract.name)
+        {
+            library_value_types.extend(
+                contract
+                    .type_aliases
+                    .keys()
+                    .map(|name| (contract.name.clone(), name.clone())),
+            );
+            let functions = contract
+                .functions
+                .iter()
+                .filter(|f| {
+                    matches!(f.ty, FunctionTy::Function)
+                        && matches!(f.visibility, VisibilityKind::Internal)
+                        && f.body.is_some()
+                })
+                .map(|f| {
+                    let types = f
+                        .parameters
+                        .iter()
+                        .map(|p| crate::utils::canonical_param_type(&p.ty))
+                        .collect::<Vec<_>>();
+                    library_signatures
+                        .entry((contract.name.clone(), f.name.clone(), types.len()))
+                        .and_modify(|sig| *sig = None)
+                        .or_insert_with(|| Some(format!("{}({})", f.name, types.join(","))));
+                    f.name.clone()
+                })
+                .collect();
+            internal_library_functions.insert(contract.name.clone(), functions);
+        }
         if matches!(contract.kind, ContractKind::Interface) {
             interface_types.insert(contract.name.clone());
         }
@@ -145,6 +180,9 @@ pub(crate) fn build_selector_registry(
         type_method_selectors.insert(contract.name.clone(), per_type);
     }
     std::sync::Arc::new(SelectorRegistry {
+        internal_library_functions,
+        library_signatures,
+        library_value_types,
         type_method_selectors,
         interface_types,
     })
@@ -157,7 +195,6 @@ pub(crate) fn convert_all_contracts(
     contract_map: &std::collections::HashMap<String, ContractIR>,
     contract_types: &[String],
     libraries: &[ContractIR],
-    has_primary: bool,
 ) -> Result<Vec<ContractMetadata>, SolidityError> {
     if selected.is_empty() {
         return Ok(Vec::new());
@@ -173,9 +210,29 @@ pub(crate) fn convert_all_contracts(
         // overrides. The final flattened contract still needs the library
         // helpers/types present before `convert_contract` so direct library
         // calls and `using for` member-style calls lower correctly.
-        if has_primary && !libraries.is_empty() {
+        let host_functions = flattened.functions.len();
+        let merge_helpers = match flattened.kind {
+            ContractKind::Interface => false,
+            ContractKind::Library => !is_builtin_library_name(&flattened.name),
+            ContractKind::Contract | ContractKind::AbstractContract => true,
+        };
+        if merge_helpers {
             for lib in libraries {
+                if lib.name == flattened.name {
+                    continue;
+                }
                 flattened.functions.extend(lib.functions.clone());
+                // The caller uses Lib.T, while methods declared in the
+                // library refer to the same value type as T.
+                for (name, ty) in &lib.type_aliases {
+                    flattened
+                        .type_aliases
+                        .insert(format!("{}.{name}", lib.name), ty.clone());
+                    flattened
+                        .type_aliases
+                        .entry(name.clone())
+                        .or_insert_with(|| ty.clone());
+                }
                 flattened
                     .state_variables
                     .extend(lib.state_variables.clone());
@@ -210,6 +267,7 @@ pub(crate) fn convert_all_contracts(
                     if !flattened.using_directives.iter().any(|existing| {
                         existing.target_type == directive.target_type
                             && existing.function_names == directive.function_names
+                            && existing.operator_bindings == directive.operator_bindings
                     }) {
                         flattened.using_directives.push(directive.clone());
                     }
@@ -226,6 +284,8 @@ pub(crate) fn convert_all_contracts(
             }
         }
         apply_modifiers_and_base_constructors(&mut flattened, contract_map)?;
+        library_references::retain_referenced_helpers(&mut flattened, host_functions);
+        storage_namespaces::bind_accessors(&mut flattened);
         let mut metadata =
             convert_contract(flattened, &[], contract_types, selector_registry.clone());
         metadata.flatten_warnings = flatten_warnings;

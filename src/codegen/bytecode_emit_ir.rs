@@ -8,7 +8,7 @@ type EmitIrOutput = Result<(Vec<u8>, Vec<CallPatch>, Vec<MethodTokenPatch>), Str
 pub(crate) fn emit_ir_function(
     function: &ir::Function,
     module: &ir::Module,
-    method: &FunctionMetadata,
+    nominal_arg_count: usize,
     use_callt: bool,
 ) -> EmitIrOutput {
     use std::{collections::HashMap, convert::TryFrom};
@@ -30,7 +30,6 @@ pub(crate) fn emit_ir_function(
     // function taking a struct parameter then underflowed the eval stack and
     // FAULTed on a real node. The in-tree simulator masked it by substituting
     // `Null` on an empty pop.)
-    let nominal_arg_count = method.parameters.len();
     let arg_count = u8::try_from(nominal_arg_count).unwrap_or(u8::MAX);
     let local_count = u8::try_from(function.local_count).unwrap_or(u8::MAX);
     if local_count > 0 || arg_count > 0 {
@@ -47,9 +46,7 @@ pub(crate) fn emit_ir_function(
         for instruction in &block.instructions {
             match instruction {
                 ir::Instruction::Drop(_) => local.push(OpCode::DROP.byte()),
-                ir::Instruction::LoadParameter(index) => {
-                    emit_load_parameter(&mut local, method, *index)
-                }
+                ir::Instruction::LoadParameter(index) => emit_load_parameter(&mut local, *index),
                 ir::Instruction::StoreParameter(index) => emit_store_parameter(&mut local, *index),
                 ir::Instruction::PushLiteral(literal) => {
                     push_literal_value(&mut local, literal);
@@ -295,7 +292,9 @@ pub(crate) fn emit_ir_function(
                 ir::Instruction::IsType { target } => emit_is_type(&mut local, *target),
                 ir::Instruction::NewBuffer => emit_new_buffer(&mut local),
                 ir::Instruction::NewArray { .. } => emit_new_array(&mut local),
-                ir::Instruction::NewMap => local.push(OpCode::NEWMAP.byte()),
+                ir::Instruction::LoadTransientMap => local.push(OpCode::LDSFLD0.byte()),
+                ir::Instruction::NativeModMul => local.push(OpCode::MODMUL.byte()),
+                ir::Instruction::LoadYulArrays => local.push(OpCode::LDSFLD2.byte()),
                 ir::Instruction::ArrayGet => emit_array_get(&mut local),
                 ir::Instruction::ArraySet => emit_array_set(&mut local),
                 ir::Instruction::HasKey => local.push(OpCode::HASKEY.byte()),

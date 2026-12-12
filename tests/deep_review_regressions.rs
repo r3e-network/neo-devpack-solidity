@@ -2974,13 +2974,10 @@ contract C {
     );
 }
 
-/// Regression (feature audit): a `transient` state variable (Solidity 0.8.28+,
-/// EIP-1153) still COMPILES — NeoVM has no transient store, so it persists —
-/// and the compile must remain green while the W_TRANSIENT_PERSISTED warning
-/// (verified manually via CLI stderr) informs the user of the semantic
-/// difference. Pins the attr-capture plumbing (is_transient) end to end.
+/// The source attribute must survive parsing and trigger the NeoVM
+/// invocation-scope warning during validation.
 #[test]
-fn transient_state_variable_compiles_with_persist_semantics() {
+fn transient_state_variable_reports_invocation_scope() {
     let src = r#"// SPDX-License-Identifier: MIT
 pragma solidity ^0.8.27;
 contract C {
@@ -2989,6 +2986,10 @@ contract C {
     function get() external view returns (uint256) { return t; }
 }"#;
     let arts = compile_contracts(src, false, 2).expect("transient state var must compile");
+    assert!(arts[0]
+        .warnings
+        .iter()
+        .any(|w| w.code.as_deref() == Some("W_TRANSIENT_INVOCATION")));
     assert!(
         arts.iter()
             .any(|a| a.manifest["name"].as_str() == Some("C")),

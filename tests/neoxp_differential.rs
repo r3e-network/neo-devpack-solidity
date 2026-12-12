@@ -9,10 +9,10 @@
 //!
 //! ## What it covers
 //!
-//! Six `pure` methods exercising opcodes NOT already covered by the encoding
+//! Pure methods exercising opcodes not already covered by the encoding
 //! smoke suite (`examples/test_neoxp_encoding_smoke.sh`): POW (`**`), XOR (`^`),
 //! SHL (`<<`), nested arithmetic + MOD, a complex bitwise expression
-//! (`(a & b) | (a ^ b)`), and integer DIV (`/`).
+//! (`(a & b) | (a ^ b)`), and integer DIV (`/`), plus library dispatch and denominated literals.
 //!
 //! ## Why it is opt-in
 //!
@@ -46,7 +46,27 @@ use tempfile::TempDir;
 /// intentionally chosen to cover opcodes NOT in the smoke suite.
 const DIFF_SOURCE: &str = r#"// SPDX-License-Identifier: MIT
 pragma solidity ^0.8.0;
+library Comparators {
+    function lt(uint256 a, uint256 b) internal pure returns (bool) { return a < b; }
+}
+library Bytes {
+    function classify(uint256) internal pure returns (uint256) { return 1; }
+    function classify(bytes memory value) internal pure returns (uint256) { return value.length; }
+}
 contract DiffTest {
+    using Bytes for bytes;
+    function library_overloads() public pure returns (uint256) {
+        bytes memory x = hex"abcd";
+        return Bytes.classify(x) * 10 + x.classify();
+    }
+    function compare(function(uint256, uint256) internal pure returns (bool) cmp, uint256 a, uint256 b)
+        internal pure returns (uint256) { return cmp(a, b) ? 1 : 0; }
+    function library_pointer(uint256 a, uint256 b) public pure returns (uint256) {
+        return compare(Comparators.lt, a, b);
+    }
+    function unit_scale() public pure returns (uint256) {
+        return 1e-3 ether + .5 gwei + 1e-1 minutes;
+    }
     function pow_test(uint256 base, uint256 exp) public pure returns (uint256) {
         return base ** exp;
     }
@@ -87,6 +107,26 @@ struct Case {
 /// `&[...]` arg literals get static-promoted, satisfying `&'static [i64]`.
 fn cases() -> Vec<Case> {
     vec![
+        Case {
+            method: "library_overloads",
+            args: &[],
+            expected: BigUint::from(22u8),
+        },
+        Case {
+            method: "library_pointer",
+            args: &[3, 7],
+            expected: BigUint::from(1u8),
+        },
+        Case {
+            method: "library_pointer",
+            args: &[7, 3],
+            expected: BigUint::from(0u8),
+        },
+        Case {
+            method: "unit_scale",
+            args: &[],
+            expected: BigUint::from(1_000_000_500_000_006u64),
+        },
         // POW (base ** exp)
         Case {
             method: "pow_test",
@@ -194,7 +234,9 @@ fn resolve_neo_solc() -> PathBuf {
     }
     let target = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("target");
     for sub in ["release", "debug"] {
-        let cand = target.join(sub).join("neo-solc");
+        let cand = target
+            .join(sub)
+            .join(format!("neo-solc{}", std::env::consts::EXE_SUFFIX));
         if cand.is_file() {
             return cand;
         }
@@ -308,7 +350,7 @@ impl NeoxpEnv {
                 "transfer",
                 "-i",
                 chain_str(&chain),
-                "100",
+                "1000",
                 "GAS",
                 "genesis",
                 "node1",
@@ -364,6 +406,16 @@ impl NeoxpEnv {
     /// Mirrors the smoke script's invoke JSON + result parsing
     /// (`.state` == HALT, `.stack[0].value` == decimal string).
     fn invoke(&self, method: &str, args: &[i64]) -> BigUint {
+        let value = self.invoke_value(method, args);
+        BigUint::parse_bytes(value.as_bytes(), 10)
+            .unwrap_or_else(|| panic!("neoxp {method} value `{value}` is not a decimal integer"))
+    }
+
+    fn invoke_value(&self, method: &str, args: &[i64]) -> String {
+        self.invoke_json(method, json!(args))
+    }
+
+    fn invoke_json(&self, method: &str, args: Value) -> String {
         let invoke = json!({
             "contract": self.contract_hash,
             "operation": method,
@@ -397,11 +449,10 @@ impl NeoxpEnv {
             state, "HALT",
             "neoxp {method}({args:?}) did not HALT (state={state}); full: {v}"
         );
-        let value = v["stack"][0]["value"]
+        v["stack"][0]["value"]
             .as_str()
-            .unwrap_or_else(|| panic!("neoxp {method} result has no stack[0].value: {v}"));
-        BigUint::parse_bytes(value.as_bytes(), 10)
-            .unwrap_or_else(|| panic!("neoxp {method} value `{value}` is not a decimal integer"))
+            .unwrap_or_else(|| panic!("neoxp {method} result has no stack[0].value: {v}"))
+            .to_owned()
     }
 
     /// Run `neoxp` with `HOME` redirected and return stdout. Panics on
@@ -430,6 +481,204 @@ fn chain_str(chain: &Path) -> &str {
 
 fn nef_str(nef: &Path) -> &str {
     nef.to_str().expect("nef path is not valid UTF-8")
+}
+
+/// Independent arbitrary-precision evaluation of the source's field
+/// arithmetic gives these three values. Use array arguments on a real node
+/// to exercise both input words, nested mulmod, and the high bit.
+#[test]
+#[ignore = "requires neo-solc and neoxp"]
+fn poseidon_fixed_array_on_neoxp() {
+    let work = tempfile::tempdir().unwrap();
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("third_party/famous-contracts/samples/zkp/PoseidonT3.sol");
+    let prefix = work.path().join("PoseidonT3");
+    let status = Command::new(resolve_neo_solc())
+        .arg(source)
+        .args(["-O2", "-o"])
+        .arg(&prefix)
+        .status()
+        .unwrap();
+    assert!(status.success());
+    let nef = prefix.with_extension("nef");
+    assert!(
+        fs::metadata(&nef).unwrap().len() < 65536,
+        "wide arithmetic must be shared"
+    );
+    let node = NeoxpEnv::deploy(&nef);
+    for (inputs, expected) in [
+        (
+            [1, 2],
+            "7853200120776062878684798364095072458815029376092732009249414926327459813530",
+        ),
+        (
+            [0, 0],
+            "14744269619966411208579211824598458697587494354926760081771325075741142829156",
+        ),
+        (
+            [33, 450],
+            "3491189112807565141237950623207719952790613318316247801000511256355500443434",
+        ),
+    ] {
+        assert_eq!(node.invoke_json("hash", json!([inputs])), expected);
+    }
+}
+
+/// Exercise unchanged npm sources through ordinary Solidity imports. Use the
+/// same optional node_modules root as tests/famous_contracts_compile.rs.
+#[test]
+#[ignore = "requires Neo-Express and NEO_SOL_OZ_INSTALL_DIR with OpenZeppelin"]
+fn openzeppelin_imports_on_neoxp() {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let Some(modules) = std::env::var_os("NEO_SOL_OZ_INSTALL_DIR") else {
+        eprintln!("skip OpenZeppelin smoke test: NEO_SOL_OZ_INSTALL_DIR is unset");
+        return;
+    };
+    let work = tempfile::tempdir().unwrap();
+    let compile = |name: &str, source: &str| {
+        let path = work.path().join(format!("{name}.sol"));
+        fs::write(&path, source).unwrap();
+        let status = Command::new(resolve_neo_solc())
+            .arg(path)
+            .arg("-I")
+            .arg(&modules)
+            .args(["-O2", "-o"])
+            .arg(work.path().join(name))
+            .status()
+            .unwrap();
+        assert!(status.success(), "could not compile {name}");
+    };
+    compile(
+        "UseMath",
+        r#"// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.24;
+import {Math} from "@openzeppelin/contracts/utils/math/Math.sol";
+contract UseMath {
+    using Math for uint256;
+    function mean(uint256 a, uint256 b) external pure returns (uint256) { return a.average(b); }
+    function rounds(uint256 a, uint256 b) external pure returns (uint256) { return Math.ceilDiv(a,b); }
+    function larger(uint256 a, uint256 b) external pure returns (uint256) { return Math.max(a,b); }
+}"#,
+    );
+    let math = NeoxpEnv::deploy(&work.path().join("UseMath.nef"));
+    assert_eq!(math.invoke("mean", &[5, 10]), BigUint::from(7u8));
+    assert_eq!(math.invoke("rounds", &[20, 3]), BigUint::from(7u8));
+    assert_eq!(math.invoke("larger", &[17, 8]), BigUint::from(17u8));
+    compile(
+        "Items",
+        r#"// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.24;
+import {ERC1155} from "@openzeppelin/contracts/token/ERC1155/ERC1155.sol";
+contract Items is ERC1155 {
+    constructor() ERC1155("ipfs://items/{id}") {}
+    function emptyBalance() external view returns(uint256) { return balanceOf(address(1), 9); }
+}"#,
+    );
+    let items = NeoxpEnv::deploy(&work.path().join("Items-Items.nef"));
+    assert_eq!(items.invoke("emptyBalance", &[]), BigUint::from(0u8));
+    assert_eq!(
+        STANDARD.decode(items.invoke_value("uri", &[9])).unwrap(),
+        b"ipfs://items/{id}"
+    );
+
+    // Exercise complete state transitions in one invocation, including
+    // read-back from the actual NeoVM storage keys.
+    for (name, source, artifact, expected) in [
+        (
+            "Maps",
+            include_str!("fixtures/solidity_compat/Maps.sol"),
+            "Maps.nef",
+            0u64,
+        ),
+        (
+            "Temporary",
+            include_str!("fixtures/solidity_compat/Temporary.sol"),
+            "Temporary-Temporary.nef",
+            6u64,
+        ),
+        (
+            "Coins",
+            include_str!("fixtures/solidity_compat/Coins.sol"),
+            "Coins-Coins.nef",
+            5u64,
+        ),
+        (
+            "Cards",
+            include_str!("fixtures/solidity_compat/Cards.sol"),
+            "Cards-Cards.nef",
+            77u64,
+        ),
+        (
+            "Many",
+            include_str!("fixtures/solidity_compat/Many.sol"),
+            "Many-Many.nef",
+            30u64,
+        ),
+        (
+            "Space",
+            include_str!("fixtures/solidity_compat/Space.sol"),
+            "Space.nef",
+            73691u64,
+        ),
+        (
+            "Roles",
+            include_str!("fixtures/solidity_compat/Roles.sol"),
+            "Roles-Roles.nef",
+            11u64,
+        ),
+        (
+            "Slots",
+            include_str!("fixtures/solidity_compat/Slots.sol"),
+            "Slots.nef",
+            79u64,
+        ),
+        (
+            "Ephemeral",
+            include_str!("fixtures/solidity_compat/Ephemeral.sol"),
+            "Ephemeral.nef",
+            654u64,
+        ),
+        (
+            "Digits",
+            include_str!("fixtures/solidity_compat/Digits.sol"),
+            "Digits.nef",
+            9876543210u64,
+        ),
+        (
+            "Order",
+            include_str!("fixtures/solidity_compat/Order.sol"),
+            "Order.nef",
+            85422u64,
+        ),
+        (
+            "Setup",
+            include_str!("fixtures/solidity_compat/Setup.sol"),
+            "Setup-Setup.nef",
+            23u64,
+        ),
+        (
+            "Hashes",
+            include_str!("fixtures/solidity_compat/Hashes.sol"),
+            "Hashes.nef",
+            712u64,
+        ),
+        (
+            "Snapshot",
+            include_str!("fixtures/solidity_compat/Snapshot.sol"),
+            "Snapshot.nef",
+            4293u64,
+        ),
+        (
+            "Sets",
+            include_str!("fixtures/solidity_compat/Sets.sol"),
+            "Sets.nef",
+            0u64,
+        ),
+    ] {
+        compile(name, source);
+        let chain = NeoxpEnv::deploy(&work.path().join(artifact));
+        assert_eq!(chain.invoke("run", &[]), BigUint::from(expected), "{name}");
+    }
 }
 
 // ---------------------------------------------------------------------------

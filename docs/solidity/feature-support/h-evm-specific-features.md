@@ -39,7 +39,7 @@ These features reference EVM runtime concepts. The compiler maps them to Neo equ
 | `address.balance`                       |   ✅   | Auto-mapped to `GAS.balanceOf(address)`.                                                                             |
 | `address.code`                          |   ⚠️   | Returns Neo contract script bytes via `ContractManagement.getContract()`; non-contract addresses return empty bytes. |
 | `address.codehash`                      |   ✅   | Auto-mapped to contract script hash with warning. Non-contract returns `bytes32(0)`.                                 |
-| Ether units (`wei`, `gwei`, `ether`)    |   ⚠️   | Parsed. Warning that Neo uses GAS token (10^8 decimals).                                                             |
+| Ether units (`wei`, `gwei`, `ether`)    | ⚠️ | Solidity multipliers are preserved. `W_ETHER_UNITS` flags the difference from GAS (10^8 fractions per GAS). |
 | Time units (`seconds`, `minutes`, etc.) |   ✅   | Compile-time constants normalized to seconds.                                                                        |
 | `this` keyword                          |   ✅   | `Runtime.GetExecutingScriptHash()`.                                                                                  |
 | `type(X).creationCode`                  |   ⚠️   | Emits deterministic NEF3-shaped bytes for hashing compatibility; not EVM bytecode.                                    |

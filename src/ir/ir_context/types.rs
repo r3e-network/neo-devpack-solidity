@@ -24,17 +24,35 @@ pub(crate) struct StorageReference {
     // `slots[k].balances[a]`.
     pub(crate) trailing_key_expressions: Vec<Expression>,
     pub(crate) trailing_key_types: Vec<ValueType>,
-    // Task #204 — true when the referenced state variable is declared
-    // `transient` (Solidity 0.8.28+, EIP-1153). Transient references lower to
-    // the per-invocation `__yul_transient` map instead of persistent storage,
-    // giving real EIP-1153 semantics (values cleared at end of tx).
-    pub(crate) is_transient: bool,
 }
 
 #[derive(Clone)]
 pub(crate) struct StorageReferenceField {
-    pub(crate) key: [u8; 32],
+    pub(crate) key: StorageFieldKey,
     pub(crate) ty: ValueType,
+}
+
+impl StorageReference {
+    // When a subscript is followed by another field, promote the
+    // trailing keys into the main path. Each field records how many
+    // indexes must be hashed before it, preserving source order.
+    pub(crate) fn select_field(&mut self, key: [u8; 32], ty: ValueType) {
+        self.key_expressions
+            .append(&mut self.trailing_key_expressions);
+        self.key_types.append(&mut self.trailing_key_types);
+        self.field_path.push(StorageReferenceField {
+            key: StorageFieldKey {
+                key,
+                after_keys: self.key_types.len(),
+            },
+            ty: ty.clone(),
+        });
+        self.value_type = ty;
+    }
+
+    pub(crate) fn field_keys(&self) -> Vec<StorageFieldKey> {
+        self.field_path.iter().map(|field| field.key).collect()
+    }
 }
 
 impl MappingAccess<'_> {
@@ -51,7 +69,6 @@ impl MappingAccess<'_> {
             field_path: Vec::new(),
             trailing_key_expressions: Vec::new(),
             trailing_key_types: Vec::new(),
-            is_transient: false,
         }
     }
 }

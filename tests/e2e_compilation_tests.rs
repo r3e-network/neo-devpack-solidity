@@ -1076,10 +1076,10 @@ fn test_evm_compat_selfdestruct_auto_mapped() {
 }
 
 #[test]
-fn test_evm_compat_ether_units_error() {
-    assert_compile_error_contains(
+fn test_evm_compat_ether_units_warning() {
+    assert_compile_warns(
         "new/EvmCompatEtherUnits.sol",
-        "ether units (wei/gwei/ether) are not applicable on Neo N3",
+        "ether units retain Solidity's wei scale",
     );
 }
 
@@ -1289,4 +1289,27 @@ fn test_multi_constructor_showcase_compiles() {
     // warning and lowers a `data[0]`-selector dispatch in the deploy
     // prologue; the contract must still compile successfully.
     assert_compiles("new/MultiConstructorShowcase.sol");
+}
+
+#[test]
+fn explicit_nef_source_is_reproducible_for_existing_relative_paths() {
+    let mut outputs = Vec::new();
+    for _ in 0..2 {
+        let work = tempfile::tempdir().unwrap();
+        std::fs::write(work.path().join("C.sol"), "pragma solidity ^0.8.24; contract C { function get() external pure returns(uint) { return 7; } }").unwrap();
+        let output = Command::new(get_compiler_path())
+            .current_dir(work.path())
+            .args(["C.sol", "--nef-source", "C.sol", "-o", "C"])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let nef = std::fs::read(work.path().join("C.nef")).unwrap();
+        assert_eq!(&nef[68..74], b"\x05C.sol");
+        outputs.push(nef);
+    }
+    assert_eq!(outputs[0], outputs[1]);
 }

@@ -336,7 +336,9 @@ pub(crate) fn perform_sibling_merge(
                     // the merged `fallback` entry, which may itself
                     // revert — that revert is what we propagate to the
                     // caller's try/catch).
-                    if iface_method_set.is_subset(prim_set)
+                    // A marker interface has no dispatchable methods. Its
+                    // empty set would otherwise match every contract.
+                    if (!iface_method_set.is_empty() && iface_method_set.is_subset(prim_set))
                         || primary_has_fallback.contains(prim_name)
                     {
                         Some(prim_name.clone())
@@ -499,7 +501,14 @@ pub(crate) fn perform_sibling_merge(
                 }
             }
         }
-        referenced.remove(&contract.name);
+        // The inheritance pass already includes these bodies and knows
+        // which private fields to rename. Copying them here as siblings
+        // would collapse distinct slots before that pass runs.
+        for ancestor in
+            contract_linearization_base_to_derived(&contract.name, pre_merge_contract_map)?
+        {
+            referenced.remove(&ancestor);
+        }
         if referenced.is_empty() {
             continue;
         }

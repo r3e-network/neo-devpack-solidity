@@ -88,7 +88,10 @@ pub(crate) fn lower_variable_definition_statement(
 
             if let Some(initializer) = init {
                 if is_storage_reference {
-                    if let Some(reference) = resolve_storage_reference(initializer, ctx) {
+                    if let Some(mut reference) = resolve_storage_reference(initializer, ctx) {
+                        if !capture_storage_keys(&mut reference, ctx, instructions) {
+                            return false;
+                        }
                         ctx.set_storage_alias(ident.name.clone(), reference);
                     } else if lower_expression(initializer, ctx, instructions) {
                         instructions.push(Instruction::Drop(ValueType::Any));
@@ -131,52 +134,8 @@ pub(crate) fn lower_variable_definition_statement(
                             }
                         }
                         Ok(None) => {
-                            // Bug-hunt #10 — `T[] memory m = storageArr;` is a
-                            // DEEP COPY. A storage dynamic array keeps only its
-                            // length in the state slot, so lowering the bare
-                            // Variable yields an Integer; `m[i] = v` then faults
-                            // `SETITEM: unsupported target Integer`. Materialize a
-                            // fresh in-memory array from the slot's elements
-                            // instead. Only fires for an unshadowed state-var
-                            // array initializer (a shadowing local/param/alias is
-                            // a memory array, whose `=` aliasing is EVM-correct).
-                            let materialized =
-                                if let (Some(ValueType::Array(elem)), Expression::Variable(id)) =
-                                    (inferred_type.as_ref(), initializer)
-                                {
-                                    let shadowed = ctx.storage_alias(&id.name).is_some()
-                                        || ctx.param_index_map.contains_key(&id.name)
-                                        || ctx.resolve_local(&id.name).is_some();
-                                    let sidx = if shadowed {
-                                        None
-                                    } else {
-                                        ctx.state_index_map.get(&id.name).copied()
-                                    };
-                                    match sidx {
-                                        Some(sidx)
-                                            if matches!(
-                                                ctx.state_type(sidx),
-                                                Some(ValueType::Array(_))
-                                            ) =>
-                                        {
-                                            let elem_ty = (**elem).clone();
-                                            lower_storage_array_read_to_memory(
-                                                sidx,
-                                                elem_ty,
-                                                slot,
-                                                ctx,
-                                                instructions,
-                                            );
-                                            ctx.clear_call_data_local(slot);
-                                            true
-                                        }
-                                        _ => false,
-                                    }
-                                } else {
-                                    false
-                                };
-                            if materialized {
-                                // fully handled (materialize + store into slot)
+                            if try_copy_storage_array(initializer, slot, ctx, instructions) {
+                                ctx.clear_call_data_local(slot);
                                 return false;
                             }
                             // Wave-#28 fix: `T[] memory got = this.method();`
@@ -306,9 +265,7 @@ pub(crate) fn lower_assembly_statement(
     // Compatibility mode: preserve compilation for contracts that use
     // inline assembly by treating unrecognized assembly blocks as no-ops.
     ctx.record_warning_with_suggestion(
-        "inline assembly block compiled as no-op: NeoVM does not support EVM \
-         assembly instructions. Any logic inside this assembly block will be silently \
-         skipped at runtime.",
+        format!("inline assembly block compiled as no-op in '{}': the block contains unsupported Yul and will be skipped at runtime.", ctx.function_name),
         "replace inline assembly with equivalent Solidity code, or use Neo-specific \
          builtins for low-level operations",
     );

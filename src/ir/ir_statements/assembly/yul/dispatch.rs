@@ -60,7 +60,9 @@ pub(crate) fn lower_yul_statement(
                 // Assigning to an un-declared yul identifier: out of scope.
                 return false;
             };
-            if !lower_yul_expression(value, state, ctx, instructions) {
+            if !buffers::read_word(&ident.name, value, state, ctx, instructions)
+                .unwrap_or_else(|| lower_yul_expression(value, state, ctx, instructions))
+            {
                 return false;
             }
             match target {
@@ -249,9 +251,47 @@ pub(crate) fn lower_yul_function_call_as_statement(
 ) -> bool {
     let name = call.id.name.as_str();
     match name {
+        "sstore"
+            if matches!(
+                call.arguments.first(),
+                Some(solang_parser::pt::YulExpression::SuffixAccess(..))
+            ) =>
+        {
+            use solang_parser::pt::YulExpression as Expr;
+            let [Expr::SuffixAccess(_, base, suffix), value] = call.arguments.as_slice() else {
+                return false;
+            };
+            let Expr::Variable(id) = base.as_ref() else {
+                return false;
+            };
+            let Some(reference) = ctx.storage_alias(&id.name).cloned() else {
+                return false;
+            };
+            if suffix.name != "slot"
+                || state.yul_locals.contains_key(&id.name)
+                || !matches!(reference.value_type, ValueType::Array(_))
+                || !lower_yul_expression(value, state, ctx, instructions)
+            {
+                return false;
+            }
+            if reference.key_types.is_empty() && reference.field_path.is_empty() {
+                instructions.push(Instruction::StoreState(reference.state_index));
+                return true;
+            }
+            emit_storage_store(&reference, ctx, instructions)
+        }
         "mstore" => {
             if call.arguments.len() != 2 {
                 return false;
+            }
+            if let Some(ok) = arrays::indirect(
+                &call.arguments[0],
+                Some(&call.arguments[1]),
+                state,
+                ctx,
+                instructions,
+            ) {
+                return ok;
             }
             lower_yul_mstore(
                 &call.arguments[0],
@@ -262,6 +302,11 @@ pub(crate) fn lower_yul_function_call_as_statement(
             )
         }
         "mstore8" => {
+            if let [addr, value] = call.arguments.as_slice() {
+                if let Some(ok) = buffers::store_byte(addr, value, state, ctx, instructions) {
+                    return ok;
+                }
+            }
             // mstore8(offset, byte): write the low byte of `value` into
             // __yul_memory[offset]. EVM mstore8 writes the LOW byte of value
             // at memory[offset] (big-endian memory, so it lands at the
@@ -286,15 +331,13 @@ pub(crate) fn lower_yul_function_call_as_statement(
                 return false;
             }
             let tmp_id = ctx.next_label();
-            let value_local = ctx
-                .allocate_local(format!("__yul_mstore8_value_{tmp_id}"), None);
+            let value_local = ctx.allocate_local(format!("__yul_mstore8_value_{tmp_id}"), None);
             instructions.push(Instruction::StoreLocal(value_local));
             // Evaluate offset.
             if !lower_yul_expression(&call.arguments[0], state, ctx, instructions) {
                 return false;
             }
-            let offset_local = ctx
-                .allocate_local(format!("__yul_mstore8_offset_{tmp_id}"), None);
+            let offset_local = ctx.allocate_local(format!("__yul_mstore8_offset_{tmp_id}"), None);
             instructions.push(Instruction::StoreLocal(offset_local));
             // Convert value→ByteArray (LE span), materialize as Buffer, reverse
             // to BE.
@@ -303,22 +346,18 @@ pub(crate) fn lower_yul_function_call_as_statement(
                 target: ConvertTarget::ByteArray,
             });
             crate::ir::materialize_byte_array_buffer(ctx, instructions, true);
-            let be_local = ctx
-                .allocate_local(format!("__yul_mstore8_be_{tmp_id}"), None);
+            let be_local = ctx.allocate_local(format!("__yul_mstore8_be_{tmp_id}"), None);
             instructions.push(Instruction::StoreLocal(be_local));
             // Allocate a 32-byte zero scratch buffer.
-            let scratch_local = ctx
-                .allocate_local(format!("__yul_mstore8_scratch_{tmp_id}"), None);
+            let scratch_local = ctx.allocate_local(format!("__yul_mstore8_scratch_{tmp_id}"), None);
             instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
                 BigInt::from(32u64),
             )));
             instructions.push(Instruction::NewBuffer);
             instructions.push(Instruction::StoreLocal(scratch_local));
             // count = min(be.len(), 32)
-            let size_local = ctx
-                .allocate_local(format!("__yul_mstore8_size_{tmp_id}"), None);
-            let count_local = ctx
-                .allocate_local(format!("__yul_mstore8_count_{tmp_id}"), None);
+            let size_local = ctx.allocate_local(format!("__yul_mstore8_size_{tmp_id}"), None);
+            let count_local = ctx.allocate_local(format!("__yul_mstore8_count_{tmp_id}"), None);
             instructions.push(Instruction::LoadLocal(be_local));
             instructions.push(Instruction::GetSize);
             instructions.push(Instruction::StoreLocal(size_local));
@@ -340,8 +379,7 @@ pub(crate) fn lower_yul_function_call_as_statement(
             instructions.push(Instruction::StoreLocal(count_local));
             instructions.push(Instruction::Label(end_label));
             // dst_offset = 32 - count (right-align the BE bytes).
-            let dst_off_local = ctx
-                .allocate_local(format!("__yul_mstore8_dstoff_{tmp_id}"), None);
+            let dst_off_local = ctx.allocate_local(format!("__yul_mstore8_dstoff_{tmp_id}"), None);
             instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
                 BigInt::from(32u64),
             )));
@@ -352,20 +390,25 @@ pub(crate) fn lower_yul_function_call_as_statement(
             instructions.push(Instruction::LoadLocal(scratch_local));
             instructions.push(Instruction::LoadLocal(dst_off_local));
             instructions.push(Instruction::LoadLocal(be_local));
-            instructions.push(Instruction::PushLiteral(LiteralValue::Integer(BigInt::zero())));
+            instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+                BigInt::zero(),
+            )));
             instructions.push(Instruction::LoadLocal(count_local));
             instructions.push(Instruction::MemCpy);
             // MEMCPY(mem, offset, scratch, 0, 32)
             instructions.push(Instruction::LoadLocal(mem_local));
             instructions.push(Instruction::LoadLocal(offset_local));
             instructions.push(Instruction::LoadLocal(scratch_local));
-            instructions.push(Instruction::PushLiteral(LiteralValue::Integer(BigInt::zero())));
+            instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+                BigInt::zero(),
+            )));
             instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
                 BigInt::from(32u64),
             )));
             instructions.push(Instruction::MemCpy);
             true
-        }        "caller" => {
+        }
+        "caller" => {
             if !call.arguments.is_empty() {
                 return false;
             }
@@ -380,7 +423,9 @@ pub(crate) fn lower_yul_function_call_as_statement(
             if !call.arguments.is_empty() {
                 return false;
             }
-            instructions.push(Instruction::PushLiteral(LiteralValue::Integer(BigInt::zero())));
+            instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+                BigInt::zero(),
+            )));
             instructions.push(Instruction::Drop(ValueType::Any));
             true
         }
@@ -388,7 +433,9 @@ pub(crate) fn lower_yul_function_call_as_statement(
             if !call.arguments.is_empty() {
                 return false;
             }
-            instructions.push(Instruction::PushLiteral(LiteralValue::Integer(BigInt::zero())));
+            instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+                BigInt::zero(),
+            )));
             instructions.push(Instruction::Drop(ValueType::Any));
             true
         }
@@ -455,14 +502,18 @@ pub(crate) fn lower_yul_function_call_as_statement(
             // EVM `stop` halts execution successfully with no return data.
             // NeoVM has no HALT opcode; RET with an empty byte array is the
             // closest equivalent (returns empty bytes).
-            instructions.push(Instruction::PushLiteral(LiteralValue::ByteArray(Vec::new())));
+            instructions.push(Instruction::PushLiteral(
+                LiteralValue::ByteArray(Vec::new()),
+            ));
             instructions.push(Instruction::Return);
             true
         }
         "invalid" => {
             // EVM `invalid` consumes all gas and reverts with no data.
             // NeoVM THROW with empty payload is the closest equivalent.
-            instructions.push(Instruction::PushLiteral(LiteralValue::ByteArray(Vec::new())));
+            instructions.push(Instruction::PushLiteral(
+                LiteralValue::ByteArray(Vec::new()),
+            ));
             instructions.push(Instruction::Throw);
             true
         }
@@ -536,8 +587,7 @@ pub(crate) fn lower_yul_function_call_as_statement(
             }
             instructions.push(Instruction::Substr);
             // Stash the data slice.
-            let data_local = ctx
-                .allocate_local(format!("__yul_log_data_{n}"), None);
+            let data_local = ctx.allocate_local(format!("__yul_log_data_{n}"), None);
             instructions.push(Instruction::StoreLocal(data_local));
             // Stash topics in declaration order.
             let mut topic_locals = Vec::with_capacity(n);
@@ -545,8 +595,7 @@ pub(crate) fn lower_yul_function_call_as_statement(
                 if !lower_yul_expression(&call.arguments[2 + i], state, ctx, instructions) {
                     return false;
                 }
-                let tl = ctx
-                    .allocate_local(format!("__yul_log_topic_{n}_{i}"), None);
+                let tl = ctx.allocate_local(format!("__yul_log_topic_{n}_{i}"), None);
                 instructions.push(Instruction::StoreLocal(tl));
                 topic_locals.push(tl);
             }
@@ -566,11 +615,7 @@ pub(crate) fn lower_yul_function_call_as_statement(
         }
 
         "tstore" => {
-            // Task #100 — EIP-1153 transient store. `tstore(slot, value)`
-            // writes `value` into the per-invocation `__yul_transient` map
-            // under key `slot`. No persistence beyond the current function
-            // frame (which matches EIP-1153's per-tx semantics because each
-            // runtime call is one tx in this host).
+            // Internal calls share the invocation's static Yul map.
             if call.arguments.len() != 2 {
                 return false;
             }
@@ -673,9 +718,20 @@ pub(crate) fn lower_yul_expression(
                 instructions.push(Instruction::LoadLocal(slot));
                 return true;
             }
+            if ctx
+                .state_index_map
+                .get(&ident.name)
+                .and_then(|i| ctx.state_metadata(*i))
+                .is_some_and(|m| m.is_constant && m.initializer.is_some())
+            {
+                return lower_variable_expression(ident, ctx, instructions);
+            }
             false
         }
         YulExpression::FunctionCall(call) => {
+            if call.id.name == "add" && arrays::begin(expr, state, ctx, instructions).is_some() {
+                return true;
+            }
             lower_yul_function_call_as_expression(call, state, ctx, instructions)
         }
         _ => false,
@@ -690,16 +746,35 @@ pub(crate) fn lower_yul_function_call_as_expression(
 ) -> bool {
     let name = call.id.name.as_str();
     match name {
+        "byte" => buffers::byte(&call.arguments, state, ctx, instructions),
         "mload" => {
             if call.arguments.len() != 1 {
                 return false;
             }
-            lower_yul_mload(&call.arguments[0], state, ctx, instructions)
+            if state.memory_local.is_none() && ctx.yul_input_words > 0 {
+                if let Some(i) = arrays::input_index(&call.arguments[0], ctx.yul_input_words) {
+                    instructions.extend([
+                        Instruction::LoadParameter(0),
+                        Instruction::PushLiteral(LiteralValue::Integer(i.into())),
+                        Instruction::ArrayGet,
+                    ]);
+                    return true;
+                }
+            }
+            if let Some((array, index)) = arrays::array_index(&call.arguments[0], state, ctx) {
+                if !lower_yul_expression(array, state, ctx, instructions)
+                    || !lower_yul_expression(index, state, ctx, instructions)
+                {
+                    return false;
+                }
+                instructions.push(Instruction::ArrayGet);
+                return true;
+            }
+            arrays::indirect(&call.arguments[0], None, state, ctx, instructions)
+                .unwrap_or_else(|| lower_yul_mload(&call.arguments[0], state, ctx, instructions))
         }
         "tload" => {
-            // Task #100 — EIP-1153 transient load. Returns the value stored
-            // under `slot` in the `__yul_transient` map, or 0 if the slot
-            // has never been tstore'd in this invocation.
+            // Unset keys yield zero, including on a fresh invocation.
             if call.arguments.len() != 1 {
                 return false;
             }
@@ -722,11 +797,19 @@ pub(crate) fn lower_yul_function_call_as_expression(
             true
         }
         "add" | "sub" | "mul" => {
-            lower_two_arg_yul_call(call, state, ctx, instructions, |n| match n {
-                "add" => BinaryOperator::Add,
-                "sub" => BinaryOperator::Sub,
-                _ => BinaryOperator::Mul, // "mul" — the only remaining arm
-            })
+            let [a, b] = call.arguments.as_slice() else {
+                return false;
+            };
+            if !lower_yul_expression(a, state, ctx, instructions)
+                || !lower_yul_expression(b, state, ctx, instructions)
+            {
+                return false;
+            }
+            instructions.push(Instruction::CallFunction {
+                name: format!("#yul_{name}"),
+                arg_count: 2,
+            });
+            true
         }
         "div" | "mod" => {
             // Yul (EVM) semantics: division/modulo by zero yields 0, NOT a fault.
@@ -924,10 +1007,10 @@ pub(crate) fn lower_yul_function_call_as_expression(
             if !lower_yul_expression(&call.arguments[0], state, ctx, instructions) {
                 return false;
             }
-            instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
-                BigInt::zero(),
-            )));
-            instructions.push(Instruction::BinaryOp(BinaryOperator::Eq));
+            // EVM words have no Boolean/Integer distinction. NeoVM EQUAL
+            // compares stack item types too, so false != Integer(0) there.
+            // NOT tests the value and also handles nested iszero(iszero(b)).
+            instructions.push(Instruction::LogicalNot);
             instructions.push(Instruction::Convert {
                 target: ConvertTarget::Integer,
             });
@@ -966,7 +1049,9 @@ pub(crate) fn lower_yul_function_call_as_expression(
             if !call.arguments.is_empty() {
                 return false;
             }
-            instructions.push(Instruction::PushLiteral(LiteralValue::Integer(BigInt::zero())));
+            instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+                BigInt::zero(),
+            )));
             true
         }
         "calldatasize" => {
@@ -975,7 +1060,9 @@ pub(crate) fn lower_yul_function_call_as_expression(
             if !call.arguments.is_empty() {
                 return false;
             }
-            instructions.push(Instruction::PushLiteral(LiteralValue::Integer(BigInt::zero())));
+            instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+                BigInt::zero(),
+            )));
             true
         }
         "calldatacopy" => {
@@ -1009,7 +1096,9 @@ pub(crate) fn lower_yul_function_call_as_expression(
             instructions.push(Instruction::LoadLocal(mem_local));
             instructions.push(Instruction::LoadLocal(dst_local));
             instructions.push(Instruction::LoadLocal(zero_local));
-            instructions.push(Instruction::PushLiteral(LiteralValue::Integer(BigInt::zero())));
+            instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+                BigInt::zero(),
+            )));
             instructions.push(Instruction::LoadLocal(len_local));
             instructions.push(Instruction::MemCpy);
             true
@@ -1066,12 +1155,10 @@ pub(crate) fn lower_yul_function_call_as_expression(
             true
         }
         // ===== Task #201 — environment / block / tx access (expression form) =====
-        "number" | "timestamp" | "gaslimit" | "gasprice" | "chainid"
-        | "coinbase" | "difficulty" | "prevrandao" | "basefee" | "blobbasefee"
-        | "origin" | "gas" | "blockhash" | "selfbalance" | "balance"
-        | "extcodesize" | "extcodecopy" | "extcodehash" => {
-            lower_yul_env_call(call, state, ctx, instructions)
-        }
+        "number" | "timestamp" | "gaslimit" | "gasprice" | "chainid" | "coinbase"
+        | "difficulty" | "prevrandao" | "basefee" | "blobbasefee" | "origin" | "gas"
+        | "blockhash" | "selfbalance" | "balance" | "extcodesize" | "extcodecopy"
+        | "extcodehash" => lower_yul_env_call(call, state, ctx, instructions),
         // ===== Task #205 — codesize/codecopy (expression form) =====
         "codesize" => {
             // codesize() returns the size of the executing contract's NEF script.
@@ -1080,9 +1167,7 @@ pub(crate) fn lower_yul_function_call_as_expression(
                 return false;
             }
             instructions.push(Instruction::CallBuiltin {
-                builtin: BuiltinCall::Syscall(
-                    "System.Runtime.GetExecutingScriptHash".to_string(),
-                ),
+                builtin: BuiltinCall::Syscall("System.Runtime.GetExecutingScriptHash".to_string()),
                 arg_count: 0,
             });
             instructions.push(Instruction::CallBuiltin {
@@ -1117,9 +1202,7 @@ pub(crate) fn lower_yul_function_call_as_expression(
             instructions.push(Instruction::StoreLocal(len_local));
             // Fetch script bytes: GetExecutingScriptHash -> GetContractScript.
             instructions.push(Instruction::CallBuiltin {
-                builtin: BuiltinCall::Syscall(
-                    "System.Runtime.GetExecutingScriptHash".to_string(),
-                ),
+                builtin: BuiltinCall::Syscall("System.Runtime.GetExecutingScriptHash".to_string()),
                 arg_count: 0,
             });
             instructions.push(Instruction::CallBuiltin {
@@ -1172,7 +1255,9 @@ pub(crate) fn lower_yul_function_call_as_expression(
             instructions.push(Instruction::LoadLocal(mem_local));
             instructions.push(Instruction::LoadLocal(dst_local));
             instructions.push(Instruction::LoadLocal(zero_local));
-            instructions.push(Instruction::PushLiteral(LiteralValue::Integer(BigInt::zero())));
+            instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+                BigInt::zero(),
+            )));
             instructions.push(Instruction::LoadLocal(len_local));
             instructions.push(Instruction::MemCpy);
             instructions.push(Instruction::Label(end_label));

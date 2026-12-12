@@ -294,16 +294,16 @@
       "id": "a_function_types_function_internal_external",
       "category": "A. Types",
       "syntax": "Function types (`function(...) internal / external`)",
-      "status": "unsupported",
+      "status": "approximate",
       "diagnosticCode": null,
       "alternative": "See notes and migration guidance.",
       "sourceRefs": [
         "docs/SOLIDITY_SUPPORT_MATRIX.md"
       ],
-      "notes": "Not representable on NeoVM; state variables, locals, params, and return types of function type are rejected by the `NeoType` resolver. Use named functions and inheritance instead of function pointers.",
-      "compileStatus": "unsupported",
-      "runtimeStatus": "unsupported",
-      "strictCompileStatus": "blocked"
+      "notes": "Internal function parameters and locals support NeoVM `PUSHA` and `CALLA`, including unambiguous references such as `Comparators.lt`. External function values and persistent function pointers remain unsupported.",
+      "compileStatus": "approximate",
+      "runtimeStatus": "approximate",
+      "strictCompileStatus": "approximate"
     },
     {
       "id": "b_arithmetic",
@@ -1335,7 +1335,7 @@
       "sourceRefs": [
         "docs/SOLIDITY_SUPPORT_MATRIX.md"
       ],
-      "notes": "Solidity 0.8.28 (EIP-1153) `transient` compiles to regular PERSISTENT storage with warning `W_TRANSIENT_PERSISTED` (NeoVM has no transient store); values are NOT cleared at transaction end — clear manually at every entry point",
+      "notes": "Transient value types share invocation-local state across internal calls. Separate NeoVM invocations in the same transaction do not share state (W_TRANSIENT_INVOCATION).",
       "compileStatus": "approximate",
       "runtimeStatus": "approximate",
       "strictCompileStatus": "approximate"
@@ -2110,12 +2110,12 @@
       "category": "H. EVM-Specific Features (with Neo Alternatives)",
       "syntax": "Ether units (`wei`, `gwei`, `ether`)",
       "status": "approximate",
-      "diagnosticCode": null,
+      "diagnosticCode": "W_ETHER_UNITS",
       "alternative": "See notes and migration guidance.",
       "sourceRefs": [
         "docs/SOLIDITY_SUPPORT_MATRIX.md"
       ],
-      "notes": "Parsed; warning that Neo uses GAS token (10^8 decimals)",
+      "notes": "Solidity multipliers are preserved. `W_ETHER_UNITS` flags the difference from GAS (10^8 fractions per GAS).",
       "compileStatus": "approximate",
       "runtimeStatus": "approximate",
       "strictCompileStatus": "approximate"

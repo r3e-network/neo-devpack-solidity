@@ -71,9 +71,7 @@ pub(crate) fn try_lower_bytesn_compound_assignment(
     }
 
     let n = match infer_type_from_expression(lhs, ctx) {
-        Some(ValueType::ByteArray {
-            fixed_len: Some(n),
-        }) => n,
+        Some(ValueType::ByteArray { fixed_len: Some(n) }) => n,
         _ => return false,
     };
 
@@ -99,13 +97,13 @@ pub(crate) fn try_lower_bytesn_compound_assignment(
             emit_truncate_narrow_unsigned(instructions, n * 8);
         }
         instructions.push(Instruction::LoadLocal(rhs_local)); // [.., face:int, shift]
-        // `emit_arith_with_overflow_ladder` owns `<<`/`>>` via
-        // `emit_u256_shl_ir` / `emit_u256_logical_shr_ir` ONLY when it can
-        // prove a uint256/int256 operand; a `bytesN` lhs infers as
-        // `ByteArray`, so the ladder would fall through to a bare native
-        // SHL/SHR (which byte-reverses / faults). Call the soft-shift
-        // emitters directly — they implement the full Solidity wrap /
-        // logical semantics mod 2^256.
+                                                              // `emit_arith_with_overflow_ladder` owns `<<`/`>>` via
+                                                              // `emit_u256_shl_ir` / `emit_u256_logical_shr_ir` ONLY when it can
+                                                              // prove a uint256/int256 operand; a `bytesN` lhs infers as
+                                                              // `ByteArray`, so the ladder would fall through to a bare native
+                                                              // SHL/SHR (which byte-reverses / faults). Call the soft-shift
+                                                              // emitters directly — they implement the full Solidity wrap /
+                                                              // logical semantics mod 2^256.
         match op {
             BinaryOperator::Shl => emit_u256_shl_ir(ctx, instructions),
             _ => emit_u256_logical_shr_ir(ctx, instructions),
@@ -241,8 +239,7 @@ pub(crate) fn lower_compound_assignment(
             return false;
         }
 
-        if try_lower_bytesn_compound_assignment(lhs, rhs, ctx, instructions, op)
-        {
+        if try_lower_bytesn_compound_assignment(lhs, rhs, ctx, instructions, op) {
             // bytesN compound handled by the face-value path.
         } else {
             emit_compound_binary_op_for_lhs(lhs, ctx, instructions, op);
@@ -282,8 +279,7 @@ pub(crate) fn lower_compound_assignment(
             if !lower_compound_rhs(rhs, ctx, instructions) {
                 return false;
             }
-            if try_lower_bytesn_compound_assignment(lhs, rhs, ctx, instructions, op)
-            {
+            if try_lower_bytesn_compound_assignment(lhs, rhs, ctx, instructions, op) {
                 // bytesN compound handled by the face-value path.
             } else {
                 emit_compound_binary_op_for_lhs(lhs, ctx, instructions, op);
@@ -298,8 +294,7 @@ pub(crate) fn lower_compound_assignment(
         }
 
         if let Some(field) = reference.field_path.last() {
-            let field_keys: Vec<[u8; 32]> =
-                reference.field_path.iter().map(|field| field.key).collect();
+            let field_keys = reference.field_keys();
             let tmp_id = ctx.next_label();
             let mut key_locals: Vec<usize> = Vec::new();
 
@@ -336,8 +331,7 @@ pub(crate) fn lower_compound_assignment(
                 return false;
             }
 
-            if try_lower_bytesn_compound_assignment(lhs, rhs, ctx, instructions, op)
-            {
+            if try_lower_bytesn_compound_assignment(lhs, rhs, ctx, instructions, op) {
                 // bytesN compound handled by the face-value path.
             } else {
                 emit_compound_binary_op_for_lhs(lhs, ctx, instructions, op);
@@ -387,8 +381,7 @@ pub(crate) fn lower_compound_assignment(
             return false;
         }
 
-        if try_lower_bytesn_compound_assignment(lhs, rhs, ctx, instructions, op)
-        {
+        if try_lower_bytesn_compound_assignment(lhs, rhs, ctx, instructions, op) {
             // bytesN compound handled by the face-value path.
         } else {
             emit_compound_binary_op_for_lhs(lhs, ctx, instructions, op);
@@ -451,8 +444,7 @@ pub(crate) fn lower_compound_assignment(
                         if !lower_compound_rhs(rhs, ctx, instructions) {
                             return false;
                         }
-                        if try_lower_bytesn_compound_assignment(lhs, rhs, ctx, instructions, op)
-                        {
+                        if try_lower_bytesn_compound_assignment(lhs, rhs, ctx, instructions, op) {
                             // bytesN compound handled by the face-value path.
                         } else {
                             emit_compound_binary_op_for_lhs(lhs, ctx, instructions, op);
@@ -507,8 +499,7 @@ pub(crate) fn lower_compound_assignment(
             return false;
         }
 
-        if try_lower_bytesn_compound_assignment(lhs, rhs, ctx, instructions, op)
-        {
+        if try_lower_bytesn_compound_assignment(lhs, rhs, ctx, instructions, op) {
             // bytesN compound handled by the face-value path.
         } else {
             emit_compound_binary_op_for_lhs(lhs, ctx, instructions, op);

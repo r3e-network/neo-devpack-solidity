@@ -188,6 +188,19 @@ pub(crate) fn infer_type_from_expression_inner(
     expr: &Expression,
     ctx: &LoweringContext,
 ) -> Option<ValueType> {
+    // Preserve the declaring library through nested calls. A bare
+    // (name, arity) lookup would use the last peer's return type.
+    if let Expression::FunctionCall(_, func, args) = expr {
+        if let Expression::MemberAccess(_, inner, method) = func.as_ref() {
+            if let Some(owner) = resolve_static_library_base(inner, ctx) {
+                if let Some(resolved) =
+                    ctx.qualified_library_method(&owner, &method.name, args.len())
+                {
+                    return ctx.get_function_return_type(resolved, args.len()).cloned();
+                }
+            }
+        }
+    }
     match expr {
         Expression::Parenthesis(_, inner) => infer_type_from_expression(inner, ctx),
         // A ternary `c ? a : b` has the common type of its two branches. Without
@@ -487,6 +500,29 @@ pub(crate) fn infer_type_from_expression_inner(
             }
         }
         Expression::MemberAccess(_, inner, member) => {
+            // A library namespace itself is address-like. Its constants and
+            // internal function values have their own types, just as in
+            // lower_generic_member_access. In particular, a function pointer
+            // uses the same Any representation as a function parameter.
+            if let Expression::Variable(owner) = inner.as_ref() {
+                if ctx.is_contract_type_name(&owner.name)
+                    && resolve_static_library_base(inner, ctx).is_some()
+                {
+                    if let Some(&index) = ctx.state_index_map.get(&member.name) {
+                        if ctx.state_metadata(index).is_some_and(|m| m.is_constant) {
+                            return ctx.state_type(index).cloned();
+                        }
+                    }
+                    if ctx
+                        .selector_registry
+                        .internal_library_functions
+                        .get(&owner.name)
+                        .is_some_and(|names| names.contains(&member.name))
+                    {
+                        return Some(ValueType::Any);
+                    }
+                }
+            }
             if member.name == "length"
                 && matches!(
                     infer_type_from_expression(inner, ctx),
@@ -658,26 +694,28 @@ pub(crate) fn infer_type_from_expression_inner(
 
             Some(inner_ty)
         }
-        // Arithmetic inherits its operand type (left, then right). Without
-        // these arms nested arithmetic like `(x + x) + 100` inferred `None`,
-        // which defeated BOTH overflow-guard gates in
-        // `ir_expressions/dispatch/binary_predicates.rs`:
-        //   - the narrow guard (`is_narrow_result` → `narrow_unsigned_bits`
-        //     needs the operand type), so `uint8` overflow silently produced
-        //     out-of-range values (`f(100) == 300` instead of `Panic(0x11)`), and
-        //   - the uint256 guard (`is_uint256_operand` bails on `None` for
-        //     non-literals), so the outermost add of nested arithmetic fell
-        //     through to a bare `BinaryOp` with no overflow check at all.
-        // In valid Solidity these operators only exist on integers, so
-        // inheriting the left operand's type is always sound.
+        // The result of a mixed-width operation feeds any enclosing
+        // overflow check. A bare literal adapts to the typed operand.
         Expression::Add(_, left, right)
         | Expression::Subtract(_, left, right)
         | Expression::Multiply(_, left, right)
         | Expression::Divide(_, left, right)
-        | Expression::Modulo(_, left, right)
-        | Expression::Power(_, left, right) => {
-            infer_type_from_expression(left, ctx).or_else(|| infer_type_from_expression(right, ctx))
+        | Expression::Modulo(_, left, right) => {
+            let lhs = infer_type_from_expression(left, ctx);
+            let rhs = infer_type_from_expression(right, ctx);
+            if let (
+                Some(ValueType::Integer { signed: a, bits: x }),
+                Some(ValueType::Integer { signed: b, bits: y }),
+            ) = (&lhs, &rhs)
+            {
+                if is_literal_number(left) || (a == b && y > x && !is_literal_number(right)) {
+                    return rhs;
+                }
+            }
+            lhs.or(rhs)
         }
+        // Exponentiation takes its type from the base.
+        Expression::Power(_, left, _) => infer_type_from_expression(left, ctx),
         // Comparisons and short-circuit logical operators yield `bool`.
         Expression::Less(_, _, _)
         | Expression::More(_, _, _)

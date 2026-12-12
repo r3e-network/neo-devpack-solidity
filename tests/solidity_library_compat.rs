@@ -1,0 +1,499 @@
+//! Solidity library and literal compatibility exercised without a node.
+#![cfg(feature = "runtime")]
+
+use neo_devpack_solidity::cli::compile_contracts;
+use neo_devpack_solidity::runtime::{NeoRuntime, RuntimeConfig};
+use num_bigint::BigUint;
+
+fn check_run(source: &str, expected: u64) {
+    check_contract(source, "C", expected);
+}
+
+fn check_contract(source: &str, name: &str, expected: u64) {
+    for level in [0, 2] {
+        let contracts = compile_contracts(source, false, level).expect("compile");
+        let art = contracts.iter().find(|a| a.metadata.name == name).unwrap();
+        let mut runtime = NeoRuntime::new(RuntimeConfig::default()).unwrap();
+        let result = runtime
+            .call_method(&art.bytecode, &art.tokens, &art.manifest, "run", &[])
+            .unwrap();
+        assert!(result.success, "fault at -O{level}: {:?}", result.exception);
+        assert_eq!(
+            BigUint::from_bytes_le(&result.return_data),
+            BigUint::from(expected)
+        );
+    }
+}
+
+#[test]
+fn indirect_storage_slot_getter_aliases_a_literal_after_inheritance() {
+    check_run(
+        r#"
+        pragma solidity ^0.8.24;
+        abstract contract Base {
+            struct Data { uint value; }
+            bytes32 private constant ROOT = 0x1111111111111111111111111111111111111111111111111111111111111111;
+            function root() internal pure virtual returns(bytes32) { return ROOT; }
+            function data() internal pure returns (Data storage d) {
+                bytes32 slot = root();
+                assembly { d.slot := slot }
+            }
+        }
+        contract C is Base {
+            function root() internal pure override returns(bytes32) {
+                return 0x2222222222222222222222222222222222222222222222222222222222222222;
+            }
+            function same() internal pure returns(Data storage d) {
+                assembly { d.slot := 0x2222222222222222222222222222222222222222222222222222222222222222 }
+            }
+            function run() external returns(uint) {
+                data().value = 73;
+                return same().value;
+            }
+        }
+    "#,
+        73,
+    );
+}
+
+#[test]
+fn yul_overlapping_mstores_keep_bytes32_and_string_order() {
+    check_run(
+        r#"
+        pragma solidity ^0.8.24;
+        contract C {
+            function run() external pure returns(uint) {
+                bytes32 data = hex"1122334455667788990011223344556677889900112233445566778899001122";
+                uint a; uint b;
+                assembly {
+                    mstore(0, hex"19_01")
+                    mstore(2, data)
+                    a := shr(224, mload(0))
+                    mstore(0, "AB")
+                    b := shr(240, mload(0))
+                }
+                return a + b;
+            }
+        }
+    "#,
+        0x19011122 + 0x4142,
+    );
+}
+
+#[test]
+fn mixed_integer_width_widens_in_nested_expressions() {
+    check_run(
+        r#"
+        pragma solidity ^0.8.24;
+        contract C {
+            function run() external pure returns(uint) {
+                uint8 a = 250;
+                uint16 b = 400;
+                uint16 c = (a + b) * 2;
+                unchecked { return (a + b) * 2 + c; }
+            }
+        }
+    "#,
+        2600,
+    );
+}
+
+#[test]
+fn nested_yul_arithmetic_keeps_full_words_and_zero_modulus_semantics() {
+    check_run(
+        r#"
+        pragma solidity ^0.8.24;
+        contract C {
+            function run() external pure returns (uint r) {
+                assembly {
+                    let high := add(0x7fffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff, 1)
+                    let a := mulmod(high, 2, 97)
+                    let b := mulmod(mulmod(sub(0,1), 2, 97), 5, 97)
+                    let c := mulmod(mul(high,2), 8, 97)
+                    r := add(add(mul(a, 100), b), add(c, mulmod(a,b,0)))
+                }
+            }
+        }
+    "#,
+        6118,
+    );
+}
+
+#[test]
+fn qualified_constant_and_comparator_have_their_declared_types() {
+    check_run(
+        r#"
+        pragma solidity ^0.8.24;
+        library Helpers {
+            uint internal constant A = 13;
+            function lt(uint a, uint b) internal pure returns (bool) {return a < b;}
+        }
+        contract C {
+            function choose(uint n) internal pure returns (uint) {return n;}
+            function choose(int) internal pure returns (uint) {return 77;}
+            function f(uint n, function(uint,uint) internal pure returns(bool) cmp)
+                internal pure returns (uint) {return cmp(n, 14) ? n : 0;}
+            function f(address, function(uint,uint) internal pure returns(bool))
+                internal pure returns (uint) {return 88;}
+            function run() external pure returns (uint) {
+                return f(choose(Helpers.A), Helpers.lt);
+            }
+        }
+    "#,
+        13,
+    );
+}
+
+#[test]
+fn yul_byte_has_big_endian_indexes_and_zero_padding() {
+    check_run(
+        r#"
+        pragma solidity ^0.8.24;
+        contract C {
+            bytes4 private constant TABLE = "0123";
+            function run() external pure returns(uint r) {
+                assembly {
+                    r := add(byte(30, 0x1234), byte(31, 0x1234))
+                    r := add(r, byte(32, 0xff))
+                    r := add(r, byte(2, TABLE))
+                    r := add(r, byte(4, TABLE))
+                }
+            }
+        }
+    "#,
+        120,
+    );
+}
+
+#[test]
+fn typed_yul_buffer_writes_and_loads_cross_block_boundaries() {
+    check_run(
+        r#"
+        pragma solidity ^0.8.24;
+        contract C {
+            function run() external pure returns(uint) {
+                bytes memory b = new bytes(320);
+                uint p;
+                uint len = b.length;
+                assembly { p := add(add(b, 32), len) }
+                p--;
+                assembly { mstore8(p, 0x1f3) }
+                bytes32 tail;
+                assembly { tail := mload(add(add(b, 32), 318)) }
+                return uint8(tail[1]) * uint256(1000) + uint8(tail[2]);
+            }
+        }
+    "#,
+        243000,
+    );
+}
+
+#[test]
+fn array_cursors_work_across_internal_calls_and_do_not_alias_scratch() {
+    check_run(
+        r#"
+        pragma solidity ^0.8.24;
+        contract C {
+            function first(uint[] memory a) internal pure returns(uint ptr) {
+                assembly { ptr := add(a, 32) }
+            }
+            function copy(uint p, uint q) internal pure returns(uint r) {
+                assembly { mstore(q, mload(p)) r := mload(q) }
+            }
+            function run() external pure returns (uint) {
+                uint[] memory a = new uint[](2);
+                uint[] memory b = new uint[](1);
+                a[1] = 27;
+                uint x = first(a);
+                uint y = first(b);
+                if (first(a) != x || x == y) return 100;
+                uint z = copy(x + 32, y);
+                return z + b[0] + copy(0, 32);
+            }
+        }
+    "#,
+        54,
+    );
+}
+
+#[test]
+fn array_length_alias_and_storage_snapshot_keep_mapping_keys() {
+    check_run(
+        r#"
+        pragma solidity ^0.8.24;
+        library List {
+            struct Data { uint[] items; }
+            function reset(uint[] storage a, uint n) internal {
+                assembly { sstore(a.slot, n) }
+            }
+            function snapshot(Data storage d) internal view returns (uint[] memory) {
+                return d.items;
+            }
+        }
+        contract C {
+            mapping(uint => List.Data) lists;
+            function run() external returns(uint) {
+                lists[4].items.push(19);
+                lists[4].items.push(23);
+                lists[7].items.push(1);
+                uint[] memory saved = List.snapshot(lists[4]);
+                uint[] memory other = lists[7].items;
+                List.reset(lists[4].items, 0);
+                if (lists[4].items.length != 0 || lists[7].items.length != 1) return 100;
+                return saved[0]+saved[1]+other[0];
+            }
+        }
+    "#,
+        43,
+    );
+}
+
+#[test]
+fn library_pointer_and_bytes_overloads_dispatch_by_type() {
+    check_run(
+        r#"
+        pragma solidity ^0.8.20;
+        library Predicates {
+            function lt(uint x, uint y) internal pure returns (bool) { return x < y; }
+        }
+        library Bytes {
+            function count(uint) internal pure {}
+            function count(bytes memory data) internal pure returns (uint) { return data.length; }
+            function test(function(uint,uint) internal pure returns (bool) pred) internal pure returns (bool) {
+                return pred(3,7);
+            }
+        }
+        contract C {
+            using Bytes for bytes;
+            function run() external pure returns (uint) {
+                bytes memory b = hex"123456";
+                return Bytes.test(Predicates.lt) ? b.count() * 10 + Bytes.count(b) : 0;
+            }
+        }
+    "#,
+        33,
+    );
+}
+
+#[test]
+fn overloaded_storage_helpers_write_the_selected_slot() {
+    check_run(
+        r#"
+        pragma solidity ^0.8.20;
+        library Counters {
+            struct Left { uint n; }
+            struct Right { uint n; }
+            function bump(Left storage x) internal { x.n += 2; }
+            function bump(Right storage x) internal { x.n += 7; }
+        }
+        contract C {
+            using Counters for Counters.Left;
+            Counters.Left a;
+            Counters.Right b;
+            function run() external returns (uint) {
+                a.bump();
+                Counters.bump(b);
+                return a.n * 10 + b.n;
+            }
+        }
+    "#,
+        27,
+    );
+}
+
+#[test]
+fn denominated_literals_scale_before_integer_conversion() {
+    let source = r#"
+        pragma solidity ^0.8.20;
+        contract C {
+            function run() external pure returns (uint) {
+                return 1e-3 ether + .5 gwei + 1e-1 minutes + 2 wei;
+            }
+        }
+    "#;
+    check_run(source, 1_000_000_500_000_008);
+    let contracts = compile_contracts(source, false, 2).unwrap();
+    assert_eq!(
+        contracts[0]
+            .warnings
+            .iter()
+            .filter(|w| w.code.as_deref() == Some("W_ETHER_UNITS"))
+            .count(),
+        1
+    );
+    let fractional = source.replace("1e-3 ether + .5 gwei + 1e-1 minutes + 2 wei", "1e-1 wei");
+    assert!(compile_contracts(&fractional, false, 2).is_err());
+}
+
+#[test]
+fn namespaced_struct_fields_share_only_their_own_root() {
+    check_contract(
+        include_str!("fixtures/solidity_compat/Space.sol"),
+        "Space",
+        73691,
+    );
+}
+
+#[test]
+fn transient_scalars_and_yul_survive_internal_calls() {
+    check_contract(
+        include_str!("fixtures/solidity_compat/Ephemeral.sol"),
+        "Ephemeral",
+        654,
+    );
+}
+
+#[test]
+fn storage_helper_captures_dynamic_keys_once_and_restores_bindings() {
+    check_run(
+        r#"
+        pragma solidity ^0.8.24;
+        library Lists {
+            struct List { uint[] values; }
+            function put(List storage self, uint key) internal returns (uint result) {
+                self.values.push(key);
+                result = self.values.length;
+            }
+        }
+        contract C {
+            using Lists for Lists.List;
+            struct Group { mapping(uint => Lists.List) lists; }
+            mapping(uint => Group) groups;
+            uint calls;
+            function next() internal returns(uint) { return ++calls; }
+            function run() external returns (uint) {
+                uint key = 2;
+                uint count = groups[next()].lists[key].put(9);
+                Lists.List storage l = groups[1].lists[key];
+                key = 3;
+                l.put(7);
+                return calls*1000 + count*100 + l.values[0]*10 + groups[1].lists[2].values[1];
+            }
+        }
+    "#,
+        1197,
+    );
+}
+
+#[test]
+fn yul_word_arrays_return_as_vm_arrays() {
+    check_run(
+        r#"
+        pragma solidity ^0.8.24;
+        contract C {
+            function singleton(uint x) internal pure returns(uint[] memory values) {
+                assembly {
+                    values := mload(64)
+                    mstore(values, 1)
+                    mstore(add(values,32), x)
+                    mstore(64,add(values,64))
+                }
+            }
+            function read(uint[] memory values, uint i) internal pure returns(uint v) {
+                assembly { v := mload(add(add(values,32),mul(i,32))) }
+            }
+            function run() external pure returns(uint) {
+                uint[] memory a = singleton(42);
+                return a.length * 100 + read(a,0);
+            }
+        }
+    "#,
+        142,
+    );
+}
+
+#[test]
+fn static_library_tuple_and_mixed_case_set_method() {
+    check_run(
+        r#"
+        pragma solidity ^0.8.24;
+        library Ops {
+            struct Set { uint v; }
+            function set(Set storage s, uint v) internal { s.v = v; }
+            function pair(uint x) internal pure returns (bool, uint) {
+                return (x == 4, x + 5);
+            }
+        }
+        contract C {
+            using Ops for Ops.Set;
+            Ops.Set s;
+            function run() external returns (uint) {
+                s.set(4);
+                (bool ok, uint n) = Ops.pair(s.v);
+                return ok ? n : 0;
+            }
+        }
+    "#,
+        9,
+    );
+}
+
+#[test]
+fn transient_values_are_reset_between_invocations() {
+    let source = r#"
+        pragma solidity ^0.8.28;
+        contract C {
+            uint transient n;
+            function run() external returns(uint) {
+                uint before;
+                assembly { before := tload(3) tstore(3, 9) }
+                n++;
+                return before + n;
+            }
+        }
+    "#;
+    let arts = compile_contracts(source, false, 2).unwrap();
+    let mut runtime = NeoRuntime::new(RuntimeConfig::default()).unwrap();
+    for _ in 0..2 {
+        let art = &arts[0];
+        let result = runtime
+            .call_method(&art.bytecode, &art.tokens, &art.manifest, "run", &[])
+            .unwrap();
+        assert!(result.success, "{:?}", result.exception);
+        assert_eq!(
+            BigUint::from_bytes_le(&result.return_data),
+            BigUint::from(1u8)
+        );
+    }
+}
+
+#[test]
+fn yul_iszero_normalizes_both_boolean_values() {
+    check_run(
+        r#"
+        pragma solidity ^0.8.24;
+        contract C {
+            function asUint(bool b) private pure returns (uint n) {
+                assembly { n := iszero(iszero(b)) }
+            }
+            function run() external pure returns (uint) {
+                return 10 * asUint(false) + asUint(true);
+            }
+        }
+    "#,
+        1,
+    );
+}
+
+#[test]
+fn qualified_library_calls_keep_their_own_overload_and_value_type() {
+    check_run(
+        r#"
+        pragma solidity ^0.8.24;
+        library Memory { type Pointer is uint256; }
+        library Unsigned {
+            function select(uint x) internal pure returns(uint) { return x + 1; }
+        }
+        library Signed {
+            function select(int x) internal pure returns(int) { return x + 5; }
+        }
+        contract C {
+            function run() external pure returns(uint) {
+                Memory.Pointer p = Memory.Pointer.wrap(Unsigned.select(Unsigned.select(3)));
+                return Memory.Pointer.unwrap(p) * 10 + uint(Signed.select(3));
+            }
+        }
+    "#,
+        58,
+    );
+}

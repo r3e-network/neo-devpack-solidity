@@ -48,7 +48,6 @@ STRICT_FLAGS=(
 
 NEGATIVE_FIXTURES=(
   "examples/new/CatchPanicShowcase.sol"
-  "examples/new/EvmCompatEtherUnits.sol"
   "examples/new/FixedPointError.sol"
   "examples/new/LibraryConstructorError.sol"
   "examples/new/LibraryStateVarError.sol"
@@ -73,6 +72,7 @@ ALLOWED_WARNING_FIXTURES=(
   "examples/new/EvmCompatBlockErrors.sol"
   "examples/new/EvmCompatBlockhashError.sol"
   "examples/new/EvmCompatEncodeCalldata.sol"
+  "examples/new/EvmCompatEtherUnits.sol"
   "examples/new/EVMCompatibilityShowcase.sol"
   "examples/new/EvmCompatMsgData.sol"
   "examples/new/EvmCompatMsgSig.sol"

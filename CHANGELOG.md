@@ -5,6 +5,34 @@ All notable changes to the Neo DevPack for Solidity will be documented in this f
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.33.0] - 2026-12-12
+
+This release expands support for compiling existing Solidity code to Neo N3 with fewer source changes.
+
+### Compiler changes
+
+- Resolve qualified library calls, overloaded helpers and unambiguous internal function references. Omit unused helpers from the generated NeoVM script.
+- Support common ERC-7201 namespace accessors, storage references in nested mappings, array snapshots and in-place sorting.
+- Improve Yul word arithmetic, modular multiplication, typed array operations and byte buffers used in EIP-191 and EIP-712 message hashing.
+- Preserve exact Solidity currency literal multipliers and explicit `--nef-source` labels. Coalesce identical imports reached through different package paths.
+
+### Compatibility checks
+
+| Unmodified OpenZeppelin sources | v0.32.1 | v0.33.0 | Entries with skipped assembly |
+| --- | ---: | ---: | ---: |
+| 5.4.0 | 240 / 291 | 291 / 291 | 101 |
+| 5.6.1 | 244 / 312 | 312 / 312 | 141 |
+
+Each scan covers both `contracts` and `contracts-upgradeable`, including interfaces, libraries and abstract contracts. Passing means successful compilation and NEF and manifest validation. Skipped assembly warnings include imported dependencies. Neither scan reported an unresolved overload lowered to a runtime trap.
+
+Neo Express tests exercise selected token, access control, initialization, collection, sorting and hashing paths with both versions. They also check three reference outputs for PoseidonT3. Review the [compatibility guide](https://github.com/r3e-network/neo-devpack-solidity/blob/v0.33.0/docs/solidity/openzeppelin-compatibility.md) and the attached JSON report for coverage and affected functions. These checks do not establish full EVM equivalence.
+
+### Before upgrading
+
+- Compare persistent storage keys before updating an existing deployment. The compiler now applies field and mapping keys in source order and recognizes additional namespace roots. Existing data may require migration.
+- Transient state lasts for one NeoVM invocation. Typed fields and Yul keys use separate maps. Review `W_TRANSIENT_INVOCATION` if a contract expects state to survive separate calls in a transaction.
+- Solidity ether literals keep their wei scale. Review `W_ETHER_UNITS` before using these values for GAS payments.
+
 ## [v0.32.1] - 2026-12-04
 
 Multiple-constructor dispatch, Yul math opcodes, transient storage, returndata/codesize accessors, NEP-10 devpack standard.

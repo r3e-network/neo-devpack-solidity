@@ -38,8 +38,14 @@ contract C {
     // mload(0x00) reads 32 bytes BE: [0xab, 0x00, ..., 0x00] (31 zeros).
     // bytes1 return takes the first byte = 0xab. The runtime RET returns the
     // raw 32-byte BE slot; verify both the first byte and the full layout.
-    assert_eq!(rd[0], 0xab, "mstore8(0x00,0xab) then mload must put 0xab at byte 0");
-    assert!(rd[1..].iter().all(|&b| b == 0), "mstore8 must leave the rest of the 32-byte slot zero");
+    assert_eq!(
+        rd[0], 0xab,
+        "mstore8(0x00,0xab) then mload must put 0xab at byte 0"
+    );
+    assert!(
+        rd[1..].iter().all(|&b| b == 0),
+        "mstore8 must leave the rest of the 32-byte slot zero"
+    );
     assert_eq!(rd.len(), 32, "mload(0x00) returns a 32-byte BE slot");
 }
 
@@ -125,7 +131,10 @@ contract C {
         let d = Keccak256::digest(buf);
         d.to_vec()
     };
-    assert_eq!(rd, expected, "keccak256(0x00,0x20) must hash the BE-encoded 0x1234");
+    assert_eq!(
+        rd, expected,
+        "keccak256(0x00,0x20) must hash the BE-encoded 0x1234"
+    );
 }
 
 #[test]
