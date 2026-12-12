@@ -9,8 +9,8 @@ must have an ABI method list with offsets inside the script.
 
 | OpenZeppelin | v0.32.1 | v0.33.0 | Current | Skipped assembly in v0.33.0 | Skipped assembly now | Runtime trap now |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 5.4.0 | 240 / 291 | 291 / 291 | 291 / 291 | 101 | 14 | 0 |
-| 5.6.1 | 244 / 312 | 312 / 312 | 312 / 312 | 141 | 37 | 0 |
+| 5.4.0 | 240 / 291 | 291 / 291 | 291 / 291 | 101 | 10 | 0 |
+| 5.6.1 | 244 / 312 | 312 / 312 | 312 / 312 | 141 | 29 | 0 |
 
 Counts include libraries, interfaces, and abstract contracts. Each warning
 column counts entry files with at least one matching diagnostic anywhere in
@@ -25,6 +25,11 @@ compare only inputs that produced valid artifacts in both runs. Compile
 gains and regressions are reported separately.
 
 ## Changes since v0.33.0
+
+- Compile the P-256 verification call in `_rip7212`. This removes a skipped
+  assembly diagnostic from four entry files in 5.4.0 and eight in 5.6.1.
+  See [P-256 digest verification](#p-256-digest-verification) for test cases
+  and limits.
 
 - A Yul assignment to a calldata struct pointer or adjacent assignments
   to an array's `.offset` and `.length` can bind a view into a Solidity byte
@@ -224,7 +229,7 @@ Omitting the flag embeds the canonical input path.
 After installing both OpenZeppelin versions above, run the following with Node.js 24.
 
 ```sh
-npm install --prefix target/evm --no-save --ignore-scripts solc@0.8.30 @ethereumjs/evm@10.1.3 @ethereumjs/util@10.1.3
+npm install --prefix target/evm --no-save --ignore-scripts solc@0.8.30 @ethereumjs/evm@10.1.3 @ethereumjs/util@10.1.3 @ethereumjs/common@10.1.3
 node scripts/check_openzeppelin_evm.mjs target/evm target/compat/node_modules target/compat-new/node_modules
 ```
 
@@ -248,6 +253,51 @@ bytecode first and queries the resulting runtime code. The Neo test
 deploys the asset and embeds its script hash into the vault constructor.
 The normal asset reports six decimals. The other asset reverts, which
 makes the constructor select its fallback of eighteen.
+
+## P-256 digest verification
+
+The compiler recognizes `address(0x100).staticcall(input)` and the Yul form
+`staticcall(gas(), 0x100, ptr, size, out, capacity)` with a literal target.
+It emits private NeoVM routines only when the contract needs them.
+The first word is already a digest. Passing that word to
+[CryptoLib.VerifyWithECDsa](https://github.com/neo-project/neo/blob/master/src/Neo/SmartContract/Native/CryptoLib.cs)
+would hash it again.
+
+The [EIP-7951](https://eips.ethereum.org/EIPS/eip-7951) frame has five
+big-endian 32-byte words in order `h, r, s, qx, qy`. Success returns a
+32-byte one. Invalid signatures and wrong input lengths return empty bytes
+with the call success flag set. The Yul call copies only the returned
+prefix that fits the output window. The scratch buffer for these blocks
+is 320 bytes, enough for five words at the initial free memory pointer
+and a trailing output word. Offsets outside this buffer can fault.
+NeoVM charges for executing the arithmetic instructions. Ethereum's
+precompile gas schedule does not apply.
+
+`P256Probe.sol` imports the npm library directly. The EthereumJS reference
+uses the Osaka hard fork. Each entry in `p256_cases.json` contains a label,
+the five input words, the expected raw result, the OpenZeppelin result
+and the public key validity. The raw precompile accepts a valid high-s
+signature. Both OpenZeppelin wrappers enforce low s. The cases include
+the library's small-signature probe, a Node.js SHA-256 signature, a changed
+digest, invalid keys and scalars, point doubling, cancellation to infinity,
+an all-ones digest and an affine x-coordinate equal to r + n.
+
+With `-O2 --nef-source P256Probe.sol`, the five-method probe produced a
+22,861-byte NEF with OpenZeppelin 5.4.0 and a 24,722-byte NEF with 5.6.1.
+On a fresh Neo Express chain the 12 calls to `verify` ranged from 0.0240549
+to 6.4965153 GAS. Invalid inputs can be expensive when the library checks
+for precompile availability by verifying a second signature. These are
+fixture measurements. They are not a fee bound for other inputs or networks.
+
+Run the following after installing Neo Express and the npm packages.
+Set `NEO_SOL_OZ_INSTALL_DIR` to the other node_modules tree to repeat
+the node test with 5.4.0.
+
+```sh
+cargo test --test p256_tests --test addmod_words
+cargo build --release --bin neo-solc
+NEO_SOLC="$PWD/target/release/neo-solc" NEO_SOL_OZ_INSTALL_DIR="$PWD/target/compat-new/node_modules" cargo test --features neoxp-diff --test neoxp_differential p256_on_neoxp -- --ignored --nocapture
+```
 
 ## Modular exponentiation benchmark
 
@@ -327,7 +377,7 @@ The differential test also compiles the unmodified
 [PoseidonT3 sample](https://github.com/r3e-network/neo-devpack-solidity/blob/v0.33.0/third_party/famous-contracts/samples/zkp/PoseidonT3.sol).
 It checks three independent reference outputs on a real Neo Express node
 for inputs `[1,2]`, `[0,0]` and `[33,450]`. With `-O2 --nef-source PoseidonT3.sol`,
-the NEF measures 51,323 bytes, down from 52,322 bytes in v0.33.0. This case reads the sole unnamed
+the NEF measures 51,391 bytes, down from 52,322 bytes in v0.33.0. This case reads the sole unnamed
 `uint256[N] memory` input from aligned offsets starting at `0x80`.
 Other memory layouts require separate validation.
 
@@ -345,7 +395,8 @@ at the next invocation. EIP-1153 can share values across separate calls in
 one transaction. Typed transient variables and Yul keys use separate maps.
 The compiler reports `W_TRANSIENT_INVOCATION` for typed transient state.
 
-Raw Yul scratch memory is block-local and bounded to 256 bytes. The
+Raw Yul scratch memory is block-local. Its default limit is 256 bytes,
+raised to 320 bytes for blocks using the P-256 precompile. The
 recognized array and byte operations use separate NeoVM objects. Arbitrary
 pointer casts and cross-block scratch data are outside the tested subset.
 The sorting checks use uint256 elements.
@@ -353,8 +404,8 @@ The sorting checks use uint256 elements.
 These call adapters do not provide general EVM call emulation. The
 selector, payload layout and result type must be identifiable. The
 30,000-gas ERC-165 stipend has no separate enforcement on Neo. Execution
-uses the Neo invocation budget. The signature fixtures check contract
-responses, not the EOA recovery path. Raw calldata addresses unrelated to
+uses the Neo invocation budget. The SignatureChecker fixtures cover contract
+responses. They do not exercise EOA recovery. Raw calldata addresses unrelated to
 a typed byte slice and unrestricted delegate calls remain unsupported.
 
 Address-based forwarding recognizes `address`, `bool`, unsigned integer

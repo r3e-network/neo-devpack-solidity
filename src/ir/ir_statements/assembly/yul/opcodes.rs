@@ -92,74 +92,60 @@ pub(crate) fn lower_yul_exp(
     true
 }
 
-/// Emit `addmod(a, b, m)` — `(a + b) mod m` with full 257-bit intermediate.
-/// Reuses `emit_u256_addmod_ir` (the same ladder high-level Solidity `addmod`
-/// uses); the caller guarantees `m != 0` (EVM addmod by zero yields 0, so
-/// callers guard).
-pub(crate) fn lower_yul_addmod(
-    a_expr: &solang_parser::pt::YulExpression,
-    b_expr: &solang_parser::pt::YulExpression,
-    m_expr: &solang_parser::pt::YulExpression,
+/// Solidity bytes32 is a big-endian byte string at the ABI boundary.
+/// Arithmetic instructions instead consume signed NeoVM integers. Reverse
+/// a private slice so using an argument as a word cannot mutate the caller.
+pub(super) fn numeric_operand(
+    expr: &solang_parser::pt::YulExpression,
     state: &mut YulLoweringState,
     ctx: &mut LoweringContext,
-    instructions: &mut Vec<Instruction>,
+    out: &mut Vec<Instruction>,
 ) -> bool {
-    let tmp = ctx.next_label();
-    let a_local = ctx.allocate_local(format!("__yul_addmod_a_{tmp}"), None);
-    let b_local = ctx.allocate_local(format!("__yul_addmod_b_{tmp}"), None);
-    let m_local = ctx.allocate_local(format!("__yul_addmod_m_{tmp}"), None);
-    let result_local = ctx.allocate_local(format!("__yul_addmod_r_{tmp}"), None);
-
-    if !lower_yul_expression(a_expr, state, ctx, instructions) {
+    if !lower_yul_expression(expr, state, ctx, out) {
         return false;
     }
-    instructions.push(Instruction::StoreLocal(a_local));
-    if !lower_yul_expression(b_expr, state, ctx, instructions) {
-        return false;
+    let ty = arrays::variable(expr)
+        .filter(|name| !state.yul_locals.contains_key(*name))
+        .and_then(|name| ctx.variable_type(name));
+    if matches!(
+        ty,
+        Some(ValueType::ByteArray {
+            fixed_len: Some(32)
+        })
+    ) {
+        let bytes = ctx.next_label();
+        let done = ctx.next_label();
+        out.extend([
+            Instruction::Dup,
+            Instruction::IsType {
+                target: ConvertTarget::Integer,
+            },
+            Instruction::JumpIf { target: bytes },
+            Instruction::Jump { target: done },
+            Instruction::Label(bytes),
+            Instruction::PushLiteral(LiteralValue::int(0)),
+            Instruction::PushLiteral(LiteralValue::int(32)),
+            Instruction::Substr,
+        ]);
+        reverse_word(out);
+        out.push(Instruction::Label(done));
     }
-    instructions.push(Instruction::StoreLocal(b_local));
-    if !lower_yul_expression(m_expr, state, ctx, instructions) {
-        return false;
-    }
-    instructions.push(Instruction::StoreLocal(m_local));
-
-    // EVM addmod(a, b, 0) == 0.
-    let nonzero = ctx.next_label();
-    let done = ctx.next_label();
-    instructions.push(Instruction::LoadLocal(m_local));
-    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
-        BigInt::zero(),
-    )));
-    instructions.push(Instruction::BinaryOp(BinaryOperator::Eq));
-    instructions.push(Instruction::JumpIf { target: nonzero });
-    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
-        BigInt::zero(),
-    )));
-    instructions.push(Instruction::Jump { target: done });
-
-    instructions.push(Instruction::Label(nonzero));
-    emit_u256_addmod_ir(ctx, instructions, a_local, b_local, m_local);
-    instructions.push(Instruction::StoreLocal(result_local));
-    instructions.push(Instruction::LoadLocal(result_local));
-    instructions.push(Instruction::Label(done));
-    let _ = state;
     true
 }
 
-/// Emit `mulmod(a, b, m)` — `(a * b) mod m` with full 512-bit intermediate.
-/// Keep operands on the stack until the shared wide arithmetic routine
-/// consumes them. Nested calls cannot overwrite arguments of the outer
-/// operation, and unrolled blocks need no per-multiplication locals.
-pub(crate) fn lower_yul_mulmod(
-    a_expr: &solang_parser::pt::YulExpression,
-    b_expr: &solang_parser::pt::YulExpression,
-    m_expr: &solang_parser::pt::YulExpression,
+/// Yul modular arithmetic returns zero for a zero modulus.
+pub(crate) fn lower_yul_modular(
+    helper: &str,
+    operands: &[solang_parser::pt::YulExpression],
     state: &mut YulLoweringState,
     ctx: &mut LoweringContext,
     instructions: &mut Vec<Instruction>,
 ) -> bool {
-    for operand in [a_expr, b_expr, m_expr] {
-        if !lower_yul_expression(operand, state, ctx, instructions) {
+    if operands.len() != 3 {
+        return false;
+    }
+    for operand in operands {
+        if !numeric_operand(operand, state, ctx, instructions) {
             return false;
         }
     }
@@ -167,7 +153,7 @@ pub(crate) fn lower_yul_mulmod(
     let done = ctx.next_label();
     instructions.extend([Instruction::Dup, Instruction::JumpIf { target: zero }]);
     instructions.push(Instruction::CallFunction {
-        name: MULMOD_HELPER.to_owned(),
+        name: helper.to_owned(),
         arg_count: 3,
     });
     instructions.extend([

@@ -360,7 +360,7 @@ pub(crate) fn resolve_call_data_local(
     }
 }
 /// Task #H5: detect `address(0xNN)` targets where NN is in the EVM
-/// precompile range 0x01..=0x09. Returns the precompile index if the
+/// precompile range 0x01..=0x09 or at 0x100. Returns the precompile index if the
 /// target is a compile-time constant within that range.
 ///
 /// The `inner` in `inner.staticcall(...)` for `address(0xNN).staticcall(...)`
@@ -372,7 +372,7 @@ pub(crate) fn resolve_call_data_local(
 // ============================================================================
 // Section 3 — Target Resolution (precompile + pseudo-runtime)
 // ============================================================================
-pub(crate) fn precompile_index_from_target(expr: &Expression) -> Option<u8> {
+pub(crate) fn precompile_index_from_target(expr: &Expression) -> Option<u16> {
     let bytes = match expr {
         Expression::Parenthesis(_, inner) => return precompile_index_from_target(inner),
         Expression::FunctionCall(_, func, args) if args.len() == 1 => match func.as_ref() {
@@ -380,8 +380,8 @@ pub(crate) fn precompile_index_from_target(expr: &Expression) -> Option<u8> {
                 if let Expression::NumberLiteral(_, number, exp, None) = &args[0] {
                     if exp.is_empty() {
                         return parse_decimal_bigint(number)?
-                            .to_u8()
-                            .filter(|i| (1..=9).contains(i));
+                            .to_u16()
+                            .filter(|i| matches!(i, 1..=9 | 0x100));
                     }
                 }
                 address_bytes_le_from_expression(&args[0])?
@@ -393,13 +393,12 @@ pub(crate) fn precompile_index_from_target(expr: &Expression) -> Option<u8> {
     if bytes.len() != 20 {
         return None;
     }
-    // UInt160 LE: byte[0] holds the low byte. 0x01..=0x09 precompiles have
-    // all other bytes zero.
-    if bytes.iter().skip(1).any(|b| *b != 0) {
+    // Neo stores UInt160 in little-endian order.
+    if bytes[2..].iter().any(|b| *b != 0) {
         return None;
     }
-    match bytes[0] {
-        idx @ 0x01..=0x09 => Some(idx),
+    match u16::from_le_bytes([bytes[0], bytes[1]]) {
+        idx @ (1..=9 | 0x100) => Some(idx),
         _ => None,
     }
 }
@@ -535,7 +534,7 @@ pub(crate) fn emit_pseudo_runtime_staticcall(
 // Section 5 — Precompile Support
 // ============================================================================
 
-pub(crate) fn unsupported_precompile_name(index: u8) -> &'static str {
+pub(crate) fn unsupported_precompile_name(index: u16) -> &'static str {
     match index {
         0x06 => "bn256Add",
         0x07 => "bn256ScalarMul",
@@ -546,7 +545,7 @@ pub(crate) fn unsupported_precompile_name(index: u8) -> &'static str {
 }
 
 pub(crate) fn record_unsupported_precompile_error(
-    index: u8,
+    index: u16,
     member_name: &str,
     ctx: &mut LoweringContext,
 ) {
@@ -559,18 +558,26 @@ pub(crate) fn record_unsupported_precompile_error(
 	);
 }
 
-/// Emit an `(ok, data)` tuple where `data` is the result of routing a
-/// precompile-address staticcall to its CryptoLib / StdLib native
-/// equivalent. Covers 0x02 sha256, 0x03 ripemd160, 0x04 identity (Task #H5),
-/// 0x01 ecrecover (Task #H6a), and 0x05 modular exponentiation. Returns `true` if the index was handled and `false` if lowering
-/// the payload failed. Unsupported precompiles must be rejected by the caller
-/// before this helper is reached.
+/// Emit an `(ok, data)` tuple for a known precompile. The caller
+/// rejects unsupported precompiles before lowering the payload.
 pub(crate) fn emit_precompile_staticcall(
-    index: u8,
+    index: u16,
     payload: &Expression,
     ctx: &mut LoweringContext,
     instructions: &mut Vec<Instruction>,
 ) -> Option<bool> {
+    if index == 0x100 {
+        if !lower_expression(payload, ctx, instructions) {
+            return Some(false);
+        }
+        instructions.push(Instruction::CallFunction {
+            name: P256_VERIFY.to_owned(),
+            arg_count: 1,
+        });
+        emit_low_level_success_tuple_from_stack(ctx, instructions);
+        return Some(true);
+    }
+
     if index == 0x05 {
         if !lower_expression(payload, ctx, instructions) {
             return Some(false);

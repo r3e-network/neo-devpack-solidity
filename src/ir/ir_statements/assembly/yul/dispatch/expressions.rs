@@ -151,7 +151,8 @@ pub(crate) fn lower_yul_function_call_as_expression(
         "call" => word_call::encoded(&call.arguments, state, ctx, instructions)
             .or_else(|| forwarded::encoded(&call.arguments, state, ctx, instructions))
             .is_some(),
-        "staticcall" => static_call::encoded(&call.arguments, state, ctx, instructions)
+        "staticcall" => p256::lower(&call.arguments, state, ctx, instructions)
+            .or_else(|| static_call::encoded(&call.arguments, state, ctx, instructions))
             .or_else(|| forwarded::encoded(&call.arguments, state, ctx, instructions))
             .is_some(),
         "calldataload" => {
@@ -359,34 +360,13 @@ pub(crate) fn lower_yul_function_call_as_expression(
                 instructions,
             )
         }
-        // Yul `addmod(a, b, m)`: (a + b) mod m with 257-bit intermediate.
-        // EVM addmod/mulmod by zero yields 0; the helper handles the guard.
-        "addmod" => {
-            if call.arguments.len() != 3 {
-                return false;
-            }
-            lower_yul_addmod(
-                &call.arguments[0],
-                &call.arguments[1],
-                &call.arguments[2],
-                state,
-                ctx,
-                instructions,
-            )
-        }
-        // Yul `mulmod(a, b, m)`: (a * b) mod m with 512-bit intermediate.
-        "mulmod" => {
-            if call.arguments.len() != 3 {
-                return false;
-            }
-            lower_yul_mulmod(
-                &call.arguments[0],
-                &call.arguments[1],
-                &call.arguments[2],
-                state,
-                ctx,
-                instructions,
-            )
+        "addmod" | "mulmod" => {
+            let helper = if name == "addmod" {
+                ADDMOD_HELPER
+            } else {
+                MULMOD_HELPER
+            };
+            lower_yul_modular(helper, &call.arguments, state, ctx, instructions)
         }
         // Yul `signextend(byte_index, value)`: sign-extend low 8*(b+1) bits.
         "signextend" => {
@@ -426,10 +406,10 @@ pub(crate) fn lower_yul_function_call_as_expression(
             if call.arguments.len() != 2 {
                 return false;
             }
-            if !lower_yul_expression(&call.arguments[0], state, ctx, instructions) {
+            if !opcodes::numeric_operand(&call.arguments[0], state, ctx, instructions) {
                 return false;
             }
-            if !lower_yul_expression(&call.arguments[1], state, ctx, instructions) {
+            if !opcodes::numeric_operand(&call.arguments[1], state, ctx, instructions) {
                 return false;
             }
             // EVM `lt`/`gt` are UNSIGNED comparisons; native NeoVM LT/GT are

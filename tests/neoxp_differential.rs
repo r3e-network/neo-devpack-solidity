@@ -1236,3 +1236,62 @@ fn calldata_views_on_neoxp() {
     }
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
+
+#[test]
+#[ignore = "requires Neo Express and NEO_SOL_OZ_INSTALL_DIR"]
+fn p256_on_neoxp() {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let Some(modules) = std::env::var_os("NEO_SOL_OZ_INSTALL_DIR") else {
+        eprintln!("skip OpenZeppelin P256 fixtures: missing install");
+        return;
+    };
+    let work = tempfile::tempdir().unwrap();
+    let prefix = work.path().join("P256Probe");
+    let src =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/solidity_compat/P256Probe.sol");
+    let output = Command::new(resolve_neo_solc())
+        .arg(src)
+        .arg("-I")
+        .arg(&modules)
+        .args(["-O2", "-o"])
+        .arg(&prefix)
+        .output()
+        .unwrap();
+    let messages = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        output.status.success() && !messages.contains("compiled as no-op"),
+        "{messages}"
+    );
+    let node = NeoxpEnv::deploy(&prefix.with_extension("nef"));
+    type Vector = (String, Vec<String>, bool, bool, bool);
+    let cases: Vec<Vector> =
+        serde_json::from_str(include_str!("fixtures/solidity_compat/p256_cases.json")).unwrap();
+    let mut failures = Vec::new();
+    for (name, words, raw, proper, on_curve) in cases {
+        let args: Vec<_> = words
+            .iter()
+            .map(|w| json!({"type":"ByteArray","value":STANDARD.encode(hex::decode(w).unwrap())}))
+            .collect();
+        for method in ["raw", "direct", "onCurve", "nativeCheck", "verify"] {
+            let mut params = args.clone();
+            let expected = match method {
+                "raw" => {
+                    params.extend([json!(160), json!(32)]);
+                    json!(if raw { "3201" } else { "99" })
+                }
+                "direct" => json!(if raw { "32" } else { "0" }),
+                "onCurve" => {
+                    params.drain(..3);
+                    json!(on_curve)
+                }
+                _ => json!(proper),
+            };
+            let v = node.invoke_result(method, &json!(params));
+            eprintln!("{name} {method}: {v}");
+            if v["state"] != "HALT" || v["stack"][0]["value"] != expected {
+                failures.push(format!("{name} {method} expected {expected}: {v}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

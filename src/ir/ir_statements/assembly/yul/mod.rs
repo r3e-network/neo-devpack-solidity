@@ -107,7 +107,11 @@ fn lower_block(
         instructions.splice(
             snapshot..snapshot,
             [
-                Instruction::PushLiteral(LiteralValue::Integer(BigInt::from(YUL_MEMORY_BYTES))),
+                Instruction::PushLiteral(LiteralValue::Integer(BigInt::from(if state.p256 {
+                    320
+                } else {
+                    YUL_MEMORY_BYTES
+                }))),
                 Instruction::NewBuffer,
                 // Solidity initializes the 32-byte free memory word at
                 // 0x40 to 0x80. The scratch buffer starts zero-filled.
@@ -137,6 +141,7 @@ pub(crate) struct YulLoweringState {
     linear: bool,
     memory_local: Option<usize>,
     uses_memory: bool,
+    p256: bool,
     yul_locals: std::collections::HashMap<String, usize>,
     /// Local variables holding an address field's slot on a straight-line path.
     address_slots: std::collections::HashSet<String>,
@@ -150,6 +155,7 @@ impl YulLoweringState {
             linear: false,
             memory_local: None,
             uses_memory: false,
+            p256: false,
             yul_locals: std::collections::HashMap::new(),
             address_slots: std::collections::HashSet::new(),
         }
@@ -214,6 +220,7 @@ fn lower_two_arg_yul_call(
 mod arrays;
 mod buffers;
 mod dispatch;
+mod p256;
 pub(crate) use dispatch::*;
 mod exits;
 mod forwarded;

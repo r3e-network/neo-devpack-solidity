@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Compile P-256 digest verification at address `0x100` in Solidity and inline Yul. Test OpenZeppelin `P256.verify`, `verifyNative` and `isValidPublicKey` against EthereumJS and Neo Express.
+- Share full-width `addmod` across Solidity and Yul calls in each NEF. Preserve the different zero-modulus behavior of the two languages.
+- Decode big-endian `bytes32` operands for Yul modular arithmetic and comparisons. Convert assembly assignments to Solidity booleans at the assignment boundary.
+
 - Compile ERC721A's assembly events and one-field storage references. Test batch mint, approval, transfer and ownership on Neo Express and EthereumJS. Preserve the result of assignments inside loop conditions.
 - Route Yul `log0` through `log4` to declared events or manifest-backed raw notifications. Keep topic order and data bytes intact. The simulator now reports padded values that fit in i64 as integers after conversion.
 

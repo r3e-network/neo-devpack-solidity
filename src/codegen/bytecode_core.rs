@@ -274,6 +274,7 @@ pub(crate) fn generate_contract_bytecode(
     let helpers = needed(ir::MULMOD_HELPER)
         .then(ir::mulmod_helper)
         .into_iter()
+        .chain(needed(ir::ADDMOD_HELPER).then(ir::addmod_helper))
         .chain(
             ir::YUL_ARITHMETIC
                 .into_iter()
@@ -283,6 +284,12 @@ pub(crate) fn generate_contract_bytecode(
         .chain(
             needed(ir::MODEXP)
                 .then(ir::modexp_helpers)
+                .into_iter()
+                .flatten(),
+        )
+        .chain(
+            needed(ir::P256_VERIFY)
+                .then(ir::p256_helpers)
                 .into_iter()
                 .flatten(),
         )

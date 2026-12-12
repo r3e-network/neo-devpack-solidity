@@ -235,6 +235,13 @@ pub(super) fn assign(
         };
         let name = &id.name;
         slots::bind(name, Some(value), state, ctx);
+        if !state.yul_locals.contains_key(name)
+            && ctx.variable_type(name) == Some(ValueType::Boolean)
+        {
+            out.push(Instruction::Convert {
+                target: ConvertTarget::Boolean,
+            });
+        }
         out.push(if let Some(&slot) = state.yul_locals.get(name) {
             Instruction::StoreLocal(slot)
         } else if let Some(&arg) = ctx.param_index_map.get(name) {
@@ -328,6 +335,7 @@ fn emit(binding: &Binding, outer: &mut YulLoweringState, parent: &mut LoweringCo
         code.push(Instruction::Return);
     }
     outer.uses_memory |= state.uses_memory;
+    outer.p256 |= state.p256;
     parent.label_counter = ctx.label_counter;
     parent.warnings.append(&mut ctx.warnings);
     parent.errors.append(&mut ctx.errors);

@@ -196,6 +196,9 @@ impl ExecutionContext {
             return Ok(Self::u256_bigint_to_stack_item(x | y));
         }
         match (a, b) {
+            (StackItem::Boolean(x), StackItem::Boolean(y)) => {
+                Ok(StackItem::Integer(i64::from(x || y)))
+            }
             (StackItem::Integer(x), StackItem::Integer(y)) => Ok(StackItem::Integer(x | y)),
             (StackItem::UnsignedInteger(x), StackItem::UnsignedInteger(y)) => {
                 Ok(StackItem::UnsignedInteger(x | y))

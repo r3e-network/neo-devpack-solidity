@@ -162,27 +162,21 @@ pub(crate) fn try_lower_variable_call(
             // EVM opcode's 0). `emit_panic` throws and diverges.
             emit_panic(0x12, instructions);
             instructions.push(Instruction::Label(ok_label));
-            // Compute `(a OP b) % m` with FULL-WIDTH intermediates. Both routines
-            // must avoid the native-op truncation at 2^256:
-            //   - `mulmod`'s product can be up to 512 bits; a native MUL would
-            //     truncate it and give a wrong residue whenever `a*b >= 2^256`,
-            //     so it uses the 512-bit schoolbook routine.
-            //   - `addmod`'s sum can be 257 bits; a native ADD adds the two
-            //     32-byte words as SIGNED and discards the carry out of bit 255,
-            //     so it uses `emit_u256_addmod_ir` (reduce-then-carry-correct).
-            // Both keep the modulus reduction UNSIGNED (native MOD is signed and
-            // wrong for moduli >= 2^255).
-            if identifier.name == "mulmod" {
-                instructions.push(Instruction::LoadLocal(lhs_slot));
-                instructions.push(Instruction::LoadLocal(rhs_slot));
-                instructions.push(Instruction::LoadLocal(modulus_slot));
-                instructions.push(Instruction::CallFunction {
-                    name: MULMOD_HELPER.to_owned(),
-                    arg_count: 3,
-                });
+            // Both operations need full-width intermediates before reduction.
+            let helper = if identifier.name == "mulmod" {
+                MULMOD_HELPER
             } else {
-                emit_u256_addmod_ir(ctx, instructions, lhs_slot, rhs_slot, modulus_slot);
-            }
+                ADDMOD_HELPER
+            };
+            instructions.extend([
+                Instruction::LoadLocal(lhs_slot),
+                Instruction::LoadLocal(rhs_slot),
+                Instruction::LoadLocal(modulus_slot),
+                Instruction::CallFunction {
+                    name: helper.to_owned(),
+                    arg_count: 3,
+                },
+            ]);
             return Some(true);
         }
 

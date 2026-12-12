@@ -38,7 +38,7 @@ for (const root of roots) {
     name !== "AuthView" || existsSync(join(pkg, "utils/cryptography/WebAuthn.sol")));
   const sources = {};
   const assets = [["DecimalsAsset", 6n], ["FallbackAsset", 18n]];
-  for (const name of [...names, ...viewNames, "SignatureClient", "TokenClient", "VaultCheck", ...assets.map(([name]) => name)]) {
+  for (const name of [...names, ...viewNames, "P256Probe", "SignatureClient", "TokenClient", "VaultCheck", ...assets.map(([name]) => name)]) {
     const file = name + ".sol";
     sources[file] = { content: read(join(fixtures, file)) };
   }
@@ -58,6 +58,36 @@ for (const root of roots) {
   }));
   for (const msg of output.errors ?? []) {
     if (msg.severity === "error") throw new Error(msg.formattedMessage);
+  }
+
+  // Osaka activates the P256VERIFY precompile. Exercise the same digest
+  // and public-key vectors against the unmodified Solidity libraries.
+  {
+    const { Common, Mainnet, Hardfork } = requireTool("@ethereumjs/common");
+    const common = new Common({ chain: Mainnet, hardfork: Hardfork.Osaka });
+    assert(common.isActivatedEIP(7951));
+    const evm = await createEVM({ common });
+    const artifact = output.contracts["P256Probe.sol"].P256Probe.evm;
+    const code = Buffer.from(artifact.deployedBytecode.object, "hex");
+    const vectors = JSON.parse(read(join(fixtures, "p256_cases.json")));
+    for (const [name, words, raw, proper, onCurve] of vectors) {
+      for (const [method, args, expected] of [
+        ["raw", [...words, word(160), word(32)], raw ? 3201 : 99],
+        ["direct", words, raw ? 32 : 0],
+        ["onCurve", words.slice(3), onCurve],
+        ["nativeCheck", words, proper],
+        ["verify", words, proper],
+      ]) {
+        const types = args.map((_, i) => i < 5 ? "bytes32" : "uint256");
+        const selector = artifact.methodIdentifiers[method + "(" + types.join(",") + ")"];
+        const data = Buffer.from(selector + args.join(""), "hex");
+        const result = await evm.runCode({ to: address, code, data, gasLimit: 100_000_000n });
+        const label = version + " P256Probe " + method + " " + name;
+        assert.ifError(result.exceptionError);
+        assert.equal(Buffer.from(result.returnValue).toString("hex"), word(BigInt(expected)), label);
+        console.log(label, expected);
+      }
+    }
   }
 
   for (const name of viewNames) {
