@@ -303,6 +303,11 @@ pub(crate) fn build_manifest(
         .iter()
         .map(|method| {
             let abi_name = abi_method_name(method);
+            let payment = if abi_name == method.name {
+                payment_payload_index(method)
+            } else {
+                None
+            };
 
             let params_json: Vec<_> = method
                 .parameters
@@ -314,7 +319,11 @@ pub(crate) fn build_manifest(
                             .name
                             .clone()
                             .unwrap_or_else(|| format!("arg{param_index}")),
-                        "type": neotype_to_manifest_type(param.neo_type.as_ref(), &param.ty),
+                        "type": if payment == Some(param_index) {
+                            "Any"
+                        } else {
+                            neotype_to_manifest_type(param.neo_type.as_ref(), &param.ty)
+                        },
                     })
                 })
                 .collect();

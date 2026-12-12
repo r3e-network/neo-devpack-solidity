@@ -282,7 +282,15 @@ pub(crate) fn try_lower_member_builtin(
             }
             _ => None,
         };
-        if !lower_expression(selector_expr, ctx, instructions) {
+        // Solidity coerces a literal selector to bytes4, including leading
+        // zeroes. A Neo integer would concatenate little-endian bytes.
+        if !try_lower_bytesn_literal_canonical(
+            selector_expr,
+            &ValueType::ByteArray { fixed_len: Some(4) },
+            ctx,
+            instructions,
+        ) && !lower_expression(selector_expr, ctx, instructions)
+        {
             return Some(false);
         }
         if let Some(ok) = encode_dynamic_payload(

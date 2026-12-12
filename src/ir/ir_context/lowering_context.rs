@@ -198,14 +198,16 @@ pub(crate) struct LoweringContext<'a> {
     pub(crate) scope_stack: Vec<Vec<String>>,
     pub(crate) storage_aliases: HashMap<String, StorageReference>,
     pub(crate) call_data_locals: HashMap<usize, (usize, String, Option<ValueType>)>,
+    /// Literal selector and ABI layout of a local bytes initializer.
+    pub(crate) literal_payloads: HashMap<usize, ([u8; 4], crate::solidity::ExternalMethod)>,
     /// A selector alone does not identify the return type. Keep the
     /// declared interface for bytes4 locals initialized by T.f.selector.
     pub(crate) selector_owners: HashMap<usize, String>,
-    // The NeoVM representation of all contract types is Hash160. Retain
+    // Contract handles and address-backed aliases share Hash160. Retain
     // the source declaration to resolve instance selectors and extensions.
     pub(crate) using_libraries: &'a [String],
-    pub(crate) param_contracts: HashMap<usize, String>,
-    pub(crate) local_contracts: HashMap<usize, String>,
+    pub(crate) param_address_owners: HashMap<usize, String>,
+    pub(crate) local_address_owners: HashMap<usize, String>,
     /// An unnamed, fixed-length word array decoded at the start of memory.
     pub(crate) yul_input_words: usize,
     /// Local pointer slot -> captured Solidity bytes/string buffer. The
@@ -346,11 +348,12 @@ impl<'a> LoweringContext<'a> {
             scope_stack: vec![Vec::new()],
             storage_aliases: HashMap::new(),
             call_data_locals: HashMap::new(),
+            literal_payloads: HashMap::new(),
             selector_owners: HashMap::new(),
             using_libraries: &[],
             forwarding: None,
-            param_contracts: HashMap::new(),
-            local_contracts: HashMap::new(),
+            param_address_owners: HashMap::new(),
+            local_address_owners: HashMap::new(),
             yul_input_words: 0,
             yul_buffer_pointers: HashMap::new(),
             local_count: 0,
@@ -604,23 +607,35 @@ impl<'a> LoweringContext<'a> {
 
     pub(crate) fn clear_call_data_local(&mut self, local_index: usize) {
         self.call_data_locals.remove(&local_index);
+        self.literal_payloads.remove(&local_index);
     }
 
     pub(crate) fn contract_instance(&self, expr: &Expression) -> Option<&str> {
+        self.address_owner(expr)
+            .filter(|name| self.is_contract_type_name(name))
+    }
+
+    pub(crate) fn is_address_owner(&self, name: &str) -> bool {
+        self.is_contract_type_name(name) || self.value_types.get(name) == Some(&ValueType::Address)
+    }
+
+    // Keep address-backed user-defined types distinct from interface
+    // instances. Both may be library receivers, only the latter own an ABI.
+    pub(crate) fn address_owner(&self, expr: &Expression) -> Option<&str> {
         let Expression::Variable(id) = expr else {
             return None;
         };
         if let Some(slot) = self.resolve_local(&id.name) {
-            return self.local_contracts.get(&slot).map(String::as_str);
+            return self.local_address_owners.get(&slot).map(String::as_str);
         }
         if let Some(slot) = self.param_index_map.get(&id.name) {
-            return self.param_contracts.get(slot).map(String::as_str);
+            return self.param_address_owners.get(slot).map(String::as_str);
         }
         let state = self
             .state_variables
             .get(*self.state_index_map.get(&id.name)?)?;
         let name = state.ty.rsplit('.').next()?;
-        self.is_contract_type_name(name).then_some(name)
+        self.is_address_owner(name).then_some(name)
     }
 
     pub(crate) fn is_contract_type_name(&self, name: &str) -> bool {

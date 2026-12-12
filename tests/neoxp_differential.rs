@@ -1450,8 +1450,64 @@ fn storage_books_on_neoxp() {
     }
 }
 
+fn check_transfer_words(node: &NeoxpEnv, name: &str) {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use sha2::{Digest, Sha256};
+    let cases: Vec<(u64, u64, Option<String>)> =
+        serde_json::from_str(include_str!("fixtures/solidity_compat/token_cases.json")).unwrap();
+    let address = node.contract_hash.trim_start_matches("0x");
+    for (amount, result, error) in cases {
+        let input = json!([amount]);
+        if name == "SafeWords" {
+            assert_eq!(
+                node.invoke_json("run", input),
+                result.to_string(),
+                "amount {amount}"
+            );
+        } else if let Some(payload) = error {
+            assert_eq!(node.invoke_result("run", &input)["state"], "FAULT");
+            let bytes = hex::decode(payload.replace("{address}", address)).unwrap();
+            assert_eq!(
+                node.invoke_json("wrapped", input),
+                STANDARD.encode(bytes),
+                "amount {amount}"
+            );
+        } else {
+            assert_eq!(
+                node.invoke_json("run", input),
+                amount.to_string(),
+                "amount {amount}"
+            );
+        }
+    }
+    if name == "CurrencyWords" {
+        assert_eq!(node.invoke_value("pay", &[0]), "0");
+        assert_eq!(node.invoke_result("pay", &json!([1]))["state"], "FAULT");
+        // Neo Express transfer accepts a Base58Check account, not a hex hash.
+        let mut account = vec![53];
+        account.extend(hex::decode(address).unwrap().into_iter().rev());
+        let checksum = Sha256::digest(Sha256::digest(&account));
+        account.extend_from_slice(&checksum[..4]);
+        let recipient = bs58::encode(account).into_string();
+        NeoxpEnv::run(
+            &node.neoxp,
+            &node.home,
+            &[
+                "transfer",
+                "-i",
+                chain_str(&node.chain),
+                "1",
+                "GAS",
+                "genesis",
+                &recipient,
+            ],
+        );
+        assert_eq!(node.invoke_value("sent", &[53]), "53");
+    }
+}
+
 #[test]
-#[ignore = "requires Neo Express and the pinned Aave and Uniswap sources"]
+#[ignore = "requires Neo Express and the pinned Aave, Safe and Uniswap sources"]
 fn pinned_library_semantics_on_neoxp() {
     let Some(modules) = std::env::var_os("NEO_SOL_FAMOUS_INSTALL_DIR") else {
         eprintln!("skip pinned library probes: missing NEO_SOL_FAMOUS_INSTALL_DIR");
@@ -1463,6 +1519,9 @@ fn pinned_library_semantics_on_neoxp() {
         "CheckedTransfer",
         "CheckedEmptyTransfer",
         "LibraryScopes",
+        "NativeWords",
+        "CurrencyWords",
+        "SafeWords",
         "RouterWords",
         "SignedWords",
     ] {
@@ -1489,7 +1548,13 @@ fn pinned_library_semantics_on_neoxp() {
         );
         let nef = prefix.with_extension("nef");
         let node = NeoxpEnv::deploy(&nef);
-        if name == "LibraryScopes" {
+        if name == "NativeWords" {
+            for (method, expected) in [("two", "12345"), ("three", "5"), ("four", "5")] {
+                assert_eq!(node.invoke_value(method, &[]), expected, "{method}");
+            }
+        } else if name == "CurrencyWords" || name == "SafeWords" {
+            check_transfer_words(&node, name);
+        } else if name == "LibraryScopes" {
             let cases: Vec<(String, u64)> =
                 serde_json::from_str(include_str!("fixtures/solidity_compat/scope_cases.json"))
                     .unwrap();

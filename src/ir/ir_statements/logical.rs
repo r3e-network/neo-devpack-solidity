@@ -39,7 +39,8 @@ pub(crate) fn lower_require(
             if let Expression::Variable(error_ident) = callee.as_ref() {
                 // Resolve the selector from the DECLARED `error` signature
                 // when available (same policy as `lower_revert_statement`).
-                let arg_types = revert_error_arg_types(&error_ident.name, error_args, ctx);
+                let arg_types =
+                    revert_error_arg_types(&ctx.error_key(error_ident, None), error_args, ctx);
                 let selector = revert_error_selector(&error_ident.name, &arg_types);
 
                 let direct_static_path = error_args

@@ -11,7 +11,7 @@ const solc = requireTool("solc");
 const { createEVM } = requireTool("@ethereumjs/evm");
 const fixture = name => readFileSync(new URL("../tests/fixtures/solidity_compat/" + name, import.meta.url), "utf8");
 const { Account, createAddressFromString } = requireTool("@ethereumjs/util");
-const names = ["LibraryScopes", "RouterWords", "SignedWords", "DeploymentProbe", "CheckedTransfer", "CheckedEmptyTransfer"];
+const names = ["CurrencyWords", "SafeWords", "LibraryScopes", "RouterWords", "SignedWords", "DeploymentProbe", "CheckedTransfer", "CheckedEmptyTransfer"];
 const input = {
   language: "Solidity",
   sources: Object.fromEntries(names.map(name => [name + ".sol", { content: fixture(name + ".sol") }])),
@@ -58,7 +58,10 @@ async function deploy(name) {
     const data = Buffer.from(artifact.methodIdentifiers[signature] + args.map(word).join(""), "hex");
     const result = await engine.runCode({ to, code: runtime, data, gasLimit: 100_000_000n });
     const bytes = Buffer.from(result.returnValue);
-    if (typeof expected === "string") {
+    if (Buffer.isBuffer(expected)) {
+      assert.equal(result.exceptionError?.error, "revert");
+      assert.deepEqual(bytes, expected, name + "." + signature + "(" + args + ")");
+    } else if (typeof expected === "string") {
       assert.equal(result.exceptionError?.error, "revert");
       assert.equal(bytes.subarray(0, 4).toString("hex"), "08c379a0");
       assert.equal(bytes.subarray(68, 68 + expected.length).toString(), expected);
@@ -69,6 +72,18 @@ async function deploy(name) {
   }
   return { check, size: runtime.length };
 }
+
+// The two libraries intentionally have different return-data rules.
+// Use fresh accounts for every row so token state cannot leak between calls.
+const transfers = JSON.parse(fixture("token_cases.json"));
+for (const [amount, result, error] of transfers) {
+  const safe = await deploy("SafeWords");
+  await safe.check("run(uint256)", [amount], result);
+  const currency = await deploy("CurrencyWords");
+  const expected = error ? Buffer.from(error.replace("{address}", "11".repeat(20)), "hex") : amount;
+  await currency.check("run(uint256)", [amount], expected);
+}
+console.log(transfers.length, "Safe and Uniswap transfer pairs passed, including exact ERC-7751 errors");
 
 const scopes = await deploy("LibraryScopes");
 for (const [method, expected] of JSON.parse(fixture("scope_cases.json"))) {

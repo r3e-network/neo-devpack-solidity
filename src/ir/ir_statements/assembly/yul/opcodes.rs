@@ -105,12 +105,10 @@ pub(super) fn numeric_operand(
         return false;
     }
     let ty = solidity_operand_type(expr, state, ctx);
-    if matches!(
-        ty,
-        Some(ValueType::ByteArray {
-            fixed_len: Some(32)
-        })
-    ) {
+    if let Some(ValueType::ByteArray {
+        fixed_len: Some(width),
+    }) = ty
+    {
         let bytes = ctx.next_label();
         let done = ctx.next_label();
         out.extend([
@@ -121,10 +119,27 @@ pub(super) fn numeric_operand(
             Instruction::JumpIf { target: bytes },
             Instruction::Jump { target: done },
             Instruction::Label(bytes),
-            Instruction::PushLiteral(LiteralValue::int(0)),
-            Instruction::PushLiteral(LiteralValue::int(32)),
-            Instruction::Substr,
         ]);
+        // A Solidity bytesN is left-aligned in the 256-bit stack word.
+        // Pad short selectors on the right before bitwise operations.
+        if width < 32 {
+            out.extend([
+                Instruction::PushLiteral(LiteralValue::ByteArray(vec![0; 32 - usize::from(width)])),
+                Instruction::CallBuiltin {
+                    builtin: BuiltinCall::BytesConcat,
+                    arg_count: 2,
+                },
+                Instruction::Convert {
+                    target: ConvertTarget::Buffer,
+                },
+            ]);
+        } else {
+            out.extend([
+                Instruction::PushLiteral(LiteralValue::int(0)),
+                Instruction::PushLiteral(LiteralValue::int(32)),
+                Instruction::Substr,
+            ]);
+        }
         reverse_word(out);
         out.push(Instruction::Label(done));
     }
@@ -506,16 +521,36 @@ pub(crate) fn lower_yul_return(
         );
 
     if want_integer {
-        // CONVERT→ByteArray yields an immutable ByteString (0x28), which
-        // REVERSEITEMS rejects. Materialize the BE slice as a mutable Buffer,
-        // reverse it into LE, then convert to the integer expected by RET.
+        // Assembly can return an arbitrary slice even from a bool/uint
+        // method. Only one complete word represents a scalar. Keep other
+        // lengths as bytes so callers can inspect the exact returndata.
         instructions.push(Instruction::Convert {
             target: ConvertTarget::ByteArray,
         });
-        crate::ir::materialize_byte_array_buffer(ctx, instructions, true);
-        instructions.push(Instruction::Convert {
-            target: ConvertTarget::Integer,
-        });
+        let dynamic = !matches!(
+            length_expr,
+            solang_parser::pt::YulExpression::NumberLiteral(..)
+                | solang_parser::pt::YulExpression::HexNumberLiteral(..)
+        );
+        if dynamic || arrays::number(length_expr, 32) {
+            let done = ctx.next_label();
+            if dynamic {
+                instructions.extend([
+                    Instruction::Dup,
+                    Instruction::GetSize,
+                    Instruction::PushLiteral(LiteralValue::int(32)),
+                    Instruction::BinaryOp(BinaryOperator::Eq),
+                    Instruction::JumpIf { target: done },
+                ]);
+            }
+            crate::ir::materialize_byte_array_buffer(ctx, instructions, true);
+            instructions.push(Instruction::Convert {
+                target: ConvertTarget::Integer,
+            });
+            if dynamic {
+                instructions.push(Instruction::Label(done));
+            }
+        }
     }
 
     instructions.push(Instruction::Return);
@@ -639,6 +674,7 @@ pub(crate) fn lower_yul_returndatacopy(
 
     let skip = ctx.next_label();
     let ok = ctx.next_label();
+    state.copies_return_data = true;
     let dst = ctx.allocate_local(format!("__rd_dst_{skip}"), None);
     let pos = ctx.allocate_local(format!("__rd_pos_{skip}"), None);
     let src = ctx.allocate_local(format!("__rd_src_{skip}"), None);

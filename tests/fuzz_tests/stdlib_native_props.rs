@@ -56,12 +56,8 @@ const STDLIB_HASH: [u8; 20] = [
     0xd8, 0x6f, 0xce, 0xac,
 ];
 
-/// Build a CALLT-only script that pushes `args` (each as a `Vec<u8>` to be
-/// emitted via PUSHDATA1) onto the stack in order, then invokes token 0.
-///
-/// `args` is left-to-right as the native handler receives them — the
-/// CALLT impl reverses the popped order so the topmost stack item ends up
-/// at `args[arg_count-1]` in the params Array (see calls.rs:82-86).
+/// CALLT pops the first parameter first on Neo N3. Push the arguments
+/// in reverse order so the top of the stack holds args[0].
 ///
 /// PUSHDATA1 is used uniformly because:
 ///   * It accepts any byte length 0..=255 — the only size we exercise here.
@@ -71,7 +67,7 @@ const STDLIB_HASH: [u8; 20] = [
 ///     empty PUSHDATA1 (length 0) round-trips as an empty buffer.
 fn build_callt_script(args: &[Vec<u8>]) -> Vec<u8> {
     let mut script = Vec::with_capacity(8 + args.iter().map(|a| 2 + a.len()).sum::<usize>());
-    for arg in args {
+    for arg in args.iter().rev() {
         debug_assert!(arg.len() <= 255, "PUSHDATA1 max length is 255");
         script.push(0x0C); // PUSHDATA1
         script.push(arg.len() as u8);

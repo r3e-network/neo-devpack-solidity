@@ -1,9 +1,7 @@
 //! Dynamic bytes and strings in selector-prefixed ABI frames. Verify each
 //! offset against the preceding tail and check bounds before taking slices.
 use super::*;
-use Instruction::{
-    BinaryOp, Convert, Dup, GetSize, JumpIf, LoadLocal, LoadParameter, StoreLocal, Substr,
-};
+use Instruction::{BinaryOp, Convert, Dup, GetSize, JumpIf, LoadLocal, StoreLocal, Substr};
 
 fn int(n: usize) -> Instruction {
     Instruction::PushLiteral(LiteralValue::int(n))
@@ -12,9 +10,9 @@ fn int(n: usize) -> Instruction {
 // Buffer positions must fit in a NeoVM item. Check the high bytes
 // before converting so a wide length cannot be truncated, or survive
 // as a simulator big integer where SUBSTR needs an ordinary index.
-fn read_index(data: usize, pos: Instruction, failed: usize, out: &mut Vec<Instruction>) {
+fn read_index(data: &Instruction, pos: Instruction, failed: usize, out: &mut Vec<Instruction>) {
     out.extend([
-        LoadParameter(data),
+        data.clone(),
         pos.clone(),
         int(28),
         Substr,
@@ -24,7 +22,7 @@ fn read_index(data: usize, pos: Instruction, failed: usize, out: &mut Vec<Instru
         Instruction::PushLiteral(LiteralValue::ByteArray(vec![0; 28])),
         BinaryOp(BinaryOperator::Eq),
         JumpIf { target: failed },
-        LoadParameter(data),
+        data.clone(),
         pos,
         int(28),
         BinaryOp(BinaryOperator::Add),
@@ -44,7 +42,7 @@ fn read_index(data: usize, pos: Instruction, failed: usize, out: &mut Vec<Instru
 /// Keep an argument slot for each validated dynamic value. The caller
 /// packs all arguments in reverse order only after validation completes.
 pub(super) fn decode(
-    data: usize,
+    data: &Instruction,
     types: &[ValueType],
     failed: usize,
     ctx: &mut LoweringContext,
@@ -55,7 +53,7 @@ pub(super) fn decode(
     let mut slots = vec![None; types.len()];
     let dynamic = types.iter().any(abi_value_type_is_dynamic);
     out.extend([
-        LoadParameter(data),
+        data.clone(),
         GetSize,
         int(head),
         BinaryOp(if dynamic { Ge } else { Eq }),
@@ -85,7 +83,7 @@ pub(super) fn decode(
             LoadLocal(cursor),
             int(32),
             BinaryOp(Add),
-            LoadParameter(data),
+            data.clone(),
             GetSize,
             BinaryOp(Le),
             JumpIf { target: failed },
@@ -98,7 +96,7 @@ pub(super) fn decode(
             BinaryOp(Ge),
             JumpIf { target: failed },
             LoadLocal(size),
-            LoadParameter(data),
+            data.clone(),
             GetSize,
             BinaryOp(Le),
             JumpIf { target: failed },
@@ -117,11 +115,11 @@ pub(super) fn decode(
             LoadLocal(cursor),
             LoadLocal(padded),
             BinaryOp(Add),
-            LoadParameter(data),
+            data.clone(),
             GetSize,
             BinaryOp(Le),
             JumpIf { target: failed },
-            LoadParameter(data),
+            data.clone(),
             LoadLocal(cursor),
             LoadLocal(size),
             Substr,
@@ -129,7 +127,7 @@ pub(super) fn decode(
                 target: ConvertTarget::ByteArray,
             },
             StoreLocal(arg),
-            LoadParameter(data),
+            data.clone(),
             LoadLocal(cursor),
             LoadLocal(size),
             BinaryOp(Add),
@@ -149,7 +147,7 @@ pub(super) fn decode(
         ]);
     }
     out.extend([
-        LoadParameter(data),
+        data.clone(),
         GetSize,
         LoadLocal(cursor),
         BinaryOp(Eq),

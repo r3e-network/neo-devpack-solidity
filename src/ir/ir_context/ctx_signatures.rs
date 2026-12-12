@@ -212,12 +212,31 @@ impl<'a> LoweringContext<'a> {
             })
     }
 
+    pub(crate) fn error_key(&self, id: &Identifier, qualifier: Option<&str>) -> String {
+        let owner = qualifier.or_else(|| self.selector_registry.library_owner(id.loc));
+        if let Some(owner) = owner.filter(|owner| *owner != self.current_contract_name()) {
+            let qualified = format!("{owner}.{}", id.name);
+            if self.error_signature(&qualified).is_some() {
+                return qualified;
+            }
+        }
+        id.name.clone()
+    }
+
     /// Declared signature for a custom `error`, or `None` when the name was
     /// never declared in (or inherited by / file-level-merged into) the
     /// current contract — callers then fall back to inferring canonical
     /// types from the revert-site argument expressions.
     pub(crate) fn error_signature(&self, error_name: &str) -> Option<&ErrorAbiSignature> {
-        self.error_signature_map.get(error_name)
+        // The registry uses canonical signature keys. Resolve a bare
+        // name only when it denotes exactly one declaration.
+        let prefix = format!("{error_name}(");
+        let mut matches = self
+            .error_signature_map
+            .iter()
+            .filter(|(key, _)| key.starts_with(&prefix));
+        let (_, sig) = matches.next()?;
+        matches.next().is_none().then_some(sig)
     }
 
     pub(crate) fn error_signature_for_args(

@@ -1,12 +1,12 @@
 #[test]
-fn self_contract_calls_do_not_require_wildcard_permissions() {
+fn dynamic_self_call_does_not_grant_all_methods() {
     let source = r#"
     pragma solidity ^0.8.20;
 
     contract SelfCallHarness {
         function dispatch(string calldata methodName) public {
             bytes memory params = abi.encode(uint256(1));
-            // Self-calls are allowed on Neo N3 and should not force wildcard permissions.
+            // An unknown method must not force a blanket permission.
             Syscalls.contractCall(address(this), methodName, params);
         }
     }
@@ -509,4 +509,22 @@ fn address_constants_in_contract_calls_infer_explicit_contract_permissions() {
             .all(|entry| entry["contract"] != Value::String("*".into())),
         "address constants should not degrade into wildcard contract permissions"
     );
+}
+
+#[test]
+fn stateful_self_calls_grant_only_the_observed_method() {
+    let src = r#"pragma solidity ^0.8.24;
+    contract C {
+        uint public n;
+        function write() external { n++; }
+        function clear() external { n = 0; }
+        function read() external view returns (uint) { return n; }
+        function run() external returns (uint) {
+            try this.write() { return this.read(); } catch { return 0; }
+        }
+    }"#;
+    let artifact = &compile_contracts(src, false, 2).unwrap()[0];
+    let dynamic = artifact.manifest["permissions"].as_array().unwrap().iter()
+        .filter(|p| p["contract"] == "*").map(|p| p["methods"].clone()).collect::<Vec<_>>();
+    assert_eq!(dynamic, vec![serde_json::json!(["write"])]);
 }

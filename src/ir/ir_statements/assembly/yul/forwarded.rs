@@ -107,7 +107,10 @@ pub(super) fn encoded(
         || state.yul_locals.contains_key(name)
         || state.yul_locals.contains_key(data)
         || ctx.parameter_type(name)? != &ValueType::Address
-        || ctx.param_contracts.contains_key(&receiver)
+        || ctx
+            .param_address_owners
+            .get(&receiver)
+            .is_some_and(|ty| ctx.is_contract_type_name(ty))
         || !matches!(
             ctx.parameter_type(data)?,
             ValueType::ByteArray { fixed_len: None }
@@ -240,12 +243,12 @@ fn forward(
             "Use an explicit native token transfer for payments on Neo N3.",
         );
     }
-    dispatch(frame, data, methods, state, ctx, out)
+    dispatch(frame, LoadParameter(data), methods, state, ctx, out)
 }
 
 pub(super) fn dispatch(
     frame: Frame,
-    data: usize,
+    data: Instruction,
     methods: Vec<([u8; 4], ExternalMethod)>,
     state: &mut YulLoweringState,
     ctx: &mut LoweringContext,
@@ -262,12 +265,12 @@ pub(super) fn dispatch(
     }
     let selector = ctx.allocate_local(format!("#word_selector_{end}"), None);
     out.extend([
-        LoadParameter(data),
+        data.clone(),
         GetSize,
         int(4),
         BinaryOp(BinaryOperator::Ge),
         JumpIf { target: failed },
-        LoadParameter(data),
+        data.clone(),
         int(0),
         int(4),
         Substr,
@@ -289,7 +292,7 @@ pub(super) fn dispatch(
             .iter()
             .map(|s| forwarded_type(s))
             .collect::<Option<Vec<_>>>()?;
-        let slots = super::forwarded_dynamic::decode(data, &types, failed, ctx, out);
+        let slots = super::forwarded_dynamic::decode(&data, &types, failed, ctx, out);
         // Validate every word before pushing any arguments. A rejected
         // frame must leave no partially decoded values on the stack.
         for (i, ty) in types.iter().enumerate() {
@@ -298,7 +301,7 @@ pub(super) fn dispatch(
                 ValueType::Address => (start, 12),
                 ValueType::Boolean => {
                     out.extend([
-                        LoadParameter(data),
+                        data.clone(),
                         int(start + 31),
                         Instruction::ArrayGet,
                         int(2),
@@ -318,7 +321,7 @@ pub(super) fn dispatch(
             };
             if pad > 0 {
                 out.extend([
-                    LoadParameter(data),
+                    data.clone(),
                     int(pos),
                     int(pad),
                     Substr,
@@ -338,7 +341,7 @@ pub(super) fn dispatch(
             let start = 4 + i * 32;
             if let ValueType::ByteArray { fixed_len: Some(n) } = ty {
                 out.extend([
-                    LoadParameter(data),
+                    data.clone(),
                     int(start),
                     int(n as usize),
                     Substr,
@@ -350,7 +353,7 @@ pub(super) fn dispatch(
             }
             let padding = if ty == ValueType::Address { 12 } else { 0 };
             out.extend([
-                LoadParameter(data),
+                data.clone(),
                 int(start + padding),
                 int(32 - padding),
                 Substr,
@@ -422,7 +425,7 @@ pub(super) fn invoke(
         Label(value),
     ]);
     if let Some(ty) = method.output.as_ref().map(ValueType::from_neotype) {
-        if ty == ValueType::Boolean {
+        if matches!(ty, ValueType::Boolean | ValueType::Integer { .. }) {
             let scalar = ctx.next_label();
             out.extend([
                 Dup,

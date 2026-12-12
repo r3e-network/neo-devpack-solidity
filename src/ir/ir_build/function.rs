@@ -101,8 +101,8 @@ impl Function {
         ctx.using_libraries = using_libraries;
         for (index, param) in metadata.parameters.iter().enumerate() {
             let ty = param.ty.rsplit('.').next().unwrap_or(&param.ty);
-            if ctx.is_contract_type_name(ty) {
-                ctx.param_contracts.insert(index, ty.to_string());
+            if ctx.is_address_owner(ty) {
+                ctx.param_address_owners.insert(index, ty.to_string());
             }
         }
 

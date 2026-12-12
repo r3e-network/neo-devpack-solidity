@@ -207,6 +207,16 @@ pub(crate) fn declared_error_param_canonical(raw: &str, ctx: &LoweringContext) -
             // Struct params expand to their canonical tuple form
             // `(t1,t2,...)` — same policy as the Task #181 inference path.
             let name = other.rsplit('.').next().unwrap_or(other);
+            if ctx.is_contract_type_name(name) {
+                return "address".to_string();
+            }
+            if let Some(alias) = ctx
+                .value_types
+                .get(other)
+                .or_else(|| ctx.value_types.get(name))
+            {
+                return value_type_canonical_abi(alias);
+            }
             if let Some(struct_ty) = resolve_struct_type_by_name(ctx, name) {
                 return value_type_canonical_abi(&struct_ty);
             }
@@ -247,6 +257,8 @@ pub(crate) fn revert_error_arg_types(
 ///
 /// Signature form: `Name(t1,t2,...)` per Solidity's ABI spec.
 pub(crate) fn revert_error_selector(name: &str, arg_types: &[String]) -> [u8; 4] {
+    // The qualifier is for lookup only. It is never part of the ABI hash.
+    let name = name.rsplit('.').next().unwrap_or(name);
     let signature = format!("{}({})", name, arg_types.join(","));
     let mut hasher = Keccak256::new();
     hasher.update(signature.as_bytes());
@@ -374,8 +386,8 @@ pub(crate) fn lower_revert_statement(
     if let Some(path) = ident {
         let name = path
             .identifiers
-            .last()
-            .map(|id| id.name.clone())
+            .split_last()
+            .map(|(id, prefix)| ctx.error_key(id, prefix.last().map(|owner| owner.name.as_str())))
             .unwrap_or_default();
 
         // Task #27 (compiler slice) — emit the EVM-canonical revert payload
@@ -539,8 +551,8 @@ pub(crate) fn lower_revert_named_args(
     if let Some(path) = ident {
         let name = path
             .identifiers
-            .last()
-            .map(|id| id.name.clone())
+            .split_last()
+            .map(|(id, prefix)| ctx.error_key(id, prefix.last().map(|owner| owner.name.as_str())))
             .unwrap_or_default();
 
         // Task #27 (compiler slice) — named-args form mirrors the positional

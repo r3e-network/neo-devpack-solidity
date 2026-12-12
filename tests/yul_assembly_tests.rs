@@ -620,3 +620,89 @@ fn library_merging_keeps_file_constants_and_storage_separate() {
         assert_eq!(num_bigint::BigUint::from_bytes_le(&data), expected.into());
     }
 }
+
+#[test]
+fn library_error_selectors_and_reverts_keep_the_declared_abi() {
+    use sha3::{Digest, Keccak256};
+    let source = r#"pragma solidity ^0.8.24;
+        library First {
+            error Problem(uint8 code);
+            function first() internal pure returns(bytes4) { return Problem.selector; }
+            function fail() internal pure { revert Problem(9); }
+        }
+        library Second {
+            error Problem(address who, bytes4 operation, bytes reason, bytes details);
+            function second() internal pure returns(bytes4) { return Problem.selector; }
+        }
+        contract C {
+            error Problem(uint256 code);
+            function selectors() external pure returns(bool) {
+                return First.first() == First.Problem.selector &&
+                    Second.second() == Second.Problem.selector &&
+                    First.Problem.selector == bytes4(keccak256("Problem(uint8)")) &&
+                    Second.Problem.selector == bytes4(keccak256("Problem(address,bytes4,bytes,bytes)")) &&
+                    Problem.selector == bytes4(keccak256("Problem(uint256)"));
+            }
+            function failFirst() external pure { First.fail(); }
+            function failQualified() external pure { revert First.Problem(9); }
+        }"#;
+    let (success, result, err) = compile_and_run(source, "selectors", &[]);
+    assert!(success, "{err:?}");
+    assert_eq!(result.first(), Some(&1));
+    for method in ["failFirst", "failQualified"] {
+        let (success, result, _) = compile_and_run(source, method, &[]);
+        assert!(!success);
+        assert_eq!(
+            result.get(..4),
+            Some(&Keccak256::digest(b"Problem(uint8)")[..4])
+        );
+        assert_eq!(result.len(), 36);
+        assert_eq!(result.last(), Some(&9));
+    }
+}
+
+#[test]
+fn raw_boolean_return_slices_preserve_non_word_lengths() {
+    let source = r#"pragma solidity ^0.8.24;
+        contract C {
+            function raw(uint256 length) external pure returns(bool) {
+                assembly { mstore(0, not(0)) mstore(32, 1) return(0, length) }
+            }
+        }"#;
+    let mut expected = vec![255; 32];
+    expected.extend([0; 31]);
+    expected.push(1);
+    for length in [0u8, 1, 31, 33, 64] {
+        let (success, raw, exception) =
+            compile_and_run(source, "raw", &[StackItem::Integer(length.into())]);
+        assert!(success, "{exception:?}");
+        assert_eq!(raw, expected[..length as usize], "length {length}");
+    }
+}
+
+#[test]
+fn unrecognized_token_frames_are_not_dispatched_as_transfers() {
+    let src = r#"pragma solidity ^0.8.24;
+        contract C {
+            function run(address token, address to, uint256 amount) external returns(bool ok) {
+                bytes memory data = abi.encodeWithSelector(0xa9059cbb, to, amount);
+                assembly { ok := call(gas(), token, 0, add(data,32), mload(data), 0, 32) }
+            }
+        }"#;
+    let skipped = |s: &str| {
+        compile_contracts(s, false, 2).unwrap()[0]
+            .warnings
+            .iter()
+            .any(|w| w.message.contains("compiled as no-op"))
+    };
+    assert!(!skipped(src));
+    for changed in [
+        src.replace("0xa9059cbb", "0xa9059cbc"),
+        src.replace("add(data,32)", "add(data,31)"),
+        src.replace("token, 0,", "token, 1,"),
+        src.replace("to, amount);", "amount, to);"),
+        src.replace("mload(data)", "mload(0x40)"),
+    ] {
+        assert!(skipped(&changed), "{changed}");
+    }
+}

@@ -33,6 +33,19 @@ pub(crate) fn emit_native_contract_call(
         if let Ok(params) = u16::try_from(arg_count) {
             if !method.starts_with('_') && method.len() <= crate::neo::MAX_TOKEN_METHOD_LENGTH {
                 if let Some(has_return_value) = native_method_has_return_value(contract, method) {
+                    // The IR pushes arguments in source order. CALLT takes
+                    // argument zero from the top of the stack, unlike the
+                    // PACK/REVERSEITEMS sequence used by Contract.Call.
+                    match arg_count {
+                        0 | 1 => {}
+                        2 => bytecode.push(OpCode::SWAP.byte()),
+                        3 => bytecode.push(OpCode::REVERSE3.byte()),
+                        4 => bytecode.push(OpCode::REVERSE4.byte()),
+                        _ => {
+                            push_integer_bigint(bytecode, &BigInt::from(arg_count));
+                            bytecode.push(OpCode::REVERSEN.byte());
+                        }
+                    }
                     bytecode.push(OpCode::CALLT.byte());
                     let position = bytecode.len();
                     bytecode.extend_from_slice(&[0, 0]); // token index placeholder

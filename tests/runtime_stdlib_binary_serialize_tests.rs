@@ -39,7 +39,7 @@ const STDLIB_HASH: [u8; 20] = [
 
 fn build_callt_script(args: &[Vec<u8>]) -> Vec<u8> {
     let mut script = Vec::with_capacity(8 + args.iter().map(|a| 2 + a.len()).sum::<usize>());
-    for arg in args {
+    for arg in args.iter().rev() {
         debug_assert!(arg.len() <= 255, "PUSHDATA1 max length is 255");
         script.push(0x0C); // PUSHDATA1
         script.push(arg.len() as u8);

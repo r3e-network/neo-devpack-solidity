@@ -35,12 +35,14 @@ The compiler analyzes your contract's public method signatures and events to aut
 | ----------- | ------------------------------------------ |
 | Trigger     | `tokenUri` OR `royaltyInfo` method present |
 
-## NEP-26 Detection (Contract Upgrade)
+## NEP-26 and NEP-27 receiver detection
 
-| Requirement      | Detail                                            |
-| ---------------- | ------------------------------------------------- |
-| Required methods | Both `update` AND `destroy`                       |
-| Near-miss        | Info diagnostic if only one of the two is present |
+The compiler checks the case-sensitive callback name, parameter types, mutability and return type. A compatible receiver is public or external, can change state, takes an address and integer amount, and returns no value.
+
+- NEP-26 uses `onNEP11Payment` with a dynamic byte or string token ID followed by the data argument.
+- NEP-27 uses `onNEP17Payment` with the data argument directly after the amount.
+
+The final dynamic `bytes` parameter becomes `Any` in the Neo manifest. An automatically generated callback for `receive()` already uses `Any`. See [token callbacks](../../mapping/calls-and-assets.md#token-callbacks) for the NFT deployment check.
 
 ::: tip
 The compiler emits diagnostics when your contract almost matches a standard. Check compiler output for `[warning][NEP-17]` or `[info][NEP-26]` messages to catch missing methods before deployment.

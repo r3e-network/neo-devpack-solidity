@@ -171,3 +171,43 @@ fn lifecycle_and_callback_manifest_advertises_additional_neps() {
         );
     }
 }
+
+#[test]
+fn nep27_projects_only_the_receiver_payload_to_any() {
+    for (signature, expected, declared) in [
+        ("onNEP17Payment(address, uint256, bytes calldata) external", "Any", true),
+        ("other(address, uint256, bytes calldata) external", "ByteArray", false),
+        ("onNEP17Payment(uint256, uint256, bytes calldata) external", "ByteArray", false),
+        ("onNEP17Payment(address, uint256, bytes calldata) external view", "ByteArray", false),
+        ("onNEP17Payment(address, uint256, bytes32) external", "Hash256", false),
+    ] {
+        let source = format!("pragma solidity ^0.8.24; contract R {{ function {signature} {{}} }}");
+        let artifacts = compile_contracts(&source, false, 2).expect("receiver compilation");
+        let manifest = &artifacts[0].manifest;
+        let method = &manifest["abi"]["methods"][0];
+        assert_eq!(method["parameters"][2]["type"], expected, "{signature}");
+        assert_eq!(manifest["supportedstandards"].as_array().unwrap().iter().any(|s| s == "NEP-27"), declared, "{signature}");
+    }
+}
+
+#[test]
+fn nep26_preserves_token_id_representation() {
+    for (ty, expected, declared) in [
+        ("bytes calldata", "ByteArray", true),
+        ("string calldata", "String", true),
+        ("uint256", "Integer", false),
+    ] {
+        let source = format!(
+            "pragma solidity ^0.8.24; contract R {{
+                function onNEP11Payment(address, uint256, {ty}, bytes calldata) external {{}}
+            }}"
+        );
+        let artifacts = compile_contracts(&source, false, 2).expect("receiver compilation");
+        let manifest = &artifacts[0].manifest;
+        let params = &manifest["abi"]["methods"][0]["parameters"];
+        assert_eq!(params[2]["type"], expected, "{ty}");
+        assert_eq!(params[3]["type"], if declared { "Any" } else { "ByteArray" });
+        let standards = manifest["supportedstandards"].as_array().unwrap();
+        assert_eq!(standards.iter().any(|s| s == "NEP-26"), declared, "{ty}");
+    }
+}

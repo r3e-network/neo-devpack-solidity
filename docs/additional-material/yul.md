@@ -49,6 +49,14 @@ Assigning a calldata slice's `.offset` and `.length` together in either order le
 
 The compiler recognizes a free-memory pointer loaded from `0x40`, followed by a declared interface selector and up to three contiguous address or uint256 ABI words. For the zero-value CALL pattern used by GPv2SafeERC20, the output buffer is empty and the failure branch copies and reverts with the full return data. The next internal helper can inspect the actual result, including a false word or an empty response. The declared interface must match the receiver. Arbitrary payloads, memory layouts and partial error forwarding are outside this pattern.
 
+## Token transfers and return data
+
+The [Safe fixture](../../tests/fixtures/solidity_compat/SafeWords.sol) uses a literal four-byte selector in `abi.encodeWithSelector`. The [Uniswap V4 fixture](../../tests/fixtures/solidity_compat/CurrencyWords.sol) builds a selector and contiguous words at the free memory pointer. The compiler resolves compatible declarations and recognizes the ERC-20 selector `0xa9059cbb` for `transfer(address,uint256)`. This invokes the two-argument method on the target. A native NEP-17 token expects four arguments and needs a separate adapter.
+
+For the recognized scratch layout, the compiler performs the right-hand CALL once before testing the new return data on the left of `and`. A scalar Yul return of exactly 32 bytes can be decoded as a word. Empty, short and longer slices retain their byte length. Blocks that copy a previous response get extra scratch space for that response and its ABI wrapper. The Uniswap probe compares the complete `WrappedError(address,bytes4,bytes,bytes)` encoding.
+
+The pattern `call(gas(), to, amount, 0, 0, 0, 0)` with address and uint256 parameters sends native GAS in its smallest units. It can trigger Neo payment callbacks. The compiler warns about this change of units and about Safe's gas reserve, since subtracting a constant from EVM gas has no equivalent in a Neo contract call. Test the funding and callback behavior on a local chain before using this path.
+
 ## Checking a port
 
 Use `--json-warnings` to inspect compiler diagnostics. A warning containing `inline assembly block compiled as no-op` means the entire block was skipped, including any supported operations it contained. An unsupported operation inside a reachable helper also triggers this fallback. Uncalled helper bodies are omitted.

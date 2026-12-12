@@ -116,7 +116,7 @@ impl ExecutionContext {
                 for _ in 0..arg_count {
                     args.push(self.pop_stack()?);
                 }
-                args.reverse();
+                // Neo CALLT pops argument zero first. Keep the pop order.
 
                 // Wave-#14 Finding #5 — CALLT's flat 512 base allowed
                 // attackers to hash arbitrary-length inputs (sha256,

@@ -20,7 +20,7 @@ Use a new directory for the first run. Omit `--prepare` to reuse it offline.
 
 ```sh
 cargo build --release --locked --bin neo-solc
-python scripts/check_famous_dependencies.py target/release/neo-solc target/famous-cache --prepare --min-passed 91 --min-nef-fit 91 --min-tx-fit 89 --min-script-fit 88 --max-skipped-assembly 24 --fail-on-runtime-trap > target/famous-check.json
+python scripts/check_famous_dependencies.py target/release/neo-solc target/famous-cache --prepare --min-passed 91 --min-nef-fit 91 --min-tx-fit 89 --min-script-fit 88 --max-skipped-assembly 23 --fail-on-runtime-trap > target/famous-check.json
 ```
 
 The script checks the SHA-256 digests of the package tarballs listed in
@@ -54,7 +54,7 @@ warnings. These report unsupported call paths or assembly in the compilation
 including imported sources, even when the path is never executed.
 Keep its results separate from the vendored-only smoke test.
 
-The two compilation modes currently report skipped assembly in 24 entries and low-level call traps in 24 entries. Nine entries appear in both groups. The check covers imported code too. Use `--max-skipped-assembly 24` to enforce the entry count and `--baseline PATH --fail-on-new-skipped-assembly` to detect new skipped functions in entries that both compilers produced.
+The two compilation modes currently report skipped assembly in 23 entries and low-level call traps in 24 entries. Eight entries appear in both groups. The check covers imported code too. Use `--max-skipped-assembly 23` to enforce the entry count and `--baseline PATH --fail-on-new-skipped-assembly` to detect new skipped functions in entries that both compilers produced.
 
 ## Reference checks for library behavior
 
@@ -68,7 +68,15 @@ NEO_SOLC="$PWD/target/release/neo-solc" NEO_SOL_FAMOUS_INSTALL_DIR="$PWD/target/
 
 The probes import the original Uniswap V4 tick routines and periphery calldata decoder, Aave initializer and GPv2 token library. The two engines check the same signed arithmetic vectors, constructor-only repeated initialization, and token responses including false, revert and empty data. Each engine measures its own deployed image length.
 
-The 21 cases in `router_cases.json` cover action and parameter lengths, nested byte slices, cursor loops, padded copies and malformed encodings. Each row gives a method, hex input and expected integer. A null result expects a revert with selector `0x3b99b53d`. The Neo test catches the payload in Solidity to compare the raw bytes. `V4Router` now has no skipped assembly in the scan. `PositionManager` still skips assembly in `transfer`. These probes exercise the decoder independently of a full swap.
+The eight rows of `token_cases.json` check the original Safe `SecuredTokenTransfer` and Uniswap V4 `CurrencyLibrary` against the same token responses. Safe accepts an empty result or one nonzero 32-byte word. Uniswap also accepts empty data, but otherwise requires a first word equal to one and permits trailing data. The test compares the complete ERC-7751 wrapped error, substituting each VM's deployed address. The Neo Express run also checks unfunded and funded native GAS calls and measures the recipient's balance change. `NativeWords.sol` separately checks the argument order of two-, three- and four-argument StdLib calls with `--callt`.
+
+To repeat the transfer, NFT callback and StdLib checks at all four optimization levels with and without CALLT, run the following from the repository root with Neo Express on the path. The script creates eight temporary chains and performs 168 read-only invocations. Two self-call fixtures check NEP-26 metadata and round-trip the text ID `xyz` and binary ID `0xff0080` without an NFT issuer. Its JSON output lists the number of checks by contract and compiler setting.
+
+```sh
+python scripts/check_famous_deployments.py target/release/neo-solc target/famous-cache --transfer-matrix
+```
+
+The 21 cases in `router_cases.json` cover action and parameter lengths, nested byte slices, cursor loops, padded copies and malformed encodings. Each row gives a method, hex input and expected integer. A null result expects a revert with selector `0x3b99b53d`. The Neo test catches the payload in Solidity to compare the raw bytes. `V4Router` now has no skipped assembly in the scan. `PositionManager` now lowers `transfer` but still has a low-level call trap elsewhere. These probes exercise the decoder independently of a full swap.
 
 The self-contained `LibraryScopes.sol` probe checks six results from two libraries and a host that use the same constant names. It includes Yul reads, derived constants, shadowing by parameters and locals, and indexing fixed bytes in both Solidity and Yul. The Rust tests also reverse the order of the two libraries at optimization levels 0 through 3.
 

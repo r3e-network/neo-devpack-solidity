@@ -3,6 +3,7 @@ use super::*;
 pub(crate) fn analyze_contract_calls(
     function: &ir::Function,
     ir_module: &ir::Module,
+    stateful: &BTreeSet<String>,
 ) -> Vec<ContractCallRequirement> {
     const MAX_STATE_VARIANTS: usize = 16;
 
@@ -131,21 +132,22 @@ pub(crate) fn analyze_contract_calls(
 
                 match (contracts, methods) {
                     (Some(contract_options), Some(method_options)) => {
-                        let mut emitted = false;
                         for contract in contract_options {
                             for method in &method_options {
-                                if contract.is_none() {
+                                // Neo checks non-safe self calls too. The deployment
+                                // hash is unknown here, so restrict the permission
+                                // to the resolved ABI method. Never grant all
+                                // methods just because the receiver is `this`.
+                                if contract.is_none()
+                                    && !method.as_ref().is_some_and(|name| stateful.contains(name))
+                                {
                                     continue;
                                 }
                                 requirements.push(ContractCallRequirement {
                                     contract: contract.clone(),
                                     method: method.clone(),
                                 });
-                                emitted = true;
                             }
-                        }
-                        if !emitted {
-                            // self-call only
                         }
                     }
                     (Some(contract_options), None) => {

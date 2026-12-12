@@ -24,12 +24,14 @@ contract behavior.
 
 ## Token Callbacks
 
-Neo token transfers into contracts use explicit callbacks:
+Declare a public or external callback with no return value. The compiler exposes the final dynamic `bytes` parameter as `Any` in the Neo manifest. Code that reads it as bytes needs a sender that supplies byte data.
 
 | Asset Flow | Callback |
 | --- | --- |
-| NEP-17 fungible token transfer | `onNEP17Payment(address from, uint256 amount, Any data)` |
-| NEP-11 NFT transfer | `onNEP11Payment(address from, uint256 amount, bytes32 tokenId, Any data)` |
+| NEP-17 fungible token transfer | `onNEP17Payment(address from, uint256 amount, bytes calldata data)` |
+| NEP-11 NFT transfer | `onNEP11Payment(address from, uint256 amount, bytes calldata tokenId, bytes calldata data)` |
+
+The NFT callback preserves a dynamic `bytes` ID as `ByteArray` and a `string` ID as `String`. Neo Express 3.10.1 checks for `String` when running `contract deploy`. For binary token IDs, use the generated deployment script on a local chain and test a non-UTF-8 ID. Changing arbitrary binary IDs to text may lose information.
 
 If a recipient contract does not implement the required callback for the token
 standard, the transfer should fail according to the standard implementation.

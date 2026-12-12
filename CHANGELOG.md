@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Lower the original Safe and Uniswap V4 transfer helpers, including literal ERC-20 selectors, typed address extensions, native GAS payments, and return data checks. Compare eight paired token cases with EthereumJS and Neo Express, including exact ERC-7751 errors.
+- Resolve library-qualified custom error signatures and preserve the length of non-word Yul returns. Include resolved method names in permissions for state-changing external calls to the same contract.
+- Fix native CALLT argument order in generated scripts and the local runtime. Hand-written scripts must place argument zero on top of the stack. Emit the NEP-26 and NEP-27 payload as Any for compatible Solidity receivers and skip automatic NEP-26/27 claims for malformed callbacks.
+
 - Lower relative Yul calldata cursors, bounded slices and zero-padded copies used by the original Uniswap V4 router decoder. Check 21 decoding cases against EthereumJS and Neo Express, including the raw revert selector. Compare another 272 EthereumJS outputs at all four optimization levels in Neo TestEngine.
 - Resolve merged library constants by their declaring scope in Solidity and inline Yul. Keep original names in metadata and prevent caller locals from changing constant initializers. Rust struct literals for `ContractIR` and `SelectorRegistry` now include `loc` and `library_scopes`, respectively.
 

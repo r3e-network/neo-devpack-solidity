@@ -84,7 +84,12 @@ fn lower_block(
         return ok;
     }
     let mut body = block.statements.as_slice();
-    if let Some(rest) = word_call::prefix(body, &mut state, ctx, instructions) {
+    if let Some(ok) = transfer::scratch(body, &mut state, ctx, instructions) {
+        if !ok {
+            return false;
+        }
+        body = &[];
+    } else if let Some(rest) = word_call::prefix(body, &mut state, ctx, instructions) {
         body = rest;
     } else if let Some(rest) = static_call::prefix(body, &mut state, ctx, instructions) {
         body = rest;
@@ -104,26 +109,38 @@ fn lower_block(
             }
             return true;
         }
-        instructions.splice(
-            snapshot..snapshot,
-            [
-                Instruction::PushLiteral(LiteralValue::Integer(BigInt::from(
-                    if state.wide_scratch {
-                        320
-                    } else {
-                        YUL_MEMORY_BYTES
-                    },
-                ))),
-                Instruction::NewBuffer,
-                // Solidity initializes the 32-byte free memory word at
-                // 0x40 to 0x80. The scratch buffer starts zero-filled.
-                Instruction::Dup,
-                Instruction::PushLiteral(LiteralValue::int(0x5f)),
-                Instruction::PushLiteral(LiteralValue::int(0x80)),
-                Instruction::ArraySet,
-                Instruction::StoreLocal(mem_local),
-            ],
-        );
+        // Error wrappers copy the previous call's return data after their
+        // static header and may append an ABI-padded context word. Size the
+        // scratch area from the actual return buffer at block entry.
+        let mut prelude = if state.copies_return_data {
+            vec![
+                Instruction::LoadReturnData,
+                Instruction::GetSize,
+                // 0x80 free pointer + 4-byte selector + up to eight ABI
+                // words and the padding for the copied payload.
+                Instruction::PushLiteral(LiteralValue::int(0x80 + 4 + 8 * 32 + 31)),
+                Instruction::BinaryOp(BinaryOperator::Add),
+            ]
+        } else {
+            vec![Instruction::PushLiteral(LiteralValue::Integer(
+                BigInt::from(if state.wide_scratch {
+                    320
+                } else {
+                    YUL_MEMORY_BYTES
+                }),
+            ))]
+        };
+        prelude.extend([
+            Instruction::NewBuffer,
+            // Solidity initializes the 32-byte free memory word at
+            // 0x40 to 0x80. The scratch buffer starts zero-filled.
+            Instruction::Dup,
+            Instruction::PushLiteral(LiteralValue::int(0x5f)),
+            Instruction::PushLiteral(LiteralValue::int(0x80)),
+            Instruction::ArraySet,
+            Instruction::StoreLocal(mem_local),
+        ]);
+        instructions.splice(snapshot..snapshot, prelude);
     }
     true
 }
@@ -144,6 +161,7 @@ pub(crate) struct YulLoweringState {
     memory_local: Option<usize>,
     uses_memory: bool,
     wide_scratch: bool,
+    copies_return_data: bool,
     yul_locals: std::collections::HashMap<String, usize>,
     /// Slots holding offsets into a particular calldata byte string.
     calldata_pointers: std::collections::HashMap<usize, Instruction>,
@@ -162,6 +180,7 @@ impl YulLoweringState {
             memory_local: None,
             uses_memory: false,
             wide_scratch: false,
+            copies_return_data: false,
             yul_locals: std::collections::HashMap::new(),
             address_slots: std::collections::HashSet::new(),
             calldata_pointers: std::collections::HashMap::new(),
@@ -215,10 +234,10 @@ fn lower_two_arg_yul_call(
     if call.arguments.len() != 2 {
         return false;
     }
-    if !lower_yul_expression(&call.arguments[0], state, ctx, instructions) {
+    if !opcodes::numeric_operand(&call.arguments[0], state, ctx, instructions) {
         return false;
     }
-    if !lower_yul_expression(&call.arguments[1], state, ctx, instructions) {
+    if !opcodes::numeric_operand(&call.arguments[1], state, ctx, instructions) {
         return false;
     }
     instructions.push(Instruction::BinaryOp(op_for(&call.id.name)));
@@ -245,6 +264,7 @@ mod slots;
 mod static_call;
 mod views;
 pub(crate) use views::*;
+mod transfer;
 mod word_call;
 pub(crate) use opcodes::*;
 

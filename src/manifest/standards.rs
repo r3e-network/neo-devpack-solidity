@@ -23,6 +23,32 @@ pub(crate) struct StandardsDetectionResult {
     pub(crate) diagnostics: Vec<StandardsDiagnostic>,
 }
 
+// The Neo callback accepts arbitrary data. Solidity receiver implementations
+// conventionally declare dynamic bytes, while a synthetic receive() uses Any.
+pub(super) fn payment_payload_index(method: &FunctionMetadata) -> Option<usize> {
+    let (from, amount, data) = match (method.name.as_str(), method.parameters.as_slice()) {
+        ("onNEP17Payment", [from, amount, data]) => (from, amount, data),
+        // Keep the declared token ID representation. Binary IDs need not
+        // be UTF-8, even though some Neo Express versions expect String.
+        ("onNEP11Payment", [from, amount, token, data])
+            if matches!(
+                token.neo_type,
+                Some(NeoType::ByteArray { fixed_len: None } | NeoType::String)
+            ) =>
+        {
+            (from, amount, data)
+        }
+        _ => return None,
+    };
+    (method.return_parameters.is_empty()
+        && !method.state_mutability.is_safe()
+        && matches!(from.neo_type, Some(NeoType::Address))
+        && matches!(amount.neo_type, Some(NeoType::Integer { .. }))
+        && (matches!(data.neo_type, Some(NeoType::ByteArray { fixed_len: None }))
+            || (matches!(data.neo_type, Some(NeoType::Any)) && data.ty == "Any")))
+        .then_some(method.parameters.len() - 1)
+}
+
 pub(crate) fn detect_supported_standards(
     methods: &[FunctionMetadata],
     events: &[EventMetadata],
@@ -226,7 +252,7 @@ pub(crate) fn detect_supported_standards(
     let nep11_payment_methods = methods_named(&public_methods, "onNEP11Payment");
     if nep11_payment_methods
         .iter()
-        .any(|method| method.parameters.len() == 4)
+        .any(|method| payment_payload_index(method) == Some(3))
     {
         standards.push("NEP-26".to_string());
     } else if !nep11_payment_methods.is_empty() {
@@ -243,7 +269,7 @@ pub(crate) fn detect_supported_standards(
     let nep17_payment_methods = methods_named(&public_methods, "onNEP17Payment");
     if nep17_payment_methods
         .iter()
-        .any(|method| method.parameters.len() == 3)
+        .any(|method| payment_payload_index(method) == Some(2))
     {
         standards.push("NEP-27".to_string());
     } else if !nep17_payment_methods.is_empty() {

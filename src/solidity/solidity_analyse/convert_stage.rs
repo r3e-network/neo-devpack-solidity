@@ -275,6 +275,14 @@ pub(crate) fn convert_all_contracts(
                 flattened
                     .state_variables
                     .extend(lib.state_variables.clone());
+                // Library-local errors can have names shared by the host
+                // and other libraries, with different ABI parameters.
+                flattened
+                    .errors
+                    .extend(lib.errors.iter().cloned().map(|mut error| {
+                        error.name = format!("{}.{}", lib.name, error.name);
+                        error
+                    }));
                 flattened.structs.extend(lib.structs.clone());
                 flattened.enums.extend(lib.enums.clone());
                 // Carry the library's OWN event declarations so an inlined

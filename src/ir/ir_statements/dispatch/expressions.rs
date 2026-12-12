@@ -65,8 +65,8 @@ pub(crate) fn lower_variable_definition_statement(
             let slot = ctx.allocate_local(ident.name.clone(), inferred_type.clone());
 
             if let Expression::Variable(id) | Expression::MemberAccess(_, _, id) = &decl.ty {
-                if ctx.is_contract_type_name(&id.name) {
-                    ctx.local_contracts.insert(slot, id.name.clone());
+                if ctx.is_address_owner(&id.name) {
+                    ctx.local_address_owners.insert(slot, id.name.clone());
                 }
             }
 
@@ -180,6 +180,9 @@ pub(crate) fn lower_variable_definition_statement(
                                 }
                                 instructions.push(Instruction::StoreLocal(slot));
                                 ctx.clear_call_data_local(slot);
+                                if let Some(payload) = literal_payload(initializer, ctx) {
+                                    ctx.literal_payloads.insert(slot, payload);
+                                }
                             }
                         }
                         Err(message) => {

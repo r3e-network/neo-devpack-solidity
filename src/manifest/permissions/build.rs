@@ -2,16 +2,29 @@ use super::*;
 
 pub(crate) fn collect_contract_call_permissions(
     ir_module: &ir::Module,
+    metadata: &ContractMetadata,
 ) -> (BTreeMap<String, PermissionMethods>, bool) {
     let mut needs_wildcard = false;
     let mut contract_methods: BTreeMap<String, PermissionMethods> = BTreeMap::new();
 
+    let exposed = metadata.methods.iter().filter(|method| {
+        !matches!(method.kind, FunctionKind::Constructor)
+            && matches!(
+                method.visibility,
+                VisibilityKind::Public | VisibilityKind::External
+            )
+    });
+    let abi_name = crate::manifest::manifest_abi_method_name_fn(exposed.clone());
+    let stateful: BTreeSet<_> = exposed
+        .filter(|method| !method.state_mutability.is_safe())
+        .map(abi_name)
+        .collect();
     for function in &ir_module.functions {
         if needs_wildcard {
             break;
         }
 
-        for req in analyze_contract_calls(function, ir_module) {
+        for req in analyze_contract_calls(function, ir_module, &stateful) {
             let contract = req.contract.unwrap_or_else(|| "*".to_string());
             let methods = if let Some(method) = req.method {
                 let mut set = std::collections::BTreeSet::new();
@@ -56,7 +69,7 @@ pub(crate) fn infer_permissions(
     // - Wildcard permissions only when the contract performs fully dynamic
     //   contract calls (both target + method unknown at compile time), because the
     //   destination can be user-controlled.
-    let (contract_methods, needs_wildcard) = collect_contract_call_permissions(ir_module);
+    let (contract_methods, needs_wildcard) = collect_contract_call_permissions(ir_module, metadata);
     let mut native_methods = collect_native_permissions(ir_module);
 
     // S6 follow-up — merge the bytecode-level scan. This catches native calls

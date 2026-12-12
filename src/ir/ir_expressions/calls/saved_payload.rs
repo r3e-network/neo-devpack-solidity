@@ -244,3 +244,65 @@ pub(crate) fn bind_call_data(
     let output = low_level_output(expr, &method, inputs.len(), ctx);
     ctx.call_data_locals.insert(slot, (args, method, output));
 }
+
+/// A raw selector has no receiver type. Only accept known, unambiguous
+/// word layouts. A Solidity library can use the ERC-20 selector without
+/// importing an interface, as in Safe's SecuredTokenTransfer.
+pub(crate) fn literal_word_method(
+    key: [u8; 4],
+    ctx: &LoweringContext,
+) -> Option<crate::solidity::ExternalMethod> {
+    let mut resolved = (key == [0xa9, 0x05, 0x9c, 0xbb]).then(|| crate::solidity::ExternalMethod {
+        name: "transfer".into(),
+        inputs: vec!["address".into(), "uint256".into()],
+        output: Some(crate::type_system::NeoType::Boolean),
+    });
+    for ((_, selector), entry) in &ctx.selector_registry.external_methods {
+        if *selector == key {
+            let method = entry.as_ref()?;
+            if resolved.as_ref().is_some_and(|other| other != method) {
+                return None;
+            }
+            resolved = Some(method.clone());
+        }
+    }
+    let method = resolved?;
+    (method.output == Some(crate::type_system::NeoType::Boolean)
+        && (1..=3).contains(&method.inputs.len())
+        && method
+            .inputs
+            .iter()
+            .all(|ty| matches!(ty.as_str(), "address" | "uint256")))
+    .then_some(method)
+}
+
+pub(crate) fn literal_payload(
+    expr: &Expression,
+    ctx: &LoweringContext,
+) -> Option<([u8; 4], crate::solidity::ExternalMethod)> {
+    let Expression::FunctionCall(_, function, args) = expr else {
+        return None;
+    };
+    let Expression::MemberAccess(_, base, member) = function.as_ref() else {
+        return None;
+    };
+    if member.name != "encodeWithSelector"
+        || !matches!(base.as_ref(), Expression::Variable(id) if id.name == "abi")
+    {
+        return None;
+    }
+    let (selector, values) = args.split_first()?;
+    let key = fixed_len_bytes_be_from_hex_number(selector, 4)?
+        .try_into()
+        .ok()?;
+    let method = literal_word_method(key, ctx)?;
+    if values.len() != method.inputs.len()
+        || values
+            .iter()
+            .zip(&method.inputs)
+            .any(|(arg, ty)| infer_type_from_expression(arg, ctx) != forwarded_type(ty))
+    {
+        return None;
+    }
+    Some((key, method))
+}

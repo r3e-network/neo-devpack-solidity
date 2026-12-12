@@ -42,7 +42,7 @@ fn target(
     ctx.param_index_map.get(name).copied()
 }
 
-fn masked_address(expr: &Expr) -> Option<&str> {
+pub(super) fn masked_address(expr: &Expr) -> Option<&str> {
     let [addr, mask] = args(expr, "and")? else {
         return None;
     };
@@ -151,7 +151,7 @@ pub(super) fn prefix<'a>(
     };
     let capacity = if allocated { 0 } else { 32 };
     let receiver = target(call, capacity, state, ctx)?;
-    if ctx.param_contracts.get(&receiver)? != owner
+    if ctx.param_address_owners.get(&receiver)? != owner
         || (allocated && variable(&call[3]) != Some(ptr))
         || (!allocated && !number(&call[3], 0))
         || !number(&call[4], 4 + 32 * writes.len() as u64)
@@ -269,7 +269,7 @@ pub(super) fn encoded(
         return None;
     }
     let data = *ctx.param_index_map.get(data)?;
-    let owner = ctx.param_contracts.get(&receiver)?;
+    let owner = ctx.param_address_owners.get(&receiver)?;
     let mut methods: Vec<_> = ctx
         .selector_registry
         .external_methods
@@ -290,8 +290,69 @@ pub(super) fn encoded(
             read_only: false,
             amount: None,
         },
-        data,
+        LoadParameter(data),
         methods,
+        state,
+        ctx,
+        out,
+    )
+}
+
+/// Safe and other libraries call an adjacent selector-prefixed bytes local.
+/// Decode the actual bytes, including selector and padding checks, so a
+/// modified buffer cannot silently dispatch with stale argument values.
+pub(super) fn saved(
+    call: &[Expr],
+    state: &mut YulLoweringState,
+    ctx: &mut LoweringContext,
+    out: &mut Vec<Instruction>,
+) -> Option<()> {
+    let [gas, addr, amount, start, len, dest, capacity] = call else {
+        return None;
+    };
+    let name = variable(addr)?;
+    let data = variable(offset(start, 32)?)?;
+    let [object] = args(len, "mload")? else {
+        return None;
+    };
+    let slot = ctx.resolve_local(data)?;
+    let receiver = *ctx.param_index_map.get(name)?;
+    if ctx.is_safe
+        || state.yul_locals.contains_key(data)
+        || state.yul_locals.contains_key(name)
+        || !number(amount, 0)
+        || !number(dest, 0)
+        || !number(capacity, 32)
+        || ctx.parameter_type(name)? != &ValueType::Address
+        || variable(object)? != data
+        || !matches!(out.last(), Some(StoreLocal(stored)) if *stored == slot)
+    {
+        return None;
+    }
+    let (key, method) = ctx.literal_payloads.get(&slot)?.clone();
+    if !matches!(args(gas, "gas"), Some([])) {
+        let [available, reserve] = args(gas, "sub")? else {
+            return None;
+        };
+        if !args(available, "gas")?.is_empty()
+            || !matches!(reserve, Expr::NumberLiteral(_, _, exp, _) if exp.is_empty())
+        {
+            return None;
+        }
+        ctx.record_warning_with_suggestion(
+            "Yul CALL uses Neo invocation gas. The requested EVM gas reserve is not enforced.",
+            "Account for the full Neo invocation when budgeting gas.",
+        );
+    }
+    super::forwarded::dispatch(
+        super::forwarded::Frame {
+            receiver,
+            capacity: 32,
+            read_only: false,
+            amount: None,
+        },
+        LoadLocal(slot),
+        vec![(key, method)],
         state,
         ctx,
         out,

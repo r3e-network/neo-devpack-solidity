@@ -3,6 +3,7 @@
 
 import argparse
 import base64
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -16,7 +17,60 @@ def text_arg(s):
     return base64.b64encode(s.encode()).decode()
 
 
-def verify(compiler, modules, work):
+def transfer_probes(compiler, includes, work, run, xp, config):
+    level, callt = config
+    fixtures = Path(__file__).resolve().parents[1] / "tests/fixtures/solidity_compat"
+    cases = json.loads((fixtures / "token_cases.json").read_text(encoding="utf-8"))
+    invoke = work / "read.neo-invoke.json"
+    results = []
+    receivers = {"ReceiverEchoString": b"xyz", "ReceiverEchoByteArray": bytes.fromhex("ff0080")}
+    for name in ("CurrencyWords", "SafeWords", "NativeWords", *receivers):
+        prefix = work / name
+        run(compiler, fixtures / f"{name}.sol", *(v for inc in includes for v in ("-I", inc)),
+            *(["--callt"] if callt else []), "--contract", name, f"-O{level}", "--format", "deploy", "-o", prefix)
+        image = prefix.with_suffix(".nef")
+        address = xp("contract", "hash", image, "node1")
+        if name == "ReceiverEchoByteArray":
+            # Neo Express 3.10.1 prechecks tokenId as String in contract deploy.
+            # Use the normal deployment script to test arbitrary binary IDs.
+            xp("execute", "-j", "-a", "node1", prefix.with_suffix(".deploy.hex"))
+        else:
+            xp("contract", "deploy", image, "node1")
+        if name in receivers:
+            manifest = json.loads(prefix.with_suffix(".manifest.json").read_text(encoding="utf-8"))
+            callback = next(m for m in manifest["abi"]["methods"] if m["name"] == "onNEP11Payment")
+            types = [p["type"] for p in callback["parameters"]]
+            expected = ["Hash160", "Integer", name.removeprefix("ReceiverEcho"), "Any"]
+            if types != expected or "NEP-26" not in manifest["supportedstandards"]:
+                raise ValueError(f"{name} expected NEP-26 with {expected}, got {manifest}")
+            probes = [("probe", [], base64.b64encode(receivers[name]).decode())]
+        elif name == "NativeWords":
+            probes = [("two", [], 12345), ("three", [], 5), ("four", [], 5)]
+        else:
+            probes = []
+            for amount, safe, error in cases:
+                if name == "SafeWords":
+                    probes.append(("run", [amount], safe))
+                elif error:
+                    raw = bytes.fromhex(error.replace("{address}", address.removeprefix("0x")))
+                    probes.append(("wrapped", [amount], base64.b64encode(raw).decode()))
+                else:
+                    probes.append(("run", [amount], amount))
+
+        for method, args, expected in probes:
+            request = dict(contract=address, operation=method, args=args)
+            invoke.write_text(json.dumps(request), encoding="utf-8")
+            reply = json.loads(xp("contract", "invoke", "-r", "-j", invoke, "node1"))
+            types = {"Integer"} if isinstance(expected, int) else {"ByteString", "Buffer"}
+            stack = reply.get("stack", [])
+            if (reply["state"] != "HALT" or len(stack) != 1 or stack[0]["type"] not in types
+                    or stack[0]["value"] != str(expected)):
+                raise ValueError(f"{name}.{method}{args} at {config} expected {expected}, got {reply}")
+        results.append(dict(contract=name, optimization=level, callt=callt, checks=len(probes)))
+    return results
+
+
+def verify(compiler, modules, work, config=None):
     chain = work / "local.neo-express"
     invoke = work / "read.neo-invoke.json"
     includes = [modules, modules / "@uniswap/v4-core/lib", modules / "@uniswap/v4-periphery/lib"]
@@ -68,6 +122,8 @@ def verify(compiler, modules, work):
 
     run("neoxp", "create", "-o", chain)
     xp("transfer", "50000", "GAS", "genesis", "node1")
+    if config is not None:
+        return transfer_probes(compiler, includes, work, run, xp, config)
     aave = "@aave/core-v3/contracts/protocol/pool/"
     chainlink = "@chainlink/contracts/src/v0.8/"
     address = {"hash160": "0x" + bytes(range(1, 21)).hex()}
@@ -107,11 +163,23 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("compiler", type=Path)
     parser.add_argument("cache", type=Path)
+    parser.add_argument("--transfer-matrix", action="store_true",
+                        help="check Safe, Uniswap V4, NFT callback and StdLib probes across optimization and CALLT modes")
     args = parser.parse_args()
-    with tempfile.TemporaryDirectory(prefix="neo-solc-deploy-") as work:
-        results = verify(args.compiler.resolve(strict=True),
-                         (args.cache / "node_modules").resolve(strict=True), Path(work))
-        print(json.dumps(results, indent=2))
+    compiler = args.compiler.resolve(strict=True)
+    modules = (args.cache / "node_modules").resolve(strict=True)
+
+    def check(config):
+        with tempfile.TemporaryDirectory(prefix="neo-solc-deploy-") as work:
+            return verify(compiler, modules, Path(work), config)
+
+    if args.transfer_matrix:
+        configs = [(level, callt) for callt in (False, True) for level in range(4)]
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            results = [row for group in pool.map(check, configs) for row in group]
+    else:
+        results = check(None)
+    print(json.dumps(results, indent=2))
 
 
 if __name__ == "__main__":

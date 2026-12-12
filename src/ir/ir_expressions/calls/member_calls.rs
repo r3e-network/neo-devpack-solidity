@@ -222,9 +222,9 @@ pub(crate) fn try_lower_member_call(
             })
             && ctx.function_names.contains(&member.name)
             && ctx.neo_function_name(&member.name, args.len()).is_some();
-        // An interface-typed variable may have using-for extensions. Only
+        // Interfaces and address-backed values can have using-for extensions. Only
         // prefer a merged extension when the interface has no such member.
-        let interface_extension = ctx.contract_instance(inner).is_some_and(|owner| {
+        let interface_extension = ctx.address_owner(inner).is_some_and(|owner| {
             ctx.type_method_selectors(owner, &member.name).is_none()
                 && ctx.using_target_types.iter().any(|t| {
                     t.as_deref().is_none_or(|ty| {

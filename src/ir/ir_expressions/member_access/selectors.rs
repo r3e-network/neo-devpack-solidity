@@ -78,6 +78,19 @@ pub(crate) fn try_lower_selector_member_access(
                 return Some(false);
             }
 
+            let key = ctx.error_key(target_method, Some(&type_name));
+            if let Some(sig) = ctx.error_signature(&key) {
+                let args = sig
+                    .param_types
+                    .iter()
+                    .map(|ty| declared_error_param_canonical(ty, ctx))
+                    .collect::<Vec<_>>();
+                let selector = revert_error_selector(&target_method.name, &args);
+                instructions.push(Instruction::PushLiteral(LiteralValue::ByteArray(
+                    selector.to_vec(),
+                )));
+                return Some(true);
+            }
             // Compatibility fallback: custom errors and non-interface helper types
             // may expose `.selector` without being part of the function selector
             // registry. Use a deterministic best-effort selector hash.
@@ -138,7 +151,7 @@ pub(crate) fn try_lower_selector_member_access(
     // revert emits and than off-chain decoders expect.
     if let Expression::Variable(name) = inner {
         let declared_params: Option<Vec<String>> = ctx
-            .error_signature(&name.name)
+            .error_signature(&ctx.error_key(name, None))
             .map(|sig| sig.param_types.clone());
         if let Some(param_types) = declared_params {
             let canonical: Vec<String> = param_types

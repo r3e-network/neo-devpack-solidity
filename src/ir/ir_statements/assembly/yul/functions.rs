@@ -371,6 +371,7 @@ fn emit(binding: &Binding, outer: &mut YulLoweringState, parent: &mut LoweringCo
     }
     outer.uses_memory |= state.uses_memory;
     outer.wide_scratch |= state.wide_scratch;
+    outer.copies_return_data |= state.copies_return_data;
     parent.label_counter = ctx.label_counter;
     parent.warnings.append(&mut ctx.warnings);
     parent.errors.append(&mut ctx.errors);
