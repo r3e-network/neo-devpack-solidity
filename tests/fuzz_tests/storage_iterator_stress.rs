@@ -421,6 +421,36 @@ contract C {
 }
 "#;
 
+#[test]
+fn empty_refill_does_not_advance_past_the_final_entry() {
+    let arts = compile_contracts(SOURCE, false, 2).expect("compile iterator fixture");
+    let art = &arts[0];
+    for count in [49u8, 50, 51] {
+        let storage: BTreeMap<_, _> = (0..count).map(|n| (vec![n], vec![1])).collect();
+        let mut ops = vec![Op::Find(Vec::new())];
+        ops.extend(std::iter::repeat_n(Op::Next, count as usize + 2));
+        let mut rt = NeoRuntime::new(RuntimeConfig::default()).expect("iterator runtime");
+        let result = rt
+            .call_method(
+                &art.bytecode,
+                &art.tokens,
+                &art.manifest,
+                "runStateMachine",
+                &[
+                    StackItem::byte_array(encode_kv(&storage)),
+                    StackItem::byte_array(encode_ops(&ops)),
+                ],
+            )
+            .expect("run iterator fixture");
+        assert!(result.success, "{:?}", result.exception);
+        assert_eq!(
+            result.return_data,
+            model_trace(&storage, &ops),
+            "{count} keys"
+        );
+    }
+}
+
 proptest! {
     // Compiling and running the contract is expensive (~1-2s per case),
     // so cap the case count. Higher counts are available via the

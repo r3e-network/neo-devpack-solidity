@@ -79,6 +79,7 @@ mutants.out/
 # Test artifact source files
 BadLibrary.*
 LibraryExternalError.*
+!/examples/new/LibraryExternalError.sol
 
 # Archived files (Go implementation)
 /archive/

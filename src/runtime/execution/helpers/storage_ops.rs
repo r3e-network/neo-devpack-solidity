@@ -136,7 +136,9 @@ impl ExecutionContext {
         // Query the next page.
         let (new_entries, last_key) = self.query_storage_page(&cursor)?;
 
-        if !new_entries.is_empty() {
+        // Next must advance only when the refill actually supplied an item.
+        let has_next = !new_entries.is_empty();
+        if has_next {
             // Append to the iterator's entry buffer.
             if let Some(state) = self.iterators.get_mut(&id) {
                 state.entries.extend(new_entries);
@@ -150,7 +152,7 @@ impl ExecutionContext {
         if let Some(state) = self.iterators.get_mut(&id) {
             state.cursor = Some(cursor);
         }
-        Ok(true)
+        Ok(has_next)
     }
 
     /// Query the storage host for a single page of entries, using the cursor
