@@ -102,8 +102,10 @@ pub(crate) fn write_nef_file(
     path: &str,
     script: &[u8],
     tokens: &[neo_devpack_solidity::neo::MethodToken],
+    manifest: &serde_json::Value,
     source: &str,
     json_warnings: bool,
+    deploy_args: Option<&[serde_json::Value]>,
 ) -> Result<u32, String> {
     let (clamped, truncated) = clamp_nef_source_with_flag(source);
     if truncated {
@@ -112,14 +114,23 @@ pub(crate) fn write_nef_file(
     }
 
     let nef = build_nef_with_tokens(script, COMPILER_ID, clamped.as_ref(), tokens)?;
-    if let Some(message) = neo_devpack_solidity::neo::nef_size_warning(nef.len()) {
-        emit_warning(
-            &format!("{path}: {message}"),
-            None,
-            json_warnings,
-            Some("NEF_SIZE_LIMIT"),
-        );
-    }
+    let deployment = if let Some(args) = deploy_args {
+        Some(neo_devpack_solidity::neo::build_deployment_script(
+            &nef, manifest, args,
+        )?)
+    } else {
+        if let Some(message) =
+            neo_devpack_solidity::neo::deployment_size_warning(nef.len(), manifest)
+        {
+            emit_warning(
+                &format!("{path}: {message}"),
+                None,
+                json_warnings,
+                Some("NEF_SIZE_LIMIT"),
+            );
+        }
+        None
+    };
     let checksum_offset = nef.len().saturating_sub(4);
     let checksum = if nef.len() >= 4 {
         let mut buf = [0u8; 4];
@@ -130,6 +141,16 @@ pub(crate) fn write_nef_file(
     };
     ensure_output_dir(path)?;
     fs::write(path, nef).map_err(|err| format!("Failed to write NEF file '{path}': {err}"))?;
+    if let Some(bytes) = deployment {
+        let prefix = path.strip_suffix(".nef").unwrap_or(path);
+        let output = format!("{prefix}.deploy.hex");
+        fs::write(&output, hex::encode(&bytes))
+            .map_err(|err| format!("Failed to write '{output}': {err}"))?;
+        println!(
+            "Unsigned deployment script {output} ({} bytes)",
+            bytes.len()
+        );
+    }
     Ok(checksum)
 }
 
@@ -173,7 +194,9 @@ pub(crate) fn write_json_file(
     let neo_method_map = standard_json::build_neo_method_map(metadata);
 
     let nef_bytes = build_nef_with_tokens(script, COMPILER_ID, clamped.as_ref(), tokens)?;
-    if let Some(message) = neo_devpack_solidity::neo::nef_size_warning(nef_bytes.len()) {
+    if let Some(message) =
+        neo_devpack_solidity::neo::deployment_size_warning(nef_bytes.len(), manifest)
+    {
         emit_warning(
             &format!("{path}: {message}"),
             None,

@@ -13,7 +13,7 @@ import subprocess
 import tarfile
 import tempfile
 
-from check_openzeppelin_compat import MAX_NEF_BYTES, MAX_TRANSACTION_BYTES, probe
+from check_openzeppelin_compat import MAX_NEF_BYTES, MAX_TRANSACTION_BYTES, MAX_TRANSACTION_SCRIPT_BYTES, probe
 
 ROOT = Path(__file__).resolve().parents[1]
 VENDOR = ROOT / "third_party/famous-contracts/sources"
@@ -94,6 +94,8 @@ def main():
                         help="Minimum named artifacts within the Neo VM item size limit")
     parser.add_argument("--min-tx-fit", type=int, default=0,
                         help="Minimum NEFs smaller than the transaction limit, before deployment overhead")
+    parser.add_argument("--min-script-fit", type=int, default=0,
+                        help="Minimum direct deployment scripts within 65535 bytes before constructor data")
     parser.add_argument("--baseline", type=Path, help="Fail if any passing baseline entry stops compiling")
     opts = parser.parse_args()
     if opts.prepare:
@@ -132,6 +134,9 @@ def main():
                 "callt": opts.callt,
                 "withinNefLimit": sum(a["nefBytes"] <= MAX_NEF_BYTES for a in artifacts.values()),
                 "belowTransactionLimit": sum(a["nefBytes"] < MAX_TRANSACTION_BYTES for a in artifacts.values()),
+                "withinDeploymentScriptLimit": sum(
+                    a["deploymentScriptBytes"] <= MAX_TRANSACTION_SCRIPT_BYTES for a in artifacts.values()
+                ),
                 "artifacts": artifacts, "failed": failures, "warnings": diagnostics,
                 "skippedAssemblyFunctions": skipped_functions}
 
@@ -146,6 +151,7 @@ def main():
     trap = any("runtimeTrap" in warnings for warnings in result["warnings"].values())
     return int(result["passed"] < opts.min_passed or bool(result.get("regressed"))
                or result["withinNefLimit"] < opts.min_nef_fit
+               or result["withinDeploymentScriptLimit"] < opts.min_script_fit
                or result["belowTransactionLimit"] < opts.min_tx_fit
                or (opts.fail_on_runtime_trap and trap))
 

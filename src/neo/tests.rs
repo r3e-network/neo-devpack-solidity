@@ -201,8 +201,19 @@ fn uint160_hex_parsing_accepts_uppercase_prefix() {
 
 #[test]
 fn deployment_size_boundaries() {
-    assert!(nef_size_warning(102_399).is_none());
-    for size in [102_400, 131_070] {
+    assert!(nef_size_warning(65_534).is_none());
+    assert_eq!(direct_deploy_script_size(255, 256), 554);
+    assert_eq!(direct_deploy_script_size(65535, 65536), 131117);
+    assert_eq!(direct_deploy_script_size(usize::MAX, 0), usize::MAX);
+    let manifest = serde_json::json!({"name":"\u{5408}\u{7ea6}"});
+    let compact = serde_json::to_vec(&manifest).unwrap().len();
+    let exact = 65_535 - compact - 43;
+    assert_eq!(direct_deploy_script_size(exact, compact), 65_535);
+    assert!(deployment_size_warning(exact, &manifest).is_none());
+    assert!(deployment_size_warning(exact + 1, &manifest)
+        .unwrap()
+        .contains("65536-byte"));
+    for size in [65_535, 102_400, 131_070] {
         assert!(nef_size_warning(size).unwrap().contains("transaction"));
     }
     assert!(nef_size_warning(131_071).unwrap().contains("cannot load"));

@@ -51,7 +51,8 @@ pub(crate) fn build_compiled_contract_value(
     } else {
         "00000000".to_string()
     };
-    let size_warning = neo_devpack_solidity::neo::nef_size_warning(nef_bytes.len());
+    let size_warning =
+        neo_devpack_solidity::neo::deployment_size_warning(nef_bytes.len(), &manifest);
     let nef_image = hex::encode(nef_bytes);
 
     Ok((

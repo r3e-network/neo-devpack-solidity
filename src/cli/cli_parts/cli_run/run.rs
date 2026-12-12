@@ -36,6 +36,13 @@ pub fn run() {
 pub(crate) fn run_driver() {
     let matches = build_matches();
 
+    if matches.get_flag("standard-json")
+        && matches
+            .get_one::<String>("format")
+            .is_some_and(|s| s == "deploy")
+    {
+        crate::fatal_error!("error: --format deploy requires normal compilation mode");
+    }
     if try_run_standard_json(&matches) {
         return;
     }

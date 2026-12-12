@@ -414,6 +414,17 @@ neo-solc contract.sol -f assembly     # NeoVM disassembly (.asm)
 neo-solc contracts/Token.sol -I contracts -I lib -o build/Token
 ```
 
+#### Generate a deployment script
+
+For a contract with a single address constructor parameter, pass a displayed Neo script hash as follows.
+
+```sh
+neo-solc Example.sol --contract Example -O2 --callt --format deploy \
+  --deploy-args '[{"hash160":"0x0102030405060708090a0b0c0d0e0f1011121314"}]' -o build/Example
+```
+
+This writes `Example.nef`, `Example.manifest.json` and `Example.deploy.hex`. Omit `--deploy-args` for a parameterless constructor. The hex file contains the unsigned transaction script. The compiler never signs or broadcasts it. If the direct call exceeds 65,535 bytes, the script reconstructs the original payload inside NeoVM. Check the [size limits and argument formats](docs/internals/contract-metadata/nef-format.md#deployment-size-checks) and simulate the script before signing.
+
 #### Advanced Options
 
 ```bash

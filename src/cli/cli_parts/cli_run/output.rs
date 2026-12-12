@@ -53,6 +53,7 @@ pub(crate) fn emit_contract_warnings(
 }
 
 pub(crate) struct OutputConfig<'a> {
+    pub(crate) deploy_args: Option<&'a [serde_json::Value]>,
     pub(crate) format: &'a str,
     pub(crate) output_prefix: &'a str,
     pub(crate) input_file: &'a str,
@@ -139,8 +140,10 @@ pub(crate) fn write_contract_outputs(
                     &nef_path,
                     &artifact.bytecode,
                     &artifact.tokens,
+                    &artifact.manifest,
                     &source,
                     config.json_warnings,
+                    config.deploy_args,
                 ) {
                     Ok(checksum) => checksum,
                     Err(err) => {
@@ -180,15 +183,17 @@ pub(crate) fn write_contract_outputs(
                     artifact.metadata.name
                 );
             }
-            "complete" => {
+            "complete" | "deploy" => {
                 let nef_path = format!("{prefix}.nef");
                 let manifest_path = format!("{prefix}.manifest.json");
                 let checksum = match write_nef_file(
                     &nef_path,
                     &artifact.bytecode,
                     &artifact.tokens,
+                    &artifact.manifest,
                     &source,
                     config.json_warnings,
+                    config.deploy_args,
                 ) {
                     Ok(checksum) => checksum,
                     Err(err) => {

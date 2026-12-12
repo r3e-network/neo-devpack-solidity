@@ -231,7 +231,11 @@ fn compile_metadata(
     let (ir_module, ir_warnings) = ir::Module::from_contract_with_warnings(&metadata)
         .map_err(CompileError::from_ir_diagnostics)?;
     warnings.extend(ir_warnings);
-    let ir_module = optimize_ir(ir_module, optimizer_level);
+    let mut ir_module = optimize_ir(ir_module, optimizer_level);
+    // Standalone libraries expose internal helpers to future consumers.
+    if optimizer_level >= 2 && !metadata.is_library {
+        retain_reachable_methods(&mut metadata, &mut ir_module);
+    }
 
     if verbose {
         println!(
@@ -414,4 +418,47 @@ fn compile_metadata(
         manifest,
         warnings,
     })
+}
+
+/// Walk the optimized call graph from all ABI entries. Include PUSHA targets
+/// even if the pointer is only invoked through an indirect CALLA in a different
+/// function. Constructors are retained for deployment and their ABI metadata.
+/// Do this after diagnostics but before allocating static fields and tokens.
+fn retain_reachable_methods(metadata: &mut ContractMetadata, module: &mut ir::Module) {
+    use std::collections::{HashMap, HashSet};
+    let functions: HashMap<_, _> = module
+        .functions
+        .iter()
+        .map(|f| (f.name.as_str(), f))
+        .collect();
+    let mut pending: Vec<_> = metadata
+        .methods
+        .iter()
+        .filter(|m| {
+            matches!(
+                m.visibility,
+                VisibilityKind::Public | VisibilityKind::External
+            ) || matches!(m.kind, FunctionKind::Constructor)
+                || m.name == "_deploy"
+        })
+        .map(|m| m.neo_name.as_str())
+        .collect();
+    let mut live = HashSet::new();
+    while let Some(name) = pending.pop() {
+        if live.contains(name) {
+            continue;
+        }
+        live.insert(name.to_owned());
+        if let Some(function) = functions.get(name) {
+            for instruction in function.basic_blocks.iter().flat_map(|b| &b.instructions) {
+                if let ir::Instruction::CallFunction { name, .. }
+                | ir::Instruction::PushFunctionOffset { name } = instruction
+                {
+                    pending.push(name);
+                }
+            }
+        }
+    }
+    metadata.methods.retain(|m| live.contains(&m.neo_name));
+    module.functions.retain(|f| live.contains(&f.name));
 }

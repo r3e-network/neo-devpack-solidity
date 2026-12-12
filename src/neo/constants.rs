@@ -33,6 +33,9 @@ pub const NEF_HEADER_SIZE: usize = 64;
 pub const MAX_NEF_SIZE: usize = 2 * u16::MAX as usize;
 /// A deployment transaction must also fit its manifest, witnesses and framing.
 pub const MAX_TRANSACTION_SIZE: usize = 102_400;
+/// Transaction.DeserializeUnsigned reads Script with ReadVarMemory(ushort.MaxValue).
+/// This is a separate, smaller bound than the NEF and transaction size limits.
+pub const MAX_TRANSACTION_SCRIPT_SIZE: usize = u16::MAX as usize;
 /// The script alone cannot exceed the VM item limit. Check the image as well.
 pub const MAX_SCRIPT_SIZE: usize = MAX_NEF_SIZE;
 
@@ -41,9 +44,37 @@ pub const MAX_SCRIPT_SIZE: usize = MAX_NEF_SIZE;
 pub fn nef_size_warning(bytes: usize) -> Option<String> {
     if bytes > MAX_NEF_SIZE {
         Some(format!("NEF is {bytes} bytes and exceeds the Neo N3 item limit of {MAX_NEF_SIZE} bytes. The node cannot load this image."))
-    } else if bytes >= MAX_TRANSACTION_SIZE {
-        Some(format!("NEF is {bytes} bytes and cannot fit a direct Neo N3 deployment transaction ({MAX_TRANSACTION_SIZE} bytes including manifest and witnesses)."))
+    } else if bytes >= MAX_TRANSACTION_SCRIPT_SIZE {
+        Some(format!("NEF is {bytes} bytes and cannot fit the {MAX_TRANSACTION_SCRIPT_SIZE}-byte transaction script for direct deployment. Try --callt -O2 --format deploy."))
     } else {
         None
     }
+}
+
+/// Size of the usual two-argument ContractManagement.deploy invocation.
+/// The arguments use PUSHDATA1/2/4. The remaining 38 bytes encode PUSH2,
+/// PACK, PUSH15, the method name, the 20-byte contract hash and SYSCALL.
+/// Constructor data (when supplied) adds to this estimate.
+pub fn direct_deploy_script_size(nef: usize, manifest: usize) -> usize {
+    fn push(n: usize) -> usize {
+        n.saturating_add(match n {
+            0..=255 => 2,
+            256..=65535 => 3,
+            _ => 5,
+        })
+    }
+    push(nef).saturating_add(push(manifest)).saturating_add(38)
+}
+
+/// Warn on a known oversize image or a script that already exceeds the
+/// transaction reader limit with compact JSON and no constructor data.
+pub fn deployment_size_warning(nef: usize, manifest: &serde_json::Value) -> Option<String> {
+    if let Some(warning) = nef_size_warning(nef) {
+        return Some(warning);
+    }
+    let manifest_size = serde_json::to_vec(manifest).ok()?.len();
+    let script = direct_deploy_script_size(nef, manifest_size);
+    (script > MAX_TRANSACTION_SCRIPT_SIZE).then(|| format!(
+        "Direct deployment with the {nef}-byte NEF and {manifest_size}-byte compact manifest requires a {script}-byte transaction script before constructor data. Neo N3 accepts at most {MAX_TRANSACTION_SCRIPT_SIZE} bytes. Try --callt -O2 --format deploy."
+    ))
 }

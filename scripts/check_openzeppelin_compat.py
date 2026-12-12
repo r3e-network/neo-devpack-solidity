@@ -14,6 +14,18 @@ from pathlib import Path
 # NefFile.Deserialize uses ExecutionEngineLimits.Default.MaxItemSize.
 MAX_NEF_BYTES = 2 * 65535
 MAX_TRANSACTION_BYTES = 102400
+MAX_TRANSACTION_SCRIPT_BYTES = 65535
+
+
+def push_size(n):
+    return n + (2 if n <= 255 else 3 if n <= 65535 else 5)
+
+
+def deployment_script_size(nef, manifest):
+    """ContractManagement.deploy(nef, manifest), before constructor data."""
+    text = json.dumps(manifest, ensure_ascii=False, separators=(",", ":")).encode()
+    # PUSH2, PACK, PUSH15, PUSHDATA1(deploy), PUSHDATA1(hash), SYSCALL
+    return push_size(len(nef)) + push_size(len(text)) + 38
 
 
 def script_size(data):
@@ -95,6 +107,7 @@ def probe(compiler, modules, source, warnings, skipped, *, includes=(), artifact
                     # Compare executable bytes independently of the header.
                     artifacts[manifest["name"]] = {
                         "nefBytes": len(data),
+                        "deploymentScriptBytes": deployment_script_size(data, manifest),
                         "scriptBytes": size,
                         "scriptSha256": hashlib.sha256(data[-4 - size:-4]).hexdigest(),
                     }

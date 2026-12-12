@@ -19,7 +19,7 @@ const string chainlink = "@chainlink/contracts/src/v0.8/";
 Check("@uniswap/v4-core/src/PoolManager.sol", [address], "owner", address);
 Check(chainlink + "vrf/dev/VRFCoordinatorV2_5.sol", [address], "MAX_NUM_WORDS", 500);
 Check(chainlink + "functions/v1_0_0/FunctionsCoordinator.sol",
-    [address, Enumerable.Repeat<object>(1, 12).ToArray(), address, address],
+    [address, Enumerable.Repeat<object>(1, 8).ToArray(), address],
     "typeAndVersion", "Functions Coordinator v1.0.0");
 Check(chainlink + "functions/v1_3_0/FunctionsCoordinator.sol",
     [address, Enumerable.Repeat<object>(1, 12).ToArray(), address, address],

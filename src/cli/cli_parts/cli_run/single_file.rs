@@ -49,6 +49,25 @@ pub(crate) fn run_single_file(matches: &clap::ArgMatches) {
         .get_one::<String>("format")
         .map(|s| s.as_str())
         .unwrap_or("complete");
+    let deploy_args = matches.get_one::<String>("deploy-args");
+    if deploy_args.is_some() && format != "deploy" {
+        crate::fatal_error!("error: --deploy-args requires --format deploy");
+    }
+    let deploy_args = if format == "deploy" {
+        if sources.len() != 1 || matches.get_flag("analyze") {
+            crate::fatal_error!(
+                "error: --format deploy requires one input file in compilation mode"
+            );
+        }
+        match serde_json::from_str::<Vec<serde_json::Value>>(
+            deploy_args.map_or("[]", String::as_str),
+        ) {
+            Ok(values) => Some(values),
+            Err(err) => crate::fatal_error!("error: expected --deploy-args as a JSON array: {err}"),
+        }
+    } else {
+        None
+    };
     // clap validates the range (0-3); invalid values never reach here.
     let optimizer_level = matches.get_one::<u8>("optimize").copied().unwrap_or(2);
     let verbose = matches.get_flag("verbose");
@@ -412,7 +431,34 @@ pub(crate) fn run_single_file(matches: &clap::ArgMatches) {
         if promoted_to_error {
             std::process::exit(1);
         }
+        if let Some(args) = deploy_args.as_deref() {
+            let [artifact] = artifacts.as_slice() else {
+                crate::fatal_error!("error: --format deploy requires exactly one contract, select it with --contract");
+            };
+            let counts: Vec<_> = artifact
+                .metadata
+                .methods
+                .iter()
+                .filter(|m| matches!(m.kind, FunctionKind::Constructor) && m.body.is_some())
+                .map(|m| m.parameters.len())
+                .collect();
+            let valid = match counts.as_slice() {
+                [] => args.is_empty(),
+                [count] => args.len() == *count,
+                // Multiple constructors dispatch on an explicit index.
+                _ => args
+                    .first()
+                    .and_then(serde_json::Value::as_u64)
+                    .and_then(|i| usize::try_from(i).ok())
+                    .and_then(|i| counts.get(i))
+                    .is_some_and(|count| args.len() == count + 1),
+            };
+            if !valid {
+                crate::fatal_error!("error: --deploy-args does not match the selected constructor (arities {counts:?})");
+            }
+        }
         let output_config = OutputConfig {
+            deploy_args: deploy_args.as_deref(),
             format,
             output_prefix: &output_prefix,
             input_file,

@@ -104,6 +104,11 @@ pub(crate) fn generate_contract_bytecode(
     }
 
     let mut bytecode = Vec::new();
+    let (shared, stack_helpers) = if optimizer_level >= 2 {
+        shared_stack_operations(ir_module)
+    } else {
+        Default::default()
+    };
     let mut call_fixups: Vec<CallPatch> = Vec::new();
     let mut token_fixups: Vec<MethodTokenPatch> = Vec::new();
 
@@ -247,8 +252,14 @@ pub(crate) fn generate_contract_bytecode(
             );
         }
 
-        let (function_bytes, patches, token_patches) =
-            emit_ir_function(ir_function, ir_module, arity, use_callt, optimizer_level)?;
+        let (function_bytes, patches, token_patches) = emit_ir_function(
+            ir_function,
+            ir_module,
+            arity,
+            use_callt,
+            optimizer_level,
+            &shared,
+        )?;
         let base_position = bytecode.len();
         bytecode.extend_from_slice(&function_bytes);
 
@@ -300,16 +311,20 @@ pub(crate) fn generate_contract_bytecode(
                 .flatten(),
         )
         .collect::<Vec<_>>();
-    for helper in helpers {
+    for helper in helpers.into_iter().chain(stack_helpers) {
         let (bytes, calls, tokens) = emit_ir_function(
             &helper,
             ir_module,
             helper.parameters.len(),
             use_callt,
             optimizer_level,
+            &HashMap::new(),
         )?;
-        debug_assert!(tokens.is_empty());
         let base = bytecode.len();
+        token_fixups.extend(tokens.into_iter().map(|mut patch| {
+            patch.position += base;
+            patch
+        }));
         call_fixups.extend(calls.into_iter().map(|mut patch| {
             patch.position += base;
             patch

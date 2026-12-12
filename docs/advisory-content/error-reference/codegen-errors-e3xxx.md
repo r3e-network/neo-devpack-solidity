@@ -62,5 +62,5 @@ warning[NEF_SIZE_LIMIT]: Pool.nef: NEF is 140000 bytes and exceeds the Neo N3 it
 - Using external library contracts for shared logic
 
 ::: warning
-The complete NEF must fit in 131,070 bytes. Direct deployments must also fit the manifest and transaction overhead into 102,400 bytes. See [deployment size checks](/internals/contract-metadata/nef-format#deployment-size-checks).
+The complete NEF must fit in 131,070 bytes. The transaction script must fit in 65,535 bytes and the complete transaction in 102,400 bytes. If the NEF fits but the direct script is too large, try `-O2 --callt --format deploy` with the appropriate constructor arguments. See [deployment size checks](/internals/contract-metadata/nef-format#deployment-size-checks).
 :::

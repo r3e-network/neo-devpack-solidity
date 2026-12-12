@@ -35,7 +35,8 @@ neo-solc --standard-json --input input.json --output output.json
 | `--input`                     |       | `FILE`     | stdin      | Standard JSON input file; requires `--standard-json`                                 |
 | `--output`                    | `-o`  | `FILE`     | source stem | Output prefix for single-file mode; directory/prefix handling for multi-file mode; JSON output file for Standard JSON |
 | `--optimize`                  | `-O`  | `LEVEL`    | `2`        | Optimization level (0-3)                                                             |
-| `--format`                    | `-f`  | `FORMAT`   | `complete` | Output format: `nef`, `manifest`, `complete`, `assembly`, or `json`                  |
+| `--format`                    | `-f`  | `FORMAT`   | `complete` | Select `nef`, `manifest`, `complete`, `deploy`, `assembly`, or `json`                       |
+| `--deploy-args`               |       | `JSON`     | `[]`       | Constructor array for [unsigned deployment scripts](/internals/contract-metadata/nef-format#generate-an-unsigned-script) with `--format deploy` |
 | `--include-path`              | `-I`  | `DIR`      |            | Import search path (repeatable)                                                      |
 | `--contract`                  |       | `NAME`     |            | Emit only named contract (repeatable)                                                |
 | `--verbose`                   | `-v`  |            |            | Enable verbose output                                                                |

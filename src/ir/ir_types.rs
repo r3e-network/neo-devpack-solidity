@@ -157,7 +157,7 @@ pub struct BasicBlock {
     pub instructions: Vec<Instruction>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum RuntimeValue {
     MsgSender,
     MsgValue,
@@ -167,7 +167,7 @@ pub enum RuntimeValue {
     BlockNumber,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Instruction {
     Drop(ValueType),
     /// NeoVM DEPTH - current size of the evaluation stack.
@@ -361,7 +361,7 @@ pub enum Instruction {
 }
 
 /// Literal values in IR
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum LiteralValue {
     Integer(BigInt),
     Boolean(bool),
@@ -400,7 +400,7 @@ impl LiteralValue {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ConvertTarget {
     Any,
     Boolean,
@@ -411,7 +411,7 @@ pub enum ConvertTarget {
     Map,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum ValueType {
     Integer {
         signed: bool,
@@ -435,7 +435,7 @@ pub enum ValueType {
     Any,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ManifestType {
     Integer,
     Boolean,
@@ -448,7 +448,7 @@ pub enum ManifestType {
     Any,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct StructField {
     pub name: String,
     pub ty: ValueType,
@@ -456,7 +456,7 @@ pub struct StructField {
 }
 
 /// Binary operators for IR instructions
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BinaryOperator {
     Add,
     Sub,
@@ -524,7 +524,7 @@ impl BinaryOperator {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum NativeContract {
     Neo,
     Gas,
@@ -539,7 +539,7 @@ pub enum NativeContract {
     StdLib,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum BuiltinCall {
     RuntimeNotify,
     RuntimeCheckWitness,

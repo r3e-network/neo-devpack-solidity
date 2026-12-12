@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Generate unsigned Neo N3 deployment scripts with `--format deploy` and optional JSON `--deploy-args`. Compress large payloads in transit and enforce the separate 65,535-byte transaction script limit.
+- Reduce bytecode at optimization levels 2 and 3 by removing unreachable internal functions, shortening branches and sharing repeated storage operations, sender resolution and literals. Precompute static field paths and panic payloads.
+- Check actual deployments and selected getters of nine unmodified upstream contracts on a temporary Neo Express chain.
+
 - Resolve inherited storage accessors that return indexed state, including nested fields and mapping keys computed by a helper. Pass multiple storage references through library calls and preserve explicit and named tuple results.
 - Share checked and wrapping uint256 arithmetic, unsigned division and remainder across call sites. Emit compact masks and reuse wide integers at optimization level 2 and above.
 - Warn when a complete NEF exceeds the VM item limit or cannot fit in a direct deployment transaction. Report image sizes separately from compilation success.

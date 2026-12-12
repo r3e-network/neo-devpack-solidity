@@ -105,10 +105,18 @@ pub(crate) fn build_cli_command() -> Command {
                 .short('f')
                 .long("format")
                 .value_name("FORMAT")
-                .help("Output format")
+                .help("Output format. deploy writes NEF, manifest and unsigned .deploy.hex without sending a transaction")
                 .num_args(1)
-                .value_parser(["nef", "manifest", "complete", "assembly", "json"])
+                .value_parser(["nef", "manifest", "complete", "assembly", "json", "deploy"])
                 .default_value("complete"),
+        )
+        .arg(
+            Arg::new("deploy-args")
+                .long("deploy-args")
+                .value_name("JSON")
+                .help("Constructor arguments as a JSON array for --format deploy")
+                .conflicts_with_all(["standard-json", "analyze"])
+                .num_args(1),
         )
         .arg(
             Arg::new("contract")

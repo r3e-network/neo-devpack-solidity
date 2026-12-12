@@ -20,7 +20,7 @@ Use a new directory for the first run. Omit `--prepare` to reuse it offline.
 
 ```sh
 cargo build --release --locked --bin neo-solc
-python scripts/check_famous_dependencies.py target/release/neo-solc target/famous-cache --prepare --min-passed 91 --min-nef-fit 88 --min-tx-fit 87 --fail-on-runtime-trap > target/famous-check.json
+python scripts/check_famous_dependencies.py target/release/neo-solc target/famous-cache --prepare --min-passed 91 --min-nef-fit 91 --min-tx-fit 89 --min-script-fit 88 --fail-on-runtime-trap > target/famous-check.json
 ```
 
 The script checks the SHA-256 digests of the package tarballs listed in
@@ -44,6 +44,10 @@ import such as Owned does not count as producing ProtocolFees.
 The dependency check does not deploy these contracts. `withinNefLimit` counts
 images up to 131,070 bytes. `belowTransactionLimit` counts images smaller
 than 102,400 bytes before manifest, arguments, framing and witnesses.
+The separate `withinDeploymentScriptLimit` count measures a direct invocation
+with a compact manifest and no constructor arguments against 65,535 bytes.
+Both default and `--callt` builds produce 91 in-limit NEFs and 88 direct
+scripts within this bound. Constructor data increases the direct script size.
 The `--fail-on-runtime-trap` gate covers unresolved overloads. Check each
 entry for separate `lowLevelTrap`, `unavailableCall` and `skippedAssembly`
 warnings. These report unsupported call paths or assembly in the compilation
@@ -66,6 +70,23 @@ PoolManager ownership, VRFCoordinatorV2_5's word limit, the distinct
 FunctionsCoordinator versions in v1_0_0 and v1_3_0, and the ZKSync router's
 admin fee and persisted callback gas limits. They do not test transaction
 admission, oracle connectivity, token transfers or the complete protocols.
+
+## Neo Express deployment checks
+
+With Neo Express on PATH and the verified dependency cache, run the following.
+
+```sh
+python scripts/check_famous_deployments.py target/release/neo-solc target/famous-cache
+```
+
+This creates a temporary local chain, funds a test account and executes the
+scripts produced by `-O2 --callt --format deploy`. It checks HALT and the
+return value of a getter at each expected contract hash. In addition to
+the five entries above it covers Aave Pool and L2Pool, Chainlink AutomationRegistry2_3
+and its upstream LogicC implementation. The two Aave pools and the registry
+require compressed scripts. The constructor values are synthetic. A local
+test feed supplies decimals and LogicC supplies configuration directly.
+The production LogicA to LogicB to LogicC delegatecall path is outside this test.
 
 ## Broader evaluations
 

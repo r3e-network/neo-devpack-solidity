@@ -108,9 +108,30 @@ pub(crate) fn emit_struct_field_slot(
     use_callt: bool,
     token_patches: &mut Vec<MethodTokenPatch>,
 ) {
-    emit_mapping_slot(bytecode, module, state_index, &[], use_callt, token_patches);
+    // A field ahead of the first dynamic key has a constant address.
+    // Compute exactly keccak256(field_key || slot) at compile time. Stop
+    // at the first runtime key so nested mappings retain their key order.
+    let prefix = field_keys.iter().take_while(|f| f.after_keys == 0).count();
+    if let Some(state) = module
+        .state_variables
+        .get(state_index)
+        .filter(|_| prefix != 0)
+    {
+        use sha3::{Digest, Keccak256};
+        let mut slot = state.storage_key.clone();
+        for field in &field_keys[..prefix] {
+            slot = Keccak256::new()
+                .chain_update(field.key)
+                .chain_update(&slot)
+                .finalize()
+                .to_vec();
+        }
+        push_data(bytecode, &slot);
+    } else {
+        emit_mapping_slot(bytecode, module, state_index, &[], use_callt, token_patches);
+    }
     let mut consumed = 0;
-    for field in field_keys {
+    for field in &field_keys[prefix..] {
         emit_key_path(
             bytecode,
             &key_types[consumed..field.after_keys],

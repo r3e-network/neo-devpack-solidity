@@ -11,6 +11,7 @@ pub(crate) fn emit_ir_function(
     nominal_arg_count: usize,
     use_callt: bool,
     optimizer_level: u8,
+    shared: &HashMap<&ir::Instruction, String>,
 ) -> EmitIrOutput {
     use std::{collections::HashMap, convert::TryFrom};
 
@@ -57,6 +58,18 @@ pub(crate) fn emit_ir_function(
 
     for block in &function.basic_blocks {
         for instruction in &block.instructions {
+            if !shared.is_empty() && shareable(instruction) {
+                if let Some(target) = shared.get(instruction) {
+                    local.push(OpCode::CALL_L.byte());
+                    call_patches.push(CallPatch {
+                        position: local.len(),
+                        target: target.clone(),
+                        kind: CallPatchKind::CallRelative,
+                    });
+                    local.extend_from_slice(&[0; 4]);
+                    continue;
+                }
+            }
             match instruction {
                 ir::Instruction::Drop(_) => local.push(OpCode::DROP.byte()),
                 ir::Instruction::LoadParameter(index) => emit_load_parameter(&mut local, *index),
@@ -374,8 +387,7 @@ pub(crate) fn emit_ir_function(
                 }
                 ir::Instruction::Jump { target } => {
                     // NeoVM JMP_L uses a 4-byte signed offset relative to the
-                    // beginning of the JMP_L instruction. We always use the
-                    // wide form for simplicity.
+                    // beginning of the JMP_L instruction. Shorten after layout.
                     local.push(OpCode::JMP_L.byte());
                     let position = local.len();
                     local.extend_from_slice(&[0, 0, 0, 0]);
@@ -413,6 +425,24 @@ pub(crate) fn emit_ir_function(
         }
     }
 
+    // Select short local branches against the original offsets. Removing
+    // bytes between a branch and its target can only reduce the distance.
+    // Never scan the payload of a literal for opcodes.
+    let mut shortened = Vec::new();
+    if optimizer_level >= 2 {
+        for &(position, label) in &jump_patches {
+            let Some(&target) = label_offsets.get(&label) else {
+                continue;
+            };
+            let opcode = local[position - 1];
+            if (opcode == OpCode::JMP_L.byte() || opcode == OpCode::JMPIFNOT_L.byte())
+                && i8::try_from(i64::from(target) - (position - 1) as i64).is_ok()
+            {
+                shortened.push(position);
+            }
+        }
+    }
+    let relocate = |offset: usize| offset - 3 * shortened.partition_point(|&p| p < offset);
     for (position, label) in jump_patches {
         // M-BC1 fix — guard against an unresolved label or an out-of-range
         // patch position. An unresolved label previously fell through to
@@ -431,12 +461,35 @@ pub(crate) fn emit_ir_function(
                 local.len()
             ));
         }
-        let target_offset = target as i32;
-        // `position` points at the beginning of the 4-byte operand; the opcode
-        // is immediately before it.
-        let opcode_pos = (position - 1) as i32;
-        let relative = target_offset.checked_sub(opcode_pos).unwrap_or(0);
-        local[position..position + 4].copy_from_slice(&relative.to_le_bytes());
+        let relative = relocate(target as usize) as i64 - relocate(position - 1) as i64;
+        if shortened.binary_search(&position).is_ok() {
+            local[position - 1] = if local[position - 1] == OpCode::JMP_L.byte() {
+                OpCode::JMP.byte()
+            } else {
+                OpCode::JMPIFNOT.byte()
+            };
+            local[position] = i8::try_from(relative).map_err(|_| "short jump exceeds i8")? as u8;
+        } else {
+            let delta = i32::try_from(relative).map_err(|_| "long jump exceeds i32")?;
+            local[position..position + 4].copy_from_slice(&delta.to_le_bytes());
+        }
+    }
+
+    if !shortened.is_empty() {
+        for patch in &mut call_patches {
+            patch.position = relocate(patch.position);
+        }
+        for patch in &mut token_patches {
+            patch.position = relocate(patch.position);
+        }
+        let mut start = 0;
+        let mut compact = Vec::with_capacity(relocate(local.len()));
+        for operand in shortened {
+            compact.extend_from_slice(&local[start..=operand]);
+            start = operand + 4;
+        }
+        compact.extend_from_slice(&local[start..]);
+        local = compact;
     }
 
     Ok((local, call_patches, token_patches))
@@ -533,4 +586,74 @@ pub(crate) fn append_default_value(bytecode: &mut Vec<u8>, value_type: &ValueTyp
         ValueType::Struct { .. } => bytecode.push(OpCode::NEWSTRUCT0.byte()),
         ValueType::Any => bytecode.push(OpCode::PUSHNULL.byte()),
     }
+}
+
+/// Only operations that consume their operands directly from the evaluation
+/// stack are eligible. None may access a caller local, jump out of the
+/// operation, or depend on a particular instruction pointer.
+fn shareable(op: &ir::Instruction) -> bool {
+    use ir::Instruction::{
+        LoadMappingElement, LoadRuntimeValue, LoadState, LoadStructArrayElement, LoadStructField,
+        LoadStructFieldMappingElement, PushLiteral, StorageSlot, StoreArrayDeepCopy,
+        StoreMappingElement, StoreState, StoreStructArrayElement, StoreStructField,
+        StoreStructFieldMappingElement,
+    };
+    if let PushLiteral(
+        LiteralValue::ByteArray(bytes) | LiteralValue::String(bytes) | LiteralValue::Address(bytes),
+    ) = op
+    {
+        // A shared 20-byte literal saves six bytes even at two uses.
+        return bytes.len() >= 20;
+    }
+    matches!(
+        op,
+        LoadRuntimeValue(ir::RuntimeValue::MsgSender)
+            | LoadState(_)
+            | StoreState(_)
+            | LoadMappingElement { .. }
+            | StoreMappingElement { .. }
+            | StoreArrayDeepCopy { .. }
+            | StorageSlot { .. }
+            | LoadStructField { .. }
+            | StoreStructField { .. }
+            | LoadStructArrayElement { .. }
+            | StoreStructArrayElement { .. }
+            | LoadStructFieldMappingElement { .. }
+            | StoreStructFieldMappingElement { .. }
+    )
+}
+
+/// Share repeated storage accesses, sender resolution and large immutable
+/// literals. CALL_L without INITSLOT shares the evaluation stack, so
+/// each outlined operation preserves its exact input/output order. Assign
+/// names in second-occurrence order, independent of HashMap iteration.
+pub(crate) fn shared_stack_operations(
+    module: &ir::Module,
+) -> (HashMap<&ir::Instruction, String>, Vec<ir::Function>) {
+    let mut seen = std::collections::HashSet::new();
+    let mut names = HashMap::new();
+    let mut helpers = Vec::new();
+    for op in module
+        .functions
+        .iter()
+        .flat_map(|f| &f.basic_blocks)
+        .flat_map(|b| &b.instructions)
+    {
+        if !shareable(op) || seen.insert(op) || names.contains_key(op) {
+            continue;
+        }
+        let name = format!("#stack:{}", helpers.len());
+        names.insert(op, name.clone());
+        helpers.push(ir::Function {
+            name,
+            kind: ir::FunctionKind::Regular,
+            parameters: vec![],
+            returns: vec![],
+            basic_blocks: vec![ir::BasicBlock {
+                instructions: vec![op.clone(), ir::Instruction::Return],
+            }],
+            local_count: 0,
+        });
+    }
+    (names, helpers)
 }
