@@ -145,6 +145,10 @@ pub(crate) struct YulLoweringState {
     uses_memory: bool,
     wide_scratch: bool,
     yul_locals: std::collections::HashMap<String, usize>,
+    /// Slots holding offsets into a particular calldata byte string.
+    calldata_pointers: std::collections::HashMap<usize, Instruction>,
+    /// Offset/length pairs bound in the current assembly scope.
+    calldata_bindings: Vec<pointers::Binding>,
     /// Local variables holding an address field's slot on a straight-line path.
     address_slots: std::collections::HashSet<String>,
 }
@@ -160,6 +164,8 @@ impl YulLoweringState {
             wide_scratch: false,
             yul_locals: std::collections::HashMap::new(),
             address_slots: std::collections::HashSet::new(),
+            calldata_pointers: std::collections::HashMap::new(),
+            calldata_bindings: Vec::new(),
         }
     }
 
@@ -233,6 +239,7 @@ mod linear;
 mod logs;
 mod modexp;
 mod opcodes;
+mod pointers;
 mod selector_call;
 mod slots;
 mod static_call;
@@ -240,3 +247,20 @@ mod views;
 pub(crate) use views::*;
 mod word_call;
 pub(crate) use opcodes::*;
+
+/// Keep the identifier's source location when interpreting a Solidity
+/// operand. In particular, BYTE needs the declaring library's bytesN width
+/// to distinguish a left-aligned lookup table from an integer word.
+fn solidity_operand_type(
+    expr: &solang_parser::pt::YulExpression,
+    state: &YulLoweringState,
+    ctx: &LoweringContext,
+) -> Option<ValueType> {
+    let solang_parser::pt::YulExpression::Variable(id) = expr else {
+        return None;
+    };
+    if state.yul_locals.contains_key(&id.name) {
+        return None;
+    }
+    ctx.identifier_type(id)
+}

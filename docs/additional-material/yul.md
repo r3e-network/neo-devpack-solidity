@@ -31,6 +31,12 @@ The compiler emits each reachable local function as a private NeoVM routine. Its
 - `leave` returns the current result variables to the caller. A Yul `return(offset, size)` exits the enclosing Solidity routine, even when used inside a nested call. `revert` faults the invocation.
 - The caller and its helpers share the same assembly memory buffer. The ordinary 256-byte scratch buffer starts with the free memory pointer at `0x80`. Recognized byte-array and cursor patterns have separate lowering paths. General EVM memory growth and sharing scratch addresses across independent assembly blocks are unsupported.
 
+## Calldata cursors and slices
+
+A cursor such as `let p := add(data.offset, 32)` tracks a byte position in the original calldata argument. You can copy the cursor to another Yul local, advance it in a loop, pass it to `calldataload` or use it as the source of `calldatacopy`. Reads past the input are padded with zeros. Subtraction and comparisons between cursors require the same input. Neo receives separate arguments, so absolute Ethereum offsets and distances between different arguments are unavailable. The compiler warns when it cannot lower such a block.
+
+Assigning a calldata slice's `.offset` and `.length` together in either order lets the decoder use the resulting bounds in the same block. The compiler delays extracting the bytes until after the block's own validation. For example, Uniswap V4's `decodeActionsRouterParams` and `toBytes` can still raise their own `SliceOutOfBounds()` error before an invalid range reaches a NeoVM substring operation. The [router fixture](../../tests/fixtures/solidity_compat/RouterWords.sol) exercises both routines and nested `bytes[]` reads.
+
 ## Signed words
 
 `sdiv` truncates toward zero and `smod` takes the sign of the dividend. Both return zero for a zero divisor. Dividing the most negative signed word by minus one returns the same word. These rules apply to inline Yul. High-level Solidity arithmetic keeps its own checks. `signextend(b, x)` extends the low `8 * (b + 1)` bits when the unsigned index is below 31. Larger indices preserve the input word.

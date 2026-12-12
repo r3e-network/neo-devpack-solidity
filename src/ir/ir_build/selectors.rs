@@ -150,7 +150,7 @@ fn resolve_selector_inner(
 ) -> Option<String> {
     match expr {
         Expression::Variable(identifier) => {
-            if let Some(state_index) = ctx.state_index_map.get(&identifier.name).copied() {
+            if let Some(state_index) = ctx.state_index_for(identifier).copied() {
                 if let Some(meta) = ctx.state_metadata(state_index) {
                     if meta.is_constant {
                         // Cyclic constant initializers (`bytes4 constant A = B;

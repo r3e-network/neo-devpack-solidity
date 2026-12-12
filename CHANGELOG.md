@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Lower relative Yul calldata cursors, bounded slices and zero-padded copies used by the original Uniswap V4 router decoder. Check 21 decoding cases against EthereumJS and Neo Express, including the raw revert selector. Compare another 272 EthereumJS outputs at all four optimization levels in Neo TestEngine.
+- Resolve merged library constants by their declaring scope in Solidity and inline Yul. Keep original names in metadata and prevent caller locals from changing constant initializers. Rust struct literals for `ContractIR` and `SelectorRegistry` now include `loc` and `library_scopes`, respectively.
+
 - Execute Yul `sdiv` and `smod`, fix sign extension for constant and variable byte indices, and check Uniswap V4 tick calculations against EthereumJS.
 - Match `extcodesize` and Solidity code length to the Neo code image, returning zero for absent addresses and self during construction. The Rust IR adds `Instruction::LoadDeploymentFlag`.
 - Lower checked calls built at the free memory pointer with typed instance selectors. Verify the original Aave initialization and GPv2 transfer libraries on Neo Express.

@@ -59,7 +59,7 @@ pub(crate) fn try_lower_length_property(
     }
 
     if let Expression::Variable(base) = inner {
-        if let Some(state_index) = ctx.state_index_map.get(&base.name) {
+        if let Some(state_index) = ctx.state_index_for(base) {
             if matches!(ctx.state_type(*state_index), Some(ValueType::Array(_))) {
                 // FIXED-SIZE storage array `T[N]` (feature audit): the IR
                 // collapses `T[N]` and `T[]` into one Array ValueType, and the

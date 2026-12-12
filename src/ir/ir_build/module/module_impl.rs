@@ -14,7 +14,7 @@ impl Module {
             .state_variables
             .iter()
             .enumerate()
-            .filter_map(|(index, state)| state.name.as_ref().map(|name| (name.clone(), index)))
+            .filter_map(|(index, state)| metadata.state_key(state).map(|name| (name, index)))
             .collect();
 
         let events: Vec<Event> = metadata.events.iter().map(Event::from_metadata).collect();

@@ -31,87 +31,22 @@ pub(crate) fn lower_variable_expression(
         )));
         return false;
     }
-    if let Some(alias) = ctx.storage_alias(&identifier.name).cloned() {
-        return emit_storage_load(&alias, ctx, instructions);
+    // A constant's initializer cannot capture the caller's parameters or locals.
+    if ctx.resolving_constants.is_empty() {
+        if let Some(alias) = ctx.storage_alias(&identifier.name).cloned() {
+            return emit_storage_load(&alias, ctx, instructions);
+        }
+        if let Some(index) = ctx.param_index_map.get(&identifier.name) {
+            instructions.push(Instruction::LoadParameter(*index));
+            return true;
+        }
+        if let Some(index) = ctx.resolve_local(&identifier.name) {
+            instructions.push(Instruction::LoadLocal(index));
+            return true;
+        }
     }
-    if let Some(index) = ctx.param_index_map.get(&identifier.name) {
-        instructions.push(Instruction::LoadParameter(*index));
-        true
-    } else if let Some(index) = ctx.resolve_local(&identifier.name) {
-        instructions.push(Instruction::LoadLocal(index));
-        true
-    } else if let Some(index) = ctx.state_index_map.get(&identifier.name) {
-        let state_index = *index;
-        let state_type = ctx.state_type(state_index).cloned();
-        let const_initializer = ctx.state_metadata(*index).and_then(|meta| {
-            if meta.is_constant {
-                meta.initializer.clone()
-            } else {
-                None
-            }
-        });
-        if let Some(initializer) = const_initializer {
-            // Guard against infinite recursion when a constant's initializer
-            // (transitively) references itself (`bytes4 constant A = B;
-            // bytes4 constant B = A;`): naive re-inlining here recursed until
-            // the compiler aborted. Fall back to LoadState so the cycle
-            // surfaces as a normal (degenerate) value instead of a blown
-            // native stack — same contract as the member-access fallback.
-            if ctx.is_resolving_constant(state_index) {
-                instructions.push(Instruction::LoadState(state_index));
-                return true;
-            }
-            // Preserve hash160 constants as address literals so downstream manifest
-            // permission inference can recover exact contract hashes for
-            // `Syscalls.contractCall(CONSTANT_HASH, ...)` patterns.
-            if matches!(state_type.as_ref(), Some(ValueType::Address)) {
-                if let Some(bytes) = address_bytes_le_from_expression(&initializer) {
-                    instructions.push(Instruction::PushLiteral(LiteralValue::Address(bytes)));
-                    return true;
-                }
-            }
-
-            // Canonicalize a `bytesN` constant whose initializer is an
-            // integer-backed literal (e.g. `bytes2 constant B = 0x1234`) to its
-            // big-endian ByteString, so `uint16(B)` / byte indexing read the
-            // face value — not the byte-reversed little-endian Integer the raw
-            // hex literal would lower to (same class as the scalar / struct /
-            // array / mapping-key bytesN canonicalization fixes).
-            if let Some(ty @ ValueType::ByteArray { fixed_len: Some(_) }) = state_type.as_ref() {
-                if super::dispatch::try_lower_bytesn_literal_canonical(
-                    &initializer,
-                    ty,
-                    ctx,
-                    instructions,
-                ) {
-                    return true;
-                }
-            }
-
-            ctx.push_resolving_constant(state_index);
-            let lowered = lower_expression(&initializer, ctx, instructions);
-            ctx.pop_resolving_constant();
-            return lowered;
-        }
-
-        // Struct-typed state variables are stored field-by-field in derived slots. Loading the
-        // base slot does not materialize the struct value, so build it by reading each field.
-        if let Some(vt @ ValueType::Struct { .. }) = state_type {
-            let reference = StorageReference {
-                transparent: false,
-                state_index,
-                key_expressions: Vec::new(),
-                key_types: Vec::new(),
-                value_type: vt,
-                field_path: Vec::new(),
-                trailing_key_expressions: Vec::new(),
-                trailing_key_types: Vec::new(),
-            };
-            return emit_storage_load(&reference, ctx, instructions);
-        }
-
-        instructions.push(Instruction::LoadState(state_index));
-        true
+    if let Some(&index) = ctx.state_index_for(identifier) {
+        lower_state_value(index, ctx, instructions)
     } else if identifier.name == "now" && ctx.dialect.has_now() {
         // Before Solidity 0.7, now was an alias of block.timestamp.
         instructions.push(Instruction::LoadRuntimeValue(RuntimeValue::BlockTimestamp));
@@ -159,4 +94,81 @@ pub(crate) fn lower_variable_expression(
         )));
         true
     }
+}
+
+pub(crate) fn lower_state_value(
+    state_index: usize,
+    ctx: &mut LoweringContext,
+    instructions: &mut Vec<Instruction>,
+) -> bool {
+    let state_type = ctx.state_type(state_index).cloned();
+    let const_initializer = ctx.state_metadata(state_index).and_then(|meta| {
+        if meta.is_constant {
+            meta.initializer.clone()
+        } else {
+            None
+        }
+    });
+    if let Some(initializer) = const_initializer {
+        // Guard against infinite recursion when a constant's initializer
+        // (transitively) references itself (`bytes4 constant A = B;
+        // bytes4 constant B = A;`): naive re-inlining here recursed until
+        // the compiler aborted. Fall back to LoadState so the cycle
+        // surfaces as a normal (degenerate) value instead of a blown
+        // native stack — same contract as the member-access fallback.
+        if ctx.is_resolving_constant(state_index) {
+            instructions.push(Instruction::LoadState(state_index));
+            return true;
+        }
+        // Preserve hash160 constants as address literals so downstream manifest
+        // permission inference can recover exact contract hashes for
+        // `Syscalls.contractCall(CONSTANT_HASH, ...)` patterns.
+        if matches!(state_type.as_ref(), Some(ValueType::Address)) {
+            if let Some(bytes) = address_bytes_le_from_expression(&initializer) {
+                instructions.push(Instruction::PushLiteral(LiteralValue::Address(bytes)));
+                return true;
+            }
+        }
+
+        // Canonicalize a `bytesN` constant whose initializer is an
+        // integer-backed literal (e.g. `bytes2 constant B = 0x1234`) to its
+        // big-endian ByteString, so `uint16(B)` / byte indexing read the
+        // face value — not the byte-reversed little-endian Integer the raw
+        // hex literal would lower to (same class as the scalar / struct /
+        // array / mapping-key bytesN canonicalization fixes).
+        if let Some(ty @ ValueType::ByteArray { fixed_len: Some(_) }) = state_type.as_ref() {
+            if super::dispatch::try_lower_bytesn_literal_canonical(
+                &initializer,
+                ty,
+                ctx,
+                instructions,
+            ) {
+                return true;
+            }
+        }
+
+        ctx.push_resolving_constant(state_index);
+        let lowered = lower_expression(&initializer, ctx, instructions);
+        ctx.pop_resolving_constant();
+        return lowered;
+    }
+
+    // Struct-typed state variables are stored field-by-field in derived slots. Loading the
+    // base slot does not materialize the struct value, so build it by reading each field.
+    if let Some(vt @ ValueType::Struct { .. }) = state_type {
+        let reference = StorageReference {
+            transparent: false,
+            state_index,
+            key_expressions: Vec::new(),
+            key_types: Vec::new(),
+            value_type: vt,
+            field_path: Vec::new(),
+            trailing_key_expressions: Vec::new(),
+            trailing_key_types: Vec::new(),
+        };
+        return emit_storage_load(&reference, ctx, instructions);
+    }
+
+    instructions.push(Instruction::LoadState(state_index));
+    true
 }

@@ -22,6 +22,8 @@ pub struct NatspecDocIR {
 /// Representation of a Solidity contract.
 #[derive(Debug, Clone)]
 pub struct ContractIR {
+    /// Source range retained when library bodies are merged into other contracts.
+    pub loc: solang_parser::pt::Loc,
     pub dialect: SolidityDialect,
     pub name: String,
     pub kind: ContractKind,

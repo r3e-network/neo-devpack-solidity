@@ -104,9 +104,7 @@ pub(super) fn numeric_operand(
     if !lower_yul_expression(expr, state, ctx, out) {
         return false;
     }
-    let ty = arrays::variable(expr)
-        .filter(|name| !state.yul_locals.contains_key(*name))
-        .and_then(|name| ctx.variable_type(name));
+    let ty = solidity_operand_type(expr, state, ctx);
     if matches!(
         ty,
         Some(ValueType::ByteArray {
@@ -321,9 +319,7 @@ pub(super) fn encode_word(
     use Instruction::{BinaryOp, Convert, Dup, JumpIf, Label};
     let int = |n: u32| Instruction::PushLiteral(LiteralValue::Integer(n.into()));
     let literal = literal_word(value_expr);
-    let ty = arrays::variable(value_expr)
-        .filter(|name| !state.yul_locals.contains_key(*name))
-        .and_then(|name| ctx.variable_type(name));
+    let ty = solidity_operand_type(value_expr, state, ctx);
     let width = match ty {
         Some(ValueType::ByteArray { fixed_len }) => fixed_len,
         _ => None,

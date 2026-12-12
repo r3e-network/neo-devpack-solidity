@@ -58,6 +58,7 @@ pub(super) fn scope(
     if !scope.bindings.is_empty() {
         state.function_scopes.push(scope.clone());
     }
+    let view_start = state.calldata_bindings.len();
     let mut rest = stmts;
     let mut ok = true;
     while let Some((stmt, next)) = rest.split_first() {
@@ -72,6 +73,7 @@ pub(super) fn scope(
             break;
         }
     }
+    pointers::finish(view_start, state, out);
     ok = ok && tail(state, ctx, out);
     while ok {
         let next = scope.pending.borrow_mut().pop_front();
@@ -187,6 +189,17 @@ pub(super) fn declare(
     ctx: &mut LoweringContext,
     out: &mut Vec<Instruction>,
 ) -> bool {
+    if let ([id], Some(expr)) = (ids, init) {
+        if let Some(address) = pointers::parse(expr, state, ctx) {
+            if !address.emit(state, ctx, out) {
+                return false;
+            }
+            let slot = bind(id, state, ctx);
+            state.calldata_pointers.insert(slot, address.source);
+            out.push(Instruction::StoreLocal(slot));
+            return true;
+        }
+    }
     match init {
         None => out.extend(ids.iter().map(|_| int(0))),
         Some(expr) if ids.len() == 1 => {
@@ -216,6 +229,20 @@ pub(super) fn assign(
     out: &mut Vec<Instruction>,
 ) -> bool {
     if let [Expr::Variable(id)] = targets {
+        if let Some(&slot) = state.yul_locals.get(&id.name) {
+            if let Some(root) = state.calldata_pointers.get(&slot) {
+                let Some(next) = pointers::parse(value, state, ctx) else {
+                    return false;
+                };
+                // A loop may advance a cursor but may not make its root
+                // depend on which branch or iteration ran last.
+                if next.source != *root || !next.emit(state, ctx, out) {
+                    return false;
+                }
+                out.push(Instruction::StoreLocal(slot));
+                return true;
+            }
+        }
         if !buffers::read_word(&id.name, value, state, ctx, out)
             .unwrap_or_else(|| lower_yul_expression(value, state, ctx, out))
         {
@@ -234,6 +261,14 @@ pub(super) fn assign(
             return false;
         };
         let name = &id.name;
+        if state
+            .yul_locals
+            .get(name)
+            .is_some_and(|slot| state.calldata_pointers.contains_key(slot))
+            || pointers::binding(name, state, ctx).is_some()
+        {
+            return false;
+        }
         slots::bind(name, Some(value), state, ctx);
         if !state.yul_locals.contains_key(name)
             && ctx.variable_type(name) == Some(ValueType::Boolean)

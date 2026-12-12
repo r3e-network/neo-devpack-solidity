@@ -443,3 +443,180 @@ fn indexed_struct_field_writes_evaluate_the_index_once() {
     assert!(ok, "{exc:?}");
     assert_eq!(num_bigint::BigUint::from_bytes_le(&data), 22112u32.into());
 }
+
+#[test]
+fn calldata_pointer_aliases_keep_the_root_through_loops_and_copies() {
+    let src = r#"
+    pragma solidity ^0.8.24;
+    contract C {
+        function run(bytes calldata data) external pure returns (uint256 result) {
+            bytes memory out = new bytes(3);
+            assembly {
+                let cursor := data.offset
+                let end := add(data.length, cursor)
+                for {} lt(cursor,end) { cursor := add(cursor,32) } {
+                    let word := calldataload(cursor)
+                    result := add(result,byte(0,word))
+                }
+                let copyFrom := add(1, data.offset)
+                calldatacopy(add(out,32), copyFrom,3)
+                result := add(mul(result,100),sub(cursor,end))
+            }
+            return result*1000 + uint256(uint8(out[0]))*10 + uint8(out[2]);
+        }
+        function read(bytes calldata data) external pure returns (uint256) {
+            bytes calldata slice;
+            assembly {
+                let base := data.offset
+                let header := add(base, calldataload(base))
+                let len := calldataload(header)
+                slice.length := len
+                slice.offset := add(header,32)
+                if lt(add(base,data.length),add(slice.offset,slice.length)) { revert(0,0) }
+            }
+            return slice.length*1000+uint8(slice[0]);
+        }
+    }"#;
+    let mut scan = vec![0; 33];
+    scan[0] = 3;
+    scan[1] = 9;
+    scan[3] = 5;
+    scan[32] = 7;
+    let mut record = vec![0; 66];
+    record[31] = 32;
+    record[63] = 2;
+    record[64] = 255;
+    for level in 0..=3 {
+        let artifact = &compile_contracts(src, false, level).unwrap()[0];
+        assert!(!artifact
+            .warnings
+            .iter()
+            .any(|w| w.message.contains("compiled as no-op")));
+        for (name, data, expected) in [
+            ("run", scan.clone(), 1_031_095u64),
+            ("run", vec![1, 3], 130_030),
+            ("read", record.clone(), 2255),
+        ] {
+            let mut rt = NeoRuntime::new(RuntimeConfig::default()).unwrap();
+            let r = rt
+                .call_method(
+                    &artifact.bytecode,
+                    &artifact.tokens,
+                    &artifact.manifest,
+                    name,
+                    &[StackItem::byte_array(data)],
+                )
+                .unwrap();
+            assert!(r.success, "{name} -O{level}: {:?}", r.exception);
+            assert_eq!(
+                num_bigint::BigUint::from_bytes_le(&r.return_data),
+                expected.into()
+            );
+        }
+    }
+}
+
+#[test]
+fn independent_calldata_buffers_cannot_share_an_absolute_pointer() {
+    for body in [
+        "let p := a.offset let q := b.offset value := sub(p,q)",
+        "let p := a.offset if b.length { p := b.offset } value := calldataload(p)",
+        "let p := a.offset value := p",
+        "let p := a.offset value := lt(p, b.offset)",
+    ] {
+        let src = format!("pragma solidity ^0.8.24; contract C {{ function read(bytes calldata a, bytes calldata b) external pure returns(uint value) {{ assembly {{ {body} }} }} }}");
+        let artifact = &compile_contracts(&src, false, 2).unwrap()[0];
+        assert!(
+            artifact
+                .warnings
+                .iter()
+                .any(|w| w.message.contains("compiled as no-op")),
+            "{body}"
+        );
+    }
+}
+
+#[test]
+fn merged_library_constants_keep_solidity_and_yul_scope() {
+    let src = include_str!("fixtures/solidity_compat/LibraryScopes.sol");
+    let cases: Vec<(String, u64)> =
+        serde_json::from_str(include_str!("fixtures/solidity_compat/scope_cases.json")).unwrap();
+    let left = src.find("library Left").unwrap();
+    let right = src.find("library Right").unwrap();
+    let host = src.find("contract LibraryScopes").unwrap();
+    let reversed = [
+        &src[..left],
+        &src[right..host],
+        &src[left..right],
+        &src[host..],
+    ]
+    .concat();
+    for source in [src, &reversed] {
+        for level in 0..=3 {
+            let artifact = &compile_contracts(source, false, level).unwrap()[0];
+            assert!(
+                !artifact
+                    .warnings
+                    .iter()
+                    .any(|warning| warning.message.contains("compiled as no-op")
+                        || warning.message.contains("conflicting duplicate constant")),
+                "{:?}",
+                artifact.warnings
+            );
+            for (method, expected) in &cases {
+                let mut rt = NeoRuntime::new(RuntimeConfig::default()).unwrap();
+                let result = rt
+                    .call_method(
+                        &artifact.bytecode,
+                        &artifact.tokens,
+                        &artifact.manifest,
+                        method,
+                        &[],
+                    )
+                    .unwrap();
+                assert!(result.success, "{method} -O{level}: {:?}", result.exception);
+                assert_eq!(
+                    num_bigint::BigUint::from_bytes_le(&result.return_data),
+                    (*expected).into(),
+                    "{method} -O{level}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_missing_library_constant_cannot_resolve_to_host_state() {
+    let source = r#"pragma solidity ^0.8.24;
+        library L { uint constant OTHER = 3; }
+        contract C {
+            uint constant VALUE = 7;
+            function bad() external pure returns(uint) { return L.VALUE; }
+        }"#;
+    assert!(compile_contracts(source, false, 2).is_err());
+}
+
+#[test]
+fn library_merging_keeps_file_constants_and_storage_separate() {
+    for decl in [
+        "uint256 constant VALUE = 5; contract C {",
+        "contract C { uint256 public VALUE;",
+    ] {
+        let source = format!(
+            r#"pragma solidity ^0.8.24;
+            library L {{
+                uint256 constant VALUE = 7;
+                function read() internal pure returns(uint256) {{ return VALUE; }}
+            }}
+            {decl}
+                function run() external view returns(uint256) {{
+                    return VALUE * 100 + L.read() * 10 + L.VALUE;
+                }}
+            }}"#
+        );
+        let (success, data, error) = compile_and_run(&source, "run", &[]);
+        assert!(success, "{error:?}");
+        let expected = if decl.contains("public") { 77u32 } else { 577 };
+        assert_eq!(num_bigint::BigUint::from_bytes_le(&data), expected.into());
+    }
+}

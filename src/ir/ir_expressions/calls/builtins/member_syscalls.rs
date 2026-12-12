@@ -64,7 +64,7 @@ pub(crate) fn try_lower_syscalls_member_builtin(
             }
 
             if let Expression::Variable(identifier) = &args[0] {
-                if let Some(state_index) = ctx.state_index_map.get(&identifier.name).copied() {
+                if let Some(state_index) = ctx.state_index_for(identifier).copied() {
                     if let Some(initializer) = ctx
                         .state_metadata(state_index)
                         .and_then(|meta| meta.is_constant.then(|| meta.initializer.clone()))

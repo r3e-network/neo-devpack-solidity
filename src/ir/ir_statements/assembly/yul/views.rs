@@ -36,29 +36,6 @@ fn suffix<'a>(e: &'a Expr, name: &str) -> Option<&'a str> {
     arrays::variable(base)
 }
 
-// Match exactly one source.offset and additive byte displacements. Never
-// treat a raw EVM absolute offset as an offset into a particular Neo value.
-fn origin<'a>(expr: &'a Expr, offsets: &mut Vec<&'a Expr>) -> Option<&'a str> {
-    if let Some(name) = suffix(expr, "offset") {
-        return Some(name);
-    }
-    let [a, b] = arrays::args(expr, "add")? else {
-        return None;
-    };
-    // Evaluate displacements in Yul's right-to-left order.
-    if let Some(src) = origin(b, offsets) {
-        offsets.push(a);
-        return Some(src);
-    }
-    let mark = offsets.len();
-    offsets.push(b);
-    let src = origin(a, offsets);
-    if src.is_none() {
-        offsets.truncate(mark);
-    }
-    src
-}
-
 /// Match a struct pointer or a pair of array .offset/.length bindings
 /// at any position in the block. Surrounding Yul locals remain visible.
 pub(super) fn lower(
@@ -84,16 +61,10 @@ pub(super) fn lower(
     if state.yul_locals.contains_key(name) {
         return None;
     }
-    let mut offsets = Vec::new();
-    let src = origin(pointer, &mut offsets)?;
-    if !buffers::memory_bytes(src, state, ctx) || ctx.storage_alias(name).is_some() {
+    let address = pointers::parse(pointer, state, ctx)?;
+    if ctx.storage_alias(name).is_some() || pointers::binding(name, state, ctx).is_some() {
         return None;
     }
-    let load = if let Some(&p) = ctx.param_index_map.get(src) {
-        Instruction::LoadParameter(p)
-    } else {
-        LoadLocal(ctx.resolve_local(src)?)
-    };
     let slot = ctx.resolve_local(name)?;
     let ty = ctx.local_type(slot)?.clone();
     let bytes = matches!(
@@ -125,13 +96,10 @@ pub(super) fn lower(
         None
     };
     let pos = ctx.allocate_local("#calldata_base".into(), None);
-    out.push(int(0));
-    for n in offsets {
-        if !lower_yul_expression(n, state, ctx, out) {
-            return Some((false, consumed));
-        }
-        out.push(BinaryOp(BinaryOperator::Add));
+    if !address.emit(state, ctx, out) {
+        return Some((false, consumed));
     }
+    let load = address.source;
     out.push(StoreLocal(pos));
     if !length_first {
         if let (Some(n), Some(slot)) = (length, count) {
@@ -141,21 +109,17 @@ pub(super) fn lower(
             out.push(StoreLocal(slot));
         }
     }
-    if bytes {
-        let Some(count) = count else {
-            return Some((false, consumed));
-        };
-        out.extend([
-            load,
-            LoadLocal(pos),
-            LoadLocal(count),
-            Instruction::Substr,
-            Instruction::Convert {
-                target: ConvertTarget::ByteArray,
-            },
-            StoreLocal(slot),
-        ]);
-        return Some((true, consumed));
+    if let Some(count) = count {
+        state.calldata_bindings.push(pointers::Binding {
+            slot,
+            source: load.clone(),
+            pos,
+            count,
+            bytes,
+        });
+        if bytes {
+            return Some((true, consumed));
+        }
     }
     descriptor(load, pos, out);
     if let Some(slot) = count {

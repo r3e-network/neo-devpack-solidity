@@ -17,7 +17,7 @@ pub(crate) fn resolve_signature_string(expr: &Expression, ctx: &LoweringContext)
             Some(String::from_utf8_lossy(&string_literal_bytes(parts)).to_string())
         }
         Expression::Variable(identifier) => {
-            let state_index = ctx.state_index_map.get(&identifier.name).copied()?;
+            let state_index = ctx.state_index_for(identifier).copied()?;
             let meta = ctx.state_metadata(state_index)?;
             if !meta.is_constant {
                 return None;
@@ -412,11 +412,15 @@ fn literal_target(expr: &Expression) -> Option<SystemTarget> {
     matches!(index, 1..=9 | 0x100).then_some(SystemTarget::Precompile(index))
 }
 
-pub(crate) fn constant_system_target(name: &str, ctx: &LoweringContext) -> Option<SystemTarget> {
+pub(crate) fn constant_system_target(
+    id: &Identifier,
+    ctx: &LoweringContext,
+) -> Option<SystemTarget> {
+    let name = &id.name;
     if ctx.param_index_map.contains_key(name) || ctx.resolve_local(name).is_some() {
         return None;
     }
-    let meta = ctx.state_metadata(*ctx.state_index_map.get(name)?)?;
+    let meta = ctx.state_metadata(*ctx.state_index_for(id)?)?;
     if !meta.is_constant {
         return None;
     }
@@ -426,7 +430,7 @@ pub(crate) fn constant_system_target(name: &str, ctx: &LoweringContext) -> Optio
 pub(crate) fn system_target(expr: &Expression, ctx: &LoweringContext) -> Option<SystemTarget> {
     match expr {
         Expression::Parenthesis(_, inner) => system_target(inner, ctx),
-        Expression::Variable(id) => constant_system_target(&id.name, ctx),
+        Expression::Variable(id) => constant_system_target(id, ctx),
         _ => literal_target(expr),
     }
 }

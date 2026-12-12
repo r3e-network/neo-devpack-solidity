@@ -526,7 +526,7 @@ pub(crate) fn infer_type_from_expression_inner(
                     bits: 8,
                 })
             } else {
-                ctx.variable_type(&identifier.name)
+                ctx.identifier_type(identifier)
                     .or_else(|| {
                         // In type contexts solang-parser represents user-defined type names (e.g.,
                         // structs) as `Expression::Variable`. Resolve by scanning known value types
@@ -554,7 +554,7 @@ pub(crate) fn infer_type_from_expression_inner(
                 if ctx.is_contract_type_name(&owner.name)
                     && resolve_static_library_base(inner, ctx).is_some()
                 {
-                    if let Some(&index) = ctx.state_index_map.get(&member.name) {
+                    if let Some(&index) = ctx.member_state_index(&owner.name, &member.name) {
                         if ctx.state_metadata(index).is_some_and(|m| m.is_constant) {
                             return ctx.state_type(index).cloned();
                         }

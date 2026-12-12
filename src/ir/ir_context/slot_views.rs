@@ -41,7 +41,7 @@ pub(crate) fn storage_argument(
         if ctx.resolve_local(&id.name).is_some() || ctx.param_index_map.contains_key(&id.name) {
             return None;
         }
-        let index = *ctx.state_index_map.get(&id.name)?;
+        let index = *ctx.state_index_for(id)?;
         let ty = ctx.state_type(index)?;
         if matches!(
             ty,

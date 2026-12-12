@@ -118,7 +118,7 @@ pub(crate) fn validate_state_variables(
                 )).with_code("W_TRANSIENT_INVOCATION"),
             );
         }
-        match &state.name {
+        match &metadata.state_key(state) {
             Some(name) => {
                 let current_non_constant = !state.is_constant;
                 if let Some(seen) = state_names.get_mut(name) {

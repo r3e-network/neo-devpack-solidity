@@ -49,6 +49,7 @@ pub(crate) fn build_selector_registry(
     let mut interface_types: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut internal_library_functions = std::collections::HashMap::new();
     let mut library_signatures = std::collections::HashMap::new();
+    let mut library_scopes = std::collections::BTreeMap::new();
     let mut library_value_types = std::collections::HashSet::new();
     let mut concrete_bases = std::collections::HashSet::new();
     for contract in contract_map.values() {
@@ -61,6 +62,9 @@ pub(crate) fn build_selector_registry(
         if matches!(contract.kind, ContractKind::Library)
             && !is_builtin_library_name(&contract.name)
         {
+            if let solang_parser::pt::Loc::File(file, start, end) = contract.loc {
+                library_scopes.insert((file, start), (end, contract.name.clone()));
+            }
             library_value_types.extend(
                 contract
                     .type_aliases
@@ -215,6 +219,7 @@ pub(crate) fn build_selector_registry(
         concrete_bases,
         external_methods,
         internal_library_functions,
+        library_scopes,
         library_signatures,
         library_value_types,
         type_method_selectors,

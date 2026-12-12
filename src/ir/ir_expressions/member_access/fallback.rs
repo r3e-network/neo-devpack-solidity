@@ -48,39 +48,8 @@ pub(crate) fn lower_generic_member_access(
         if is_namespace_identifier(&namespace_id.name, ctx)
             && ctx.is_contract_type_name(&namespace_id.name)
         {
-            if let Some(state_index) = ctx.state_index_map.get(&member.name).copied() {
-                let state_type = ctx.state_type(state_index).cloned();
-                let const_initializer = ctx.state_metadata(state_index).and_then(|meta| {
-                    if meta.is_constant {
-                        meta.initializer.clone()
-                    } else {
-                        None
-                    }
-                });
-
-                if let Some(initializer) = const_initializer {
-                    // Guard against infinite recursion: if this constant is already
-                    // being resolved (its initializer references another constant
-                    // that aliases back to this one), fall through to LoadState.
-                    if ctx.is_resolving_constant(state_index) {
-                        instructions.push(Instruction::LoadState(state_index));
-                        return true;
-                    }
-                    if matches!(state_type.as_ref(), Some(ValueType::Address)) {
-                        if let Some(bytes) = address_bytes_le_from_expression(&initializer) {
-                            instructions
-                                .push(Instruction::PushLiteral(LiteralValue::Address(bytes)));
-                            return true;
-                        }
-                    }
-                    ctx.push_resolving_constant(state_index);
-                    let result = lower_expression(&initializer, ctx, instructions);
-                    ctx.pop_resolving_constant();
-                    return result;
-                }
-
-                instructions.push(Instruction::LoadState(state_index));
-                return true;
+            if let Some(&index) = ctx.member_state_index(&namespace_id.name, &member.name) {
+                return lower_state_value(index, ctx, instructions);
             }
 
             // A qualified internal function value (e.g. Comparators.lt)

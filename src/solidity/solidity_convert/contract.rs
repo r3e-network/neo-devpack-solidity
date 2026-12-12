@@ -190,7 +190,13 @@ pub(crate) fn convert_contract(
     // code. A declaration in contract scope takes precedence.
     let mut variables = contract.state_variables;
     for constant in contract.file_constants {
-        if !variables.iter().any(|v| v.name == constant.name) {
+        if !variables.iter().any(|v| {
+            v.name == constant.name
+                && (!v.is_constant
+                    || selector_registry
+                        .merged_constant_owner(&contract.name, v.initializer.as_ref())
+                        .is_none())
+        }) {
             variables.push(constant);
         }
     }

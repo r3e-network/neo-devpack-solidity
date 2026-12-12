@@ -28,7 +28,7 @@ pub(super) fn lower(
             SystemTarget::History
         }
         YulExpression::Variable(id) if !state.yul_locals.contains_key(&id.name) => {
-            constant_system_target(&id.name, ctx)?
+            constant_system_target(id, ctx)?
         }
         _ => SystemTarget::Precompile(
             [2u16, 3, 4, 5, 256]

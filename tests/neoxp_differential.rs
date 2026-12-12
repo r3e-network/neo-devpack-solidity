@@ -1462,6 +1462,8 @@ fn pinned_library_semantics_on_neoxp() {
         "DeploymentProbe",
         "CheckedTransfer",
         "CheckedEmptyTransfer",
+        "LibraryScopes",
+        "RouterWords",
         "SignedWords",
     ] {
         let prefix = work.path().join(name);
@@ -1487,7 +1489,49 @@ fn pinned_library_semantics_on_neoxp() {
         );
         let nef = prefix.with_extension("nef");
         let node = NeoxpEnv::deploy(&nef);
-        if name == "CheckedTransfer" {
+        if name == "LibraryScopes" {
+            let cases: Vec<(String, u64)> =
+                serde_json::from_str(include_str!("fixtures/solidity_compat/scope_cases.json"))
+                    .unwrap();
+            for (method, expected) in cases {
+                assert_eq!(
+                    node.invoke_value(&method, &[]),
+                    expected.to_string(),
+                    "{method}"
+                );
+            }
+        } else if name == "RouterWords" {
+            use base64::{engine::general_purpose::STANDARD, Engine};
+            let cases: Vec<(String, String, Option<u64>)> =
+                serde_json::from_str(include_str!("fixtures/solidity_compat/router_cases.json"))
+                    .unwrap();
+            for (index, (method, bytes, expected)) in cases.into_iter().enumerate() {
+                let data = STANDARD.encode(hex::decode(bytes).unwrap());
+                let args = json!([{"type":"ByteArray","value":data}]);
+                if let Some(number) = expected {
+                    assert_eq!(
+                        node.invoke_json(&method, args),
+                        number.to_string(),
+                        "{method} #{index}"
+                    );
+                } else {
+                    let failure = node.invoke_result(&method, &args);
+                    assert_eq!(failure["state"], "FAULT", "{method} #{index}: {failure}");
+                    // Catch the raw revert payload in Solidity since the
+                    // exception text can discard non-UTF8 selector bytes.
+                    let catcher = if method == "tail" {
+                        "caughtTail"
+                    } else {
+                        "caught"
+                    };
+                    assert_eq!(
+                        node.invoke_json(catcher, args),
+                        STANDARD.encode([0x3b, 0x99, 0xb5, 0x3d]),
+                        "{method} #{index}"
+                    );
+                }
+            }
+        } else if name == "CheckedTransfer" {
             assert_eq!(node.invoke_value("run", &[3]), "703");
             for (amount, reason) in [(12, "GPv2: failed transfer"), (13, "rejected by token")] {
                 let failure = node.invoke_result("run", &json!([amount]));

@@ -110,14 +110,49 @@ impl<'a> LoweringContext<'a> {
             .and_then(|idx| self.param_types.get(*idx))
     }
 
+    /// Source locations survive modifier expansion, storage-helper inlining,
+    /// and constant substitution. Looking up the declaring range also keeps
+    /// free functions copied into a library in their source-unit scope.
+    pub(crate) fn state_index_for(&self, id: &Identifier) -> Option<&usize> {
+        if let Some(owner) = self.selector_registry.library_owner(id.loc) {
+            if owner != self.current_contract_name() {
+                if let Some(index) = self.state_index_map.get(&format!("{owner}.{}", id.name)) {
+                    return Some(index);
+                }
+            }
+        }
+        self.state_index_map.get(&id.name)
+    }
+
+    pub(crate) fn member_state_index(&self, owner: &str, name: &str) -> Option<&usize> {
+        if owner != self.current_contract_name()
+            && self
+                .selector_registry
+                .internal_library_functions
+                .contains_key(owner)
+        {
+            self.state_index_map.get(&format!("{owner}.{name}"))
+        } else {
+            self.state_index_map.get(name)
+        }
+    }
+
+    pub(crate) fn identifier_type(&self, id: &Identifier) -> Option<ValueType> {
+        self.lexical_type(&id.name)
+            .or_else(|| self.state_type(*self.state_index_for(id)?).cloned())
+    }
+
     pub(crate) fn variable_type(&self, name: &str) -> Option<ValueType> {
+        self.lexical_type(name)
+            .or_else(|| self.state_type(*self.state_index_map.get(name)?).cloned())
+    }
+
+    fn lexical_type(&self, name: &str) -> Option<ValueType> {
+        if !self.resolving_constants.is_empty() {
+            return None;
+        }
         if let Some(reference) = self.storage_alias(name) {
             return Some(reference.value_type.clone());
-        }
-        if let Some(index) = self.state_index_map.get(name) {
-            if let Some(ty) = self.state_type(*index) {
-                return Some(ty.clone());
-            }
         }
         if let Some(ty) = self.parameter_type(name) {
             return Some(ty.clone());

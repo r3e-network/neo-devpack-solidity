@@ -63,8 +63,7 @@ pub(crate) fn is_integer_backed_bytesn_operand(expr: &Expression, ctx: &Lowering
         Expression::HexNumberLiteral(..) => true,
         expr if decimal_zero(expr) => true,
         Expression::Variable(id) => ctx
-            .state_index_map
-            .get(&id.name)
+            .state_index_for(id)
             .and_then(|index| ctx.state_metadata(*index))
             .map(|meta| meta.is_constant)
             .unwrap_or(false),
@@ -88,7 +87,7 @@ pub(crate) fn fixed_len_bytes_be_from_hex_or_const(
         other => other,
     };
     if let Expression::Variable(id) = inner {
-        let index = *ctx.state_index_map.get(&id.name)?;
+        let index = *ctx.state_index_for(id)?;
         let meta = ctx.state_metadata(index)?;
         if meta.is_constant {
             let initializer = meta.initializer.clone()?;

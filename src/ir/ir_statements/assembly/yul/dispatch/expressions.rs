@@ -48,6 +48,9 @@ pub(crate) fn lower_yul_expression(
         }
         YulExpression::Variable(ident) => {
             if let Some(&slot) = state.yul_locals.get(&ident.name) {
+                if state.calldata_pointers.contains_key(&slot) {
+                    return false;
+                }
                 instructions.push(Instruction::LoadLocal(slot));
                 return true;
             }
@@ -67,8 +70,7 @@ pub(crate) fn lower_yul_expression(
                 return true;
             }
             if ctx
-                .state_index_map
-                .get(&ident.name)
+                .state_index_for(ident)
                 .and_then(|i| ctx.state_metadata(*i))
                 .is_some_and(|m| m.is_constant && m.initializer.is_some())
             {
@@ -115,6 +117,12 @@ pub(crate) fn lower_yul_expression(
             slots::key(base, state, ctx, instructions).is_some()
         }
         YulExpression::SuffixAccess(_, base, id) if id.name == "length" => {
+            if let Some(view) =
+                arrays::variable(base).and_then(|name| pointers::binding(name, state, ctx))
+            {
+                instructions.push(Instruction::LoadLocal(view.count));
+                return true;
+            }
             if !arrays::variable(base).is_some_and(|name| buffers::memory_bytes(name, state, ctx))
                 || !lower_yul_expression(base, state, ctx, instructions)
             {
@@ -218,9 +226,15 @@ pub(crate) fn lower_yul_function_call_as_expression(
             let [a, b] = call.arguments.as_slice() else {
                 return false;
             };
-            if !lower_yul_expression(a, state, ctx, instructions)
-                || !lower_yul_expression(b, state, ctx, instructions)
-            {
+            // Subtracting two pointers into the same byte string cancels
+            // the absolute ABI base, leaving a plain uint256 distance.
+            let distance = (name == "sub")
+                .then(|| pointers::pair(&call.arguments, state, ctx, instructions))
+                .flatten();
+            if !distance.unwrap_or_else(|| {
+                lower_yul_expression(a, state, ctx, instructions)
+                    && lower_yul_expression(b, state, ctx, instructions)
+            }) {
                 return false;
             }
             let wrapped = Instruction::CallFunction {
@@ -358,10 +372,10 @@ pub(crate) fn lower_yul_function_call_as_expression(
             if call.arguments.len() != 2 {
                 return false;
             }
-            if !opcodes::numeric_operand(&call.arguments[0], state, ctx, instructions) {
-                return false;
-            }
-            if !opcodes::numeric_operand(&call.arguments[1], state, ctx, instructions) {
+            if !pointers::pair(&call.arguments, state, ctx, instructions).unwrap_or_else(|| {
+                opcodes::numeric_operand(&call.arguments[0], state, ctx, instructions)
+                    && opcodes::numeric_operand(&call.arguments[1], state, ctx, instructions)
+            }) {
                 return false;
             }
             // EVM `lt`/`gt` are UNSIGNED comparisons; native NeoVM LT/GT are

@@ -15,7 +15,7 @@ fn topic_hash(expr: &Expr, state: &YulLoweringState, ctx: &LoweringContext) -> O
             {
                 return None;
             }
-            let meta = ctx.state_metadata(*ctx.state_index_map.get(&id.name)?)?;
+            let meta = ctx.state_metadata(*ctx.state_index_for(id)?)?;
             if !meta.is_constant {
                 return None;
             }

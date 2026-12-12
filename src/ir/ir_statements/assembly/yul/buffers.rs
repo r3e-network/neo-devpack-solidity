@@ -339,35 +339,6 @@ pub(super) fn read_payload(
     read_at(base, index, state, ctx, out, numeric)
 }
 
-fn calldata_position<'a>(
-    addr: &'a Expr,
-    state: &YulLoweringState,
-    ctx: &LoweringContext,
-) -> Option<(&'a Expr, Position<'a>)> {
-    fn source<'a>(
-        expr: &'a Expr,
-        state: &YulLoweringState,
-        ctx: &LoweringContext,
-    ) -> Option<&'a Expr> {
-        let Expr::SuffixAccess(_, base, id) = expr else {
-            return None;
-        };
-        (id.name == "offset" && memory_bytes(variable(base)?, state, ctx)).then_some(base.as_ref())
-    }
-    if let Some(base) = source(addr, state, ctx) {
-        return Some((base, Position::Constant(0)));
-    }
-    let [a, b] = args(addr, "add")? else {
-        return None;
-    };
-    for (base, index) in [(a, b), (b, a)] {
-        if let Some(src) = source(base, state, ctx) {
-            return Some((src, Position::Index(index)));
-        }
-    }
-    None
-}
-
 pub(super) fn read_calldata(
     addr: &Expr,
     state: &mut YulLoweringState,
@@ -375,8 +346,16 @@ pub(super) fn read_calldata(
     out: &mut Vec<Instruction>,
     numeric: bool,
 ) -> Option<bool> {
-    let (base, index) = calldata_position(addr, state, ctx)?;
-    read_at(base, index, state, ctx, out, numeric)
+    let address = pointers::parse(addr, state, ctx)?;
+    if !address.emit(state, ctx, out) {
+        return Some(false);
+    }
+    let pos = ctx.allocate_local("#word_pos".into(), None);
+    out.push(Instruction::StoreLocal(pos));
+    let src = ctx.allocate_local("#word_src".into(), None);
+    out.extend([address.source, Instruction::StoreLocal(src)]);
+    read_word_at(src, pos, ctx, out, numeric);
+    Some(true)
 }
 
 fn read_at(
@@ -398,6 +377,17 @@ fn read_at(
         return Some(false);
     }
     out.push(Instruction::StoreLocal(pos));
+    read_word_at(src, pos, ctx, out, numeric);
+    Some(true)
+}
+
+fn read_word_at(
+    src: usize,
+    pos: usize,
+    ctx: &mut LoweringContext,
+    out: &mut Vec<Instruction>,
+    numeric: bool,
+) {
     padded_slice(src, pos, int(32), ctx, out);
     if numeric {
         out.extend([
@@ -412,7 +402,6 @@ fn read_at(
             target: ConvertTarget::ByteArray,
         });
     }
-    Some(true)
 }
 
 /// Copy the visible prefix and zero-fill any bytes past the end.
@@ -431,7 +420,9 @@ fn padded_slice(
         Instruction::LoadLocal(pos),
         Instruction::LoadLocal(src),
         Instruction::GetSize,
-        Instruction::BinaryOp(BinaryOperator::Lt),
+    ]);
+    emit_u256_unsigned_compare(out, BinaryOperator::Lt);
+    out.extend([
         Instruction::JumpIf { target: done },
         Instruction::Dup,
         int(0),
@@ -487,8 +478,7 @@ pub(super) fn copy_calldata(
     if super::arrays::number(count, 0) {
         // Even with an empty range, evaluate non-trivial arguments.
         for value in [source, dest] {
-            if calldata_position(value, state, ctx).is_none()
-                && payload(value, state, ctx).is_none()
+            if pointers::parse(value, state, ctx).is_none() && payload(value, state, ctx).is_none()
             {
                 if !lower_yul_expression(value, state, ctx, out) {
                     return false;
@@ -516,18 +506,18 @@ pub(super) fn copy_calldata(
         ]);
         return true;
     }
-    let Some((base, index)) = calldata_position(source, state, ctx) else {
+    let Some(address) = pointers::parse(source, state, ctx) else {
         return false;
     };
     let id = ctx.next_label();
     let src = ctx.allocate_local(format!("__calldata_src_{id}"), None);
     let pos = ctx.allocate_local(format!("__calldata_pos_{id}"), None);
     let len = ctx.allocate_local(format!("__calldata_len_{id}"), None);
-    if !location(dest, true, state, ctx, out) || !lower_yul_expression(base, state, ctx, out) {
+    if !location(dest, true, state, ctx, out) {
         return false;
     }
-    out.push(Instruction::StoreLocal(src));
-    if !index.emit(state, ctx, out) {
+    out.extend([address.source.clone(), Instruction::StoreLocal(src)]);
+    if !address.emit(state, ctx, out) {
         return false;
     }
     out.push(Instruction::StoreLocal(pos));
@@ -620,9 +610,7 @@ fn low_byte(
     }
     if let Some(ValueType::ByteArray {
         fixed_len: Some(width),
-    }) = variable(value)
-        .filter(|name| !state.yul_locals.contains_key(*name))
-        .and_then(|name| ctx.variable_type(name))
+    }) = solidity_operand_type(value, state, ctx)
     {
         // bytesN is left aligned. Only bytes32 has a non-padding low byte.
         if width < 32 {
@@ -683,13 +671,10 @@ pub(super) fn byte(
             return ok;
         }
     }
-    let width = variable(word)
-        .filter(|name| !state.yul_locals.contains_key(*name))
-        .and_then(|name| ctx.variable_type(name))
-        .and_then(|ty| match ty {
-            ValueType::ByteArray { fixed_len } => fixed_len,
-            _ => None,
-        });
+    let width = solidity_operand_type(word, state, ctx).and_then(|ty| match ty {
+        ValueType::ByteArray { fixed_len } => fixed_len,
+        _ => None,
+    });
     if !lower_yul_expression(word, state, ctx, out) || !lower_yul_expression(index, state, ctx, out)
     {
         return false;

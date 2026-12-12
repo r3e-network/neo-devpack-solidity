@@ -172,6 +172,9 @@ pub struct ExternalMethod {
 
 #[derive(Debug, Clone, Default)]
 pub struct SelectorRegistry {
+    /// Disjoint library ranges keyed by (source file, start), with end and owner.
+    /// A copied helper or initializer still belongs to its original declaration.
+    pub library_scopes: std::collections::BTreeMap<(usize, usize), (usize, String)>,
     /// Bases inherited by concrete contracts in this compilation unit.
     pub concrete_bases: std::collections::HashSet<String>,
     /// Owner and selector identify the declaration. A collision within
@@ -195,6 +198,46 @@ pub struct SelectorRegistry {
         std::collections::HashMap<String, std::collections::HashMap<String, Vec<[u8; 4]>>>,
     /// Set of known Solidity interface type names visible to the compilation unit.
     pub interface_types: std::collections::HashSet<String>,
+}
+
+impl SelectorRegistry {
+    pub(crate) fn library_owner(&self, loc: solang_parser::pt::Loc) -> Option<&str> {
+        let solang_parser::pt::Loc::File(file, start, end) = loc else {
+            return None;
+        };
+        let (_, (limit, owner)) = self
+            .library_scopes
+            .range((file, 0)..=(file, start))
+            .next_back()?;
+        (end <= *limit).then_some(owner.as_str())
+    }
+
+    pub(crate) fn merged_constant_owner<'a>(
+        &'a self,
+        host: &str,
+        initializer: Option<&Expression>,
+    ) -> Option<&'a str> {
+        use solang_parser::pt::CodeLocation;
+        self.library_owner(initializer?.loc())
+            .filter(|owner| *owner != host)
+    }
+}
+
+impl ContractMetadata {
+    /// Keep Solidity names intact for metadata consumers. Only the internal
+    /// symbol table qualifies constants imported from other libraries.
+    pub(crate) fn state_key(&self, state: &StateVariableMetadata) -> Option<String> {
+        let name = state.name.as_ref()?;
+        if state.is_constant {
+            if let Some(owner) = self
+                .selector_registry
+                .merged_constant_owner(&self.name, state.initializer.as_ref())
+            {
+                return Some(format!("{owner}.{name}"));
+            }
+        }
+        Some(name.clone())
+    }
 }
 
 #[derive(Debug, Clone)]
