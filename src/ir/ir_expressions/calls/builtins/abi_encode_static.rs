@@ -97,24 +97,23 @@ pub(crate) fn lower_static_abi_slots_for_expr(
 
 pub(crate) fn emit_expr_static_abi_slot_for_value_type(
     value_type: &ValueType,
-    ctx: &mut LoweringContext,
+    _ctx: &mut LoweringContext,
     instructions: &mut Vec<Instruction>,
 ) -> Option<()> {
     match value_type {
-        // Bug #23: signed integers must be sign-extended (0xff..) when negative,
-        // not zero-padded. Route signed-true through the sign-aware buffer.
-        ValueType::Integer { signed: true, .. } | ValueType::Integer { bits: 256, .. } => {
-            instructions.push(Instruction::Convert {
-                target: ConvertTarget::ByteArray,
+        // Neo stores uint256 values with bit 255 set as signed integers.
+        ValueType::Integer { signed, bits } => {
+            instructions.push(Instruction::AbiInteger {
+                width: 32,
+                sign_extend: *signed || *bits == 256,
             });
-            emit_abi_fixed_buffer_signed(ctx, instructions, 32);
             Some(())
         }
-        ValueType::Integer { signed: false, .. } | ValueType::Boolean | ValueType::Address => {
-            instructions.push(Instruction::Convert {
-                target: ConvertTarget::ByteArray,
+        ValueType::Boolean | ValueType::Address => {
+            instructions.push(Instruction::AbiInteger {
+                width: 32,
+                sign_extend: false,
             });
-            emit_abi_fixed_buffer(ctx, instructions, 32, true);
             Some(())
         }
         ValueType::ByteArray {
@@ -134,7 +133,7 @@ pub(crate) fn emit_expr_static_abi_slot_for_value_type(
             // `bytesN` literal passed DIRECTLY (e.g. a top-level `abi.encode`
             // arg) is intercepted before this point by the integer-backed
             // special-case in `lower_static_abi_slots_for_expr`.
-            emit_abi_bytesn_slot(ctx, instructions, *len as usize);
+            instructions.push(Instruction::AbiFixedBytes(*len as usize));
             Some(())
         }
         _ => None,

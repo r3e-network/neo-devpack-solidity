@@ -425,7 +425,10 @@ pub(crate) fn coerce_to_fixed_bytes(
     instructions: &mut Vec<Instruction>,
 ) {
     if reverse && len == 32 {
-        emit_abi_fixed_buffer_signed(ctx, instructions, len);
+        instructions.push(Instruction::AbiInteger {
+            width: len,
+            sign_extend: true,
+        });
         return;
     }
     let tmp_id = ctx.next_label();

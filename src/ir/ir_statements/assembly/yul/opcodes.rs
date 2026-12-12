@@ -349,14 +349,17 @@ pub(super) fn encode_word(
         }
         // Fixed bytes are left-aligned. Integers need big-endian encoding.
         if width != Some(32) {
-            if width.is_none() {
+            if width.is_none() && ty != Some(ValueType::Address) {
                 out.push(Instruction::Convert {
                     target: ConvertTarget::ByteArray,
                 });
             }
             if ty == Some(ValueType::Address) {
                 // The top bit of a UInt160 is data, never a sign bit.
-                emit_abi_fixed_buffer(ctx, out, 32, true);
+                out.push(Instruction::AbiInteger {
+                    width: 32,
+                    sign_extend: false,
+                });
             } else {
                 coerce_to_fixed_bytes(32, width.is_none(), ctx, out);
             }

@@ -306,6 +306,13 @@ pub enum Instruction {
         name: String,
         arg_count: usize,
     },
+    /// Right-align a numeric value into a big-endian ABI word or packed field.
+    AbiInteger {
+        width: usize,
+        sign_extend: bool,
+    },
+    /// Left-align up to `width` bytes of a bytesN value in a zero-filled ABI word.
+    AbiFixedBytes(usize),
     /// NeoVM `CONVERT` opcode. Converts the top stack item to a different StackItemType.
     Convert {
         target: ConvertTarget,

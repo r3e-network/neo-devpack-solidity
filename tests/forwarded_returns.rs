@@ -117,3 +117,60 @@ fn internal_tuples_encode_once_at_external_boundary() {
         }
     }
 }
+
+#[test]
+fn reused_abi_fields_preserve_signedness_alignment_and_byte_order() {
+    let src = r#"
+    pragma solidity ^0.8.20;
+    contract Host {
+        function words(int8 s,uint16 n,bytes3 b,address a) external pure returns(bytes memory) {
+            return abi.encode(s,n,b,a,s,n,b,a);
+        }
+        function packed(int8 s,uint16 n,bytes3 b,address a) external pure returns(bytes memory) {
+            return abi.encodePacked(s,n,b,a,s,n,b,a);
+        }
+    }
+    "#;
+    let address: Vec<u8> = (0x80..0x94).collect();
+    let args = [
+        StackItem::Integer(-2),
+        StackItem::Integer(0x80fe),
+        StackItem::byte_array(vec![0xca, 0xfe, 0x01]),
+        StackItem::byte_array(address.clone()),
+    ];
+    let network: Vec<u8> = address.into_iter().rev().collect();
+    let words = [
+        vec![0xff; 31],
+        vec![0xfe],
+        vec![0; 30],
+        vec![0x80, 0xfe],
+        vec![0xca, 0xfe, 0x01],
+        vec![0; 29 + 12],
+        network.clone(),
+    ]
+    .concat()
+    .repeat(2);
+    let packed = [vec![0xfe, 0x80, 0xfe, 0xca, 0xfe, 0x01], network]
+        .concat()
+        .repeat(2);
+    let mut unoptimized = 0;
+    for level in 0..=3 {
+        let compiled =
+            compile_contracts_with_options(src, false, CompileOptions::new(level, false)).unwrap();
+        let host = &compiled[0];
+        if level == 0 {
+            unoptimized = host.bytecode.len();
+        }
+        if level >= 2 {
+            assert!(host.bytecode.len() < unoptimized);
+        }
+        let mut rt = NeoRuntime::new(Default::default()).unwrap();
+        for (name, expected) in [("words", &words), ("packed", &packed)] {
+            let result = rt
+                .call_method(&host.bytecode, &host.tokens, &host.manifest, name, &args)
+                .unwrap();
+            assert!(result.success, "{name} O{level} {:?}", result.exception);
+            assert_eq!(&result.return_data, expected, "{name} O{level}");
+        }
+    }
+}

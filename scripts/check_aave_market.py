@@ -31,20 +31,25 @@ def check_markets(compiler, modules, work, run, xp, fixtures, level, callt):
         return address, dict(nefBytes=len(nef), scriptBytes=script_size(nef), transactionScriptBytes=size,
                              uncompressedWithoutArgs=deployment_script_size(nef, manifest))
 
-    def operation(address, method, args):
+    def raw_hash(value):
         # Neo Express interprets raw hex arguments in memory order.
-        encoded = ["0x" + bytes.fromhex(v[2:])[::-1].hex() if isinstance(v, str) else v for v in args]
+        return "0x" + bytes.fromhex(value[2:])[::-1].hex()
+
+    def operation(address, method, args):
+        encoded = [raw_hash(v) if isinstance(v, str) else v for v in args]
         return dict(contract=address, operation=method, args=encoded)
 
-    def check(address, method, args, expected=None, *, commit=False, error=None, events=None):
-        invocation.write_text(json.dumps(operation(address, method, args)), encoding="utf-8")
+    def execute(operations, commit=False):
+        invocation.write_text(json.dumps(operations), encoding="utf-8")
         if commit:
             tx = json.loads(xp("contract", "invoke", "-j", invocation, "node1"))
             log = json.loads(xp("show", "transaction", tx))["application-log"]["executions"][0]
-            state = log["vmstate"]
-        else:
-            log = json.loads(xp("contract", "invoke", "-r", "-j", invocation, "node1"))
-            state = log["state"]
+            return log, log["vmstate"]
+        log = json.loads(xp("contract", "invoke", "-r", "-j", invocation, "node1"))
+        return log, log["state"]
+
+    def check(address, method, args, expected=None, *, commit=False, error=None, events=None):
+        log, state = execute(operation(address, method, args), commit)
         if error:
             reason = (log.get("exception") or "").rstrip("\0")
             if state != "FAULT" or not reason.endswith(chr(len(error)) + error):
@@ -68,12 +73,11 @@ def check_markets(compiler, modules, work, run, xp, fixtures, level, callt):
         health = (risk * 10**18 + borrowed // 2) // borrowed if borrowed else 2**256 - 1
         account = [value, borrowed, max(0, (value + 1) // 2 - borrowed),
                    8000 if value else 0, 5000 if value else 0, health]
-        invocation.write_text(json.dumps(reads), encoding="utf-8")
-        log = json.loads(xp("contract", "invoke", "-r", "-j", invocation, "node1"))
+        log, state = execute(reads)
         encoded = b"".join(word.to_bytes(32, "big") for word in account)
         expected = [dict(type="Integer", value=str(v)) for v in balances]
         expected.append(dict(type="ByteString", value=base64.b64encode(encoded).decode()))
-        if log["state"] != "HALT" or log["stack"] != expected:
+        if state != "HALT" or log["stack"] != expected:
             raise ValueError(f"Credit state mismatch after {step}: {log}")
         return dict(balances=balances, account=[str(v) for v in account])
 
@@ -210,11 +214,81 @@ def check_markets(compiler, modules, work, run, xp, fixtures, level, callt):
         liquidation.append(check_account(reads, after, 22, 0, "liquidation"))
         check(probe, "run", [market, asset, 2, 22], 22, commit=True)
         check(maker, "redeem", [market, quote], 800, commit=True)
+        flow = json.loads((fixtures / "interest_flow.json").read_text(encoding="utf-8"))
+        strategy_name = "DefaultReserveInterestRateStrategy"
+        params = [{"integer": str(v * 10**25)} for v in flow["ratePercentages"]]
+        strategy, _ = deploy(protocol / "pool" / (strategy_name + ".sol"), strategy_name,
+                             [hash_arg(provider), *params], folder)
+        check(strategy, "getBaseStableBorrowRate", [], 10**26)
+        check(probe, "enableRates", [market, quote, strategy], 1, commit=True)
+        check(maker, "supply", [market, quote], 80, commit=True)
+        check(probe, "run", [market, asset, 0, 600], 22, commit=True)
+        packed = int(name == "L2Pool")
+        check(probe, "draw", [market, quote, 201, packed], error="38")
+        xp("fastfwd", "1", "-t", "86400")
+        draw = operation(probe, "draw", [market, quote, 100, packed])
+        reads = [operation(probe, "clock", []), operation(fixed, "getUserLastUpdated", [probe]),
+                 operation(fixed, "getUserStableRate", [probe]), operation(fixed, "getAverageStableRate", []),
+                 operation(market, "getReserveNormalizedIncome", [quote]),
+                 operation(market, "getReserveNormalizedVariableDebt", [quote])]
+        for token, owner in [(claim, maker), (fixed, probe), (floating, probe)]:
+            reads.extend([operation(token, "balanceOf", [owner]), operation(token, "totalSupply", [])])
+        # Read the first snapshot in the same transaction as the draws.
+        # Neo Express read-only invocations would simulate the *next* block.
+        origin = None
+        snapshots = []
+        for row in flow["snapshots"]:
+            day = row["days"]
+            if day:
+                # Aim for the middle of the target second to avoid rounding
+                # a millisecond block increment into the next Solidity second.
+                current = json.loads(xp("show", "block"))["time"]
+                delta = (origin + day * 86400) * 1000 + 500 - current
+                days, ms = divmod(delta, 86_400_000)
+                hours, ms = divmod(ms, 3_600_000)
+                minutes, ms = divmod(ms, 60_000)
+                seconds, ms = divmod(ms, 1000)
+                xp("fastfwd", "1", "-t", f"{days}.{hours:02}:{minutes:02}:{seconds:02}.{ms:03}")
+            log, state = execute(reads if day else [draw, *reads], commit=True)
+            if state != "HALT" or any(item["type"] != "Integer" for item in log["stack"]):
+                raise ValueError(f"Rate snapshot failed: {log}")
+            numbers = [int(item["value"]) for item in log["stack"]]
+            if not day:
+                if numbers.pop(0) != 280:
+                    raise ValueError("Incorrect balance after stable and variable draws")
+                origin = numbers[0]
+            now, start, *values = numbers
+            expected = [10**26, 10**26, int(row["incomeIndex"]), int(row["variableIndex"]),
+                        *[row[key] for key in ("supply", "stable", "variable") for _ in range(2)]]
+            if start != origin or now - start != day * 86400 or values != expected:
+                raise ValueError(f"Day {day} elapsed {now-start}: expected {expected}, got {values}")
+            snapshots.append(row)
+        # The claim contract holds 640 quote. Probe both sides of the 80% kink.
+        for row in flow["curve"]:
+            params = [*map(int, row["args"]), raw_hash(quote), raw_hash(claim)]
+            expected = b"".join(int(rate).to_bytes(32, "big") for rate in row["rates"])
+            check(strategy, "calculateInterestRates", [params], expected)
+        check(probe, "payStable", [market, quote, 11, packed], 11, commit=True)
+        check(fixed, "balanceOf", [probe], 100)
+        check(probe, "switchRate", [market, quote, 1, packed], 1, commit=True)
+        check(fixed, "balanceOf", [probe], 0)
+        check(floating, "balanceOf", [probe], 161)
+        check(probe, "switchRate", [market, quote, 1, packed], error="41")
+        check(probe, "switchRate", [market, quote, 2, packed], 1, commit=True)
+        check(floating, "balanceOf", [probe], 0)
+        check(fixed, "balanceOf", [probe], 161)
+        check(probe, "payStable", [market, quote, 200, packed], 161, commit=True)
+        check(probe, "run", [market, asset, 2, 600], 600, commit=True)
+        check(maker, "redeem", [market, quote], 811, commit=True)
+        for token in (fixed, floating, claim):
+            check(token, "totalSupply", [], 0)
+        for owner, balance in ((probe, 108), (maker, 891), (claim, 1)):
+            check(quote, "balanceOf", [owner], balance)
         check(probe, "remove", [market, quote], 1, commit=True)
         reserves(market, asset)
         check(probe, "remove", [market, asset], 1, commit=True)
         reserves(market)
         results.append(dict(source=path.relative_to(modules).as_posix(), optimization=level, callt=callt,
                             balances=cases, credit=credit, liquidation=liquidation,
-                            reserveCounts=[2, 1, 2, 1, 0], **sizes))
+                            interest=snapshots, rateCases=len(flow["curve"]), reserveCounts=[2, 1, 2, 1, 0], **sizes))
     return results

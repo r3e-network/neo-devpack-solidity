@@ -26,6 +26,8 @@ interface Lending {
     function initReserve(address asset, address receipt, address stable, address variableDebt, address strategy) external;
     function getReserveAddressById(uint16 id) external view returns (address);
     function setConfiguration(address asset, Configuration calldata config) external;
+    function setReserveInterestRateStrategyAddress(address asset, address strategy) external;
+    function swapBorrowRateMode(address asset, uint256 mode) external;
     function dropReserve(address asset) external;
     function supply(address asset, uint256 amount, address account, uint16 code) external;
     function deposit(address asset, uint256 amount, address account, uint16 code) external;
@@ -39,6 +41,7 @@ interface Lending {
 interface PackedPool {
     function supply(bytes32 args) external;
     function liquidationCall(bytes32 args1, bytes32 args2) external;
+    function swapBorrowRateMode(bytes32 args) external;
     function borrow(bytes32 args) external;
     function repay(bytes32 args) external returns (uint256);
     function repayWithATokens(bytes32 args) external returns (uint256);
@@ -127,6 +130,33 @@ contract MarketProbe {
         // 50% loan-to-value, 80% liquidation threshold, reserve active and borrowing enabled.
         market.setConfiguration(asset, Configuration(5000 | (8000 << 16) | (10500 << 32) | (1 << 56) | (1 << 58)));
         return 1;
+    }
+    function enableRates(Lending market, address quote, address strategy) external returns (uint256) {
+        price = 3;
+        market.setReserveInterestRateStrategyAddress(quote, strategy);
+        uint256 flags = (1 << 56) | (1 << 58) | (1 << 59);
+        market.setConfiguration(quote, Configuration(5000 | (8000 << 16) | (10500 << 32) | flags));
+        return 1;
+    }
+    function clock() external view returns (uint256) { return block.timestamp; }
+    function draw(Lending market, address quote, uint256 amount, uint256 packed) external returns (uint256) {
+        // Reserve 0 is the quote currency. Start both debts at the same timestamp.
+        if (packed == 0) {
+            market.borrow(quote, amount, 1, 0, address(this));
+        } else {
+            PackedPool(address(market)).borrow(bytes32((uint256(1) << 144) | (amount << 16)));
+        }
+        market.borrow(quote, 60, 2, 0, address(this));
+        return Asset(quote).balanceOf(address(this));
+    }
+    function switchRate(Lending market, address quote, uint256 mode, uint256 packed) external returns (uint256) {
+        if (packed == 0) market.swapBorrowRateMode(quote, mode);
+        else PackedPool(address(market)).swapBorrowRateMode(bytes32(mode << 16));
+        return 1;
+    }
+    function payStable(Lending market, address quote, uint256 amount, uint256 packed) external returns (uint256) {
+        if (packed == 0) return market.repay(quote, amount, 1, address(this));
+        return PackedPool(address(market)).repay(bytes32((uint256(1) << 144) | (amount << 16)));
     }
     // These calls revert inside the pool. Commit the outer transaction to check rollback.
     function rejected(Lending market, address asset, uint256 mode, uint256 amount) external returns (uint256) {

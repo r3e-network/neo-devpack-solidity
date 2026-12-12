@@ -333,6 +333,12 @@ pub(crate) fn emit_ir_function(
                 ir::Instruction::Convert { target } => emit_convert(&mut local, *target),
                 ir::Instruction::IsType { target } => emit_is_type(&mut local, *target),
                 ir::Instruction::NewMap => local.push(OpCode::NEWMAP.byte()),
+                ir::Instruction::AbiInteger { width, sign_extend } => {
+                    emit_abi_field(&mut local, *width, true, *sign_extend)?;
+                }
+                ir::Instruction::AbiFixedBytes(width) => {
+                    emit_abi_field(&mut local, *width, false, false)?;
+                }
                 ir::Instruction::NewBuffer => emit_new_buffer(&mut local),
                 ir::Instruction::NewArray { .. } => emit_new_array(&mut local),
                 ir::Instruction::LoadReturnData => local.push(OpCode::LDSFLD3.byte()),
@@ -663,7 +669,9 @@ fn shareable(op: &ir::Instruction, use_callt: bool) -> bool {
     }
     matches!(
         op,
-        ir::Instruction::LoadFactorySender
+        ir::Instruction::AbiInteger { .. }
+            | ir::Instruction::AbiFixedBytes(_)
+            | ir::Instruction::LoadFactorySender
             | LoadRuntimeValue(ir::RuntimeValue::MsgSender)
             | LoadState(_)
             | StoreState(_)

@@ -55,36 +55,22 @@ pub(crate) fn lower_packed_abi_bytes_for_expr(
     }
 
     let lowered = match value_type {
-        // Bug #23 (packed variant): negative signed integers must be
-        // SIGN-EXTENDED (0xff fill) to their declared width, not zero-padded
-        // — `abi.encodePacked(int16(-1))` is 0xffff, not 0x00ff. Route signed
-        // through the sign-aware buffer at the packed width.
-        ValueType::Integer { bits, signed } if signed || bits == 256 => {
-            instructions.push(Instruction::Convert {
-                target: ConvertTarget::ByteArray,
+        ValueType::Integer { bits, signed } => {
+            instructions.push(Instruction::AbiInteger {
+                width: (bits / 8) as usize,
+                sign_extend: signed || bits == 256,
             });
-            emit_abi_fixed_buffer_signed(ctx, instructions, (bits / 8) as usize);
             Some(true)
         }
-        ValueType::Integer { bits, .. } => {
-            instructions.push(Instruction::Convert {
-                target: ConvertTarget::ByteArray,
+        ValueType::Boolean | ValueType::Address => {
+            instructions.push(Instruction::AbiInteger {
+                width: if value_type == ValueType::Boolean {
+                    1
+                } else {
+                    20
+                },
+                sign_extend: false,
             });
-            emit_abi_fixed_buffer(ctx, instructions, (bits / 8) as usize, true);
-            Some(true)
-        }
-        ValueType::Boolean => {
-            instructions.push(Instruction::Convert {
-                target: ConvertTarget::ByteArray,
-            });
-            emit_abi_fixed_buffer(ctx, instructions, 1, true);
-            Some(true)
-        }
-        ValueType::Address => {
-            instructions.push(Instruction::Convert {
-                target: ConvertTarget::ByteArray,
-            });
-            emit_abi_fixed_buffer(ctx, instructions, 20, true);
             Some(true)
         }
         ValueType::ByteArray { fixed_len: Some(_) }

@@ -234,7 +234,10 @@ pub(crate) fn apply_instruction(
         ReverseItems | crate::ir::Instruction::ArrayPop => {
             pop_value(&mut state.stack)?;
         }
-        BitwiseNot | LogicalNot => {
+        crate::ir::Instruction::AbiInteger { .. }
+        | crate::ir::Instruction::AbiFixedBytes(_)
+        | BitwiseNot
+        | LogicalNot => {
             pop_value(&mut state.stack)?;
             state.stack.push(AbstractValue::Unknown);
         }

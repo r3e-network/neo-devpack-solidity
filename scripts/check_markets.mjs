@@ -9,6 +9,9 @@ export async function checkMarkets({ solc, createEVM, Account, createAddressFrom
   const paths = [base + "pool/L2Pool.sol", base + "configuration/PoolAddressesProvider.sol",
     "@aave/core-v3/contracts/misc/AaveOracle.sol",
     ...["AToken", "StableDebtToken", "VariableDebtToken"].map(t => base + "tokenization/" + t + ".sol")];
+  const strategyName = "DefaultReserveInterestRateStrategy";
+  const strategyPath = base + "pool/" + strategyName + ".sol";
+  paths.push(strategyPath);
   const input = {
     language: "Solidity",
     sources: { ...Object.fromEntries(paths.map(p => [p, { content: source(p) }])),
@@ -25,6 +28,7 @@ export async function checkMarkets({ solc, createEVM, Account, createAddressFrom
   const rows = JSON.parse(fixture("market_flow.json"));
   for (const name of ["Pool", "L2Pool"]) {
     const engine = await createEVM();
+    const block = { header: { timestamp: 0n, number: 1n, gasLimit: 100_000_000n } };
     const libraries = new Map();
     const methods = new Map();
     let next = 0x1000;
@@ -56,7 +60,7 @@ export async function checkMarkets({ solc, createEVM, Account, createAddressFrom
       const selector = methods.get(address)[signature];
       assert.ok(selector, signature);
       const data = Buffer.from(selector + args.map(word).join(""), "hex");
-      const { execResult } = await engine.runCall({ to: createAddressFromString(address), data, gasLimit: 100_000_000n });
+      const { execResult } = await engine.runCall({ block, to: createAddressFromString(address), data, gasLimit: 100_000_000n });
       const result = Buffer.from(execResult.returnValue).toString("hex");
       if (error) {
         assert.equal(execResult.exceptionError?.error, "revert", signature);
@@ -160,6 +164,53 @@ export async function checkMarkets({ solc, createEVM, Account, createAddressFrom
     await position([600, 378, 22, 22, 0, 80, 800, 120, 800], [22, 0, 11, 8000, 5000, -1]);
     assert.equal(await invoke(probe, "run(address,address,uint256,uint256)", [market, asset, 2, 22]), word(22));
     assert.equal(await invoke(maker, "redeem(address,address)", [market, quote]), word(800));
+    const flow = JSON.parse(fixture("interest_flow.json"));
+    const strategy = await deploy(strategyPath, strategyName, [provider, ...flow.ratePercentages.map(n => BigInt(n) * 10n ** 25n)]);
+    assert.equal(await invoke(strategy, "getBaseStableBorrowRate()"), word(10n ** 26n));
+    assert.equal(await invoke(probe, "enableRates(address,address,address)", [market, quote, strategy]), word(1));
+    assert.equal(await invoke(maker, "supply(address,address)", [market, quote]), word(80));
+    assert.equal(await invoke(probe, "run(address,address,uint256,uint256)", [market, asset, 0, 600]), word(22));
+    const packed = name === "L2Pool" ? 1 : 0;
+    const action = (method, amount, error) => invoke(probe, method + "(address,address,uint256,uint256)",
+                                                     [market, quote, amount, packed], error);
+    await action("draw", 201, "38");
+    const start = 1_850_000_000n;
+    block.header.timestamp = start;
+    assert.equal(await action("draw", 100), word(280));
+    for (const row of flow.snapshots) {
+      block.header.timestamp = start + BigInt(row.days) * 86400n;
+      assert.equal(await invoke(probe, "clock()"), word(block.header.timestamp));
+      assert.equal(await invoke(fixed, "getUserLastUpdated(address)", [probe]), word(start));
+      assert.equal(await invoke(fixed, "getUserStableRate(address)", [probe]), word(10n ** 26n));
+      assert.equal(await invoke(fixed, "getAverageStableRate()"), word(10n ** 26n));
+      assert.equal(await invoke(market, "getReserveNormalizedIncome(address)", [quote]), word(row.incomeIndex));
+      assert.equal(await invoke(market, "getReserveNormalizedVariableDebt(address)", [quote]), word(row.variableIndex));
+      for (const [token, owner, balance] of [[claim, maker, row.supply], [fixed, probe, row.stable], [floating, probe, row.variable]]) {
+        assert.equal(await invoke(token, "balanceOf(address)", [owner]), word(balance));
+        assert.equal(await invoke(token, "totalSupply()"), word(balance));
+      }
+    }
+    const calculate = "calculateInterestRates((uint256,uint256,uint256,uint256,uint256,uint256,uint256,address,address))";
+    for (const row of flow.curve) {
+      assert.equal(await invoke(strategy, calculate, [...row.args, quote, claim]), row.rates.map(word).join(""));
+    }
+    assert.equal(await action("payStable", 11), word(11));
+    assert.equal(await invoke(fixed, "balanceOf(address)", [probe]), word(100));
+    assert.equal(await action("switchRate", 1), word(1));
+    assert.equal(await invoke(fixed, "balanceOf(address)", [probe]), word(0));
+    assert.equal(await invoke(floating, "balanceOf(address)", [probe]), word(161));
+    await action("switchRate", 1, "41");
+    assert.equal(await action("switchRate", 2), word(1));
+    assert.equal(await invoke(floating, "balanceOf(address)", [probe]), word(0));
+    assert.equal(await invoke(fixed, "balanceOf(address)", [probe]), word(161));
+    assert.equal(await action("payStable", 200), word(161));
+    assert.equal(await invoke(probe, "run(address,address,uint256,uint256)", [market, asset, 2, 600]), word(600));
+    assert.equal(await invoke(maker, "redeem(address,address)", [market, quote]), word(811));
+    for (const token of [fixed, floating, claim]) assert.equal(await invoke(token, "totalSupply()"), word(0));
+    for (const [owner, balance] of [[probe, 108], [maker, 891], [claim, 1]]) {
+      assert.equal(await invoke(quote, "balanceOf(address)", [owner]), word(balance));
+    }
+    console.log(name, "stable and variable interest, rate switches and settlement passed");
     assert.equal(await invoke(probe, "remove(address,address)", [market, quote]), word(1));
     assert.equal(await list(), [32, 1, asset].map(word).join(""));
     console.log(name, "two-reserve liquidation passed");

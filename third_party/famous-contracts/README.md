@@ -177,6 +177,10 @@ and its upstream LogicC implementation. The constructor values are synthetic. A 
 test feed supplies decimals and LogicC supplies configuration directly.
 The production LogicA to LogicB to LogicC delegatecall path is outside this test.
 
+### ABI field widths
+
+With Neo Express on PATH, run `python scripts/check_abi_widths.py target/release/neo-solc`. The script deploys a generated Solidity contract at each optimization level and compares the results of `abi.encode` and `abi.encodePacked` with Python byte strings. All 32 legal widths are exercised with short and full-width integers, signed and unsigned boundaries, and fixed byte arrays starting with a high bit. This check needs no upstream packages.
+
 ### Aave V3 market replay
 
 Run this after preparing the pinned cache. Each build uses a separate local chain for each pool.
@@ -185,15 +189,19 @@ Run this after preparing the pinned cache. Each build uses a separate local chai
 python scripts/check_famous_deployments.py target/release/neo-solc target/famous-cache --market-matrix
 ```
 
-Each chain runs the unmodified Aave V3 Pool or L2Pool with PoolAddressesProvider, AaveOracle, AToken, StableDebtToken and VariableDebtToken. All eight pool deployments at `-O2` and `-O3`, with and without CALLT, use direct scripts including a provider address. At `-O2` the scripts are 57,844 and 62,178 bytes by default, or 57,350 and 61,684 bytes with CALLT. The test uses the source filename as the pool NEF label. It prefixes the second set of token labels with `quote/` to deploy distinct instances on the same chain.
+Each chain runs the unmodified Aave V3 Pool or L2Pool with PoolAddressesProvider, AaveOracle, AToken, StableDebtToken and VariableDebtToken. All eight pool deployments at `-O2` and `-O3`, with and without CALLT, use direct scripts including a provider address. At `-O2` the scripts are 54,689 and 59,023 bytes by default, or 54,195 and 58,529 bytes with CALLT. The test uses the source filename as the pool NEF label. It prefixes the second set of token labels with `quote/` to deploy distinct instances on the same chain.
 
-The [client contracts](../../tests/fixtures/solidity_compat/MarketProbe.sol) supply disposable currencies, a configurator, a zero-rate strategy and local prices. The EthereumJS reference in `check_famous_math.mjs` links the original Aave libraries and checks the same operations as the Neo Express replay.
+The [client contracts](../../tests/fixtures/solidity_compat/MarketProbe.sol) supply disposable currencies, a configurator, a zero-rate strategy for the initial scenarios and local prices. The EthereumJS reference in `check_famous_math.mjs` links the original Aave libraries and checks the same operations as the Neo Express replay.
 
 - The [deposit sequence](../../tests/fixtures/solidity_compat/market_flow.json) covers supply, deposit, withdrawal, rejected amounts and packed L2 operations. The replay also checks initialization, fees and reserve slot reuse.
 - The [credit sequence](../../tests/fixtures/solidity_compat/credit_flow.json) checks eight balances and the six ABI words of `getUserAccountData` after each operation. It includes variable debt, repayment in underlying or aTokens, L2 full repayment and borrowing limits. A caught withdrawal failure commits the outer transaction and verifies that the inner token movements and notifications were rolled back. An invalid rate mode checks Solidity panic code `0x21`.
 - A second participant supplies another asset. With 400 units of collateral and 120 units of debt, the pool rejects liquidation at the original price. The test lowers the collateral quote from 3 to 1, keeps the debt quote at 3 and checks that 378 units of collateral change hands, 22 remain and the debt is cleared. L2Pool receives packed liquidation arguments.
 
-These tests use direct implementations, variable borrowing at zero interest and controlled price changes. Proxy upgrades, accrued interest, stable borrowing, live price feeds and production asset integrations remain outside this replay.
+- The final phase installs Aave's original DefaultReserveInterestRateStrategy. The maker supplies 800 units. The borrower draws 100 at a stable rate and 60 at a variable rate. [Reference values](../../tests/fixtures/solidity_compat/interest_flow.json) cover the initial block, day 30 and day 365. Both engines check the exact 27-decimal income and debt indices, individual balances and token supplies. Neo Express reads the first snapshot in the draw transaction and advances the local chain clock for the other two.
+- Four strategy calls cover utilization of 20%, 80%, 90% and 100%. Each input lists unbacked amounts, liquidity added and taken, stable and variable debt, average stable rate and reserve factor. The outputs are the liquidity, stable and variable rates. The calls use the actual reserve and aToken addresses from each deployment.
+- After one year the maker can redeem 811 units. The borrower repays 11 of the 111 stable debt, switches the remaining 100 to variable and converts the combined 161 back to stable. Repayment of 200 is capped at 161. The replay checks both invalid draws and invalid switches, all three outstanding token supplies returning to zero, and one unit of rounding dust held by the aToken.
+
+These tests use direct implementations and controlled price changes. Proxy upgrades, live price feeds and production asset integrations remain outside this replay.
 
 ## Broader evaluations
 

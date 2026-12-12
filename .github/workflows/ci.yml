@@ -266,7 +266,10 @@ jobs:
       - name: Deploy unmodified upstream contracts on an isolated Neo Express chain
         if: matrix.oz == '5.6.1'
         run: python3 scripts/check_famous_deployments.py "$NEO_SOLC" "$RUNNER_TEMP/famous"
-      - name: Check Aave deposits, borrowing, repayment and liquidation at O2 and O3 with and without CALLT
+      - name: Verify signed, unsigned and fixed byte ABI fields at every width on Neo Express
+        if: matrix.oz == '5.6.1'
+        run: python3 scripts/check_abi_widths.py "$NEO_SOLC"
+      - name: Check Aave deposits, borrowing, interest, rate switches and liquidation at O2 and O3 with and without CALLT
         if: matrix.oz == '5.6.1'
         run: python3 scripts/check_famous_deployments.py "$NEO_SOLC" "$RUNNER_TEMP/famous" --market-matrix
       - name: Check transfers and callbacks across all optimization and CALLT modes
