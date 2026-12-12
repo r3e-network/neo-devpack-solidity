@@ -1,0 +1,17 @@
+[
+  {"calls": [], "success": 1, "count": 0},
+  {"calls": ["transfer", "approve", "transferFrom"], "success": 1, "count": 245},
+  {"calls": ["transfer", "revert"], "success": 0, "count": 245},
+  {"calls": ["transfer", "delegate"], "success": 0, "count": 245},
+  {"calls": ["transfer", "invalid"], "success": 0, "count": 245},
+  {"calls": ["transfer", "unknown"], "success": 0, "count": 245},
+  {"calls": ["transfer", "value"], "success": 0, "count": 245},
+  {"calls": ["transfer", "short"], "success": 0, "count": 245},
+  {"calls": ["transfer", "dirty"], "success": 0, "count": 245},
+  {"calls": ["false", "approve"], "success": 1, "count": 24534},
+  {"calls": ["other", "transfer", "otherRevert"], "success": 0, "count": 24534},
+  {"calls": ["other", "approve", "other"], "success": 1, "count": 245344, "other": 22},
+  {"calls": ["other", "transfer", "revert"], "success": 0, "count": 245344, "other": 22},
+  {"calls": ["record", "transfer"], "success": 1, "count": 24534462, "other": 22},
+  {"calls": ["transfer", "badRecord"], "success": 0, "count": 24534462, "other": 22}
+]

@@ -94,6 +94,7 @@ pub(crate) fn emit_ir_function(
                 ir::Instruction::PushLiteral(literal) => {
                     push_literal_value(&mut local, literal);
                 }
+                ir::Instruction::WordEqual => local.push(OpCode::NUMEQUAL.byte()),
                 ir::Instruction::BinaryOp(operator) => emit_binary_op(&mut local, *operator),
                 ir::Instruction::Return | ir::Instruction::ReturnVoid => {
                     local.push(OpCode::RET.byte())

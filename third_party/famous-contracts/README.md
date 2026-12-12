@@ -20,7 +20,7 @@ Use a new directory for the first run. Omit `--prepare` to reuse it offline.
 
 ```sh
 cargo build --release --locked --bin neo-solc
-python scripts/check_famous_dependencies.py target/release/neo-solc target/famous-cache --prepare --min-passed 91 --min-nef-fit 91 --min-tx-fit 91 --min-script-fit 91 --max-skipped-assembly 21 --max-skipped-functions 35 --fail-on-runtime-trap > target/famous-check.json
+python scripts/check_famous_dependencies.py target/release/neo-solc target/famous-cache --prepare --min-passed 91 --min-nef-fit 91 --min-tx-fit 91 --min-script-fit 91 --max-skipped-assembly 20 --max-skipped-functions 34 --fail-on-runtime-trap > target/famous-check.json
 ```
 
 The script checks the SHA-256 digests of the package tarballs listed in
@@ -54,7 +54,7 @@ warnings. These report unsupported call paths or assembly in the compilation
 including imported sources, even when the path is never executed.
 Keep its results separate from the vendored-only smoke test.
 
-The two compilation modes currently report skipped assembly in 21 entries and low-level call traps in 24 entries. Eight entries appear in both groups. The check covers imported code too. Use `--max-skipped-assembly 21` to enforce the entry count. The `--max-skipped-functions 35` limit counts each distinct function name once per entry, so adding another skipped function to an already affected contract also counts. Use `--baseline PATH --fail-on-new-skipped-assembly` to detect new skipped functions in entries that both compilers produced.
+The two compilation modes currently report skipped assembly in 20 entries and low-level call traps in 24 entries. Eight entries appear in both groups. The check covers imported code too. Use `--max-skipped-assembly 20` to enforce the entry count. The `--max-skipped-functions 34` limit counts each distinct function name once per entry, so adding another skipped function to an already affected contract also counts. Use `--baseline PATH --fail-on-new-skipped-assembly` to detect new skipped functions in entries that both compilers produced.
 
 ## Reference checks for library behavior
 
@@ -176,6 +176,22 @@ the five entries above it covers Aave Pool and L2Pool, Chainlink AutomationRegis
 and its upstream LogicC implementation. The constructor values are synthetic. A local
 test feed supplies decimals and LogicC supplies configuration directly.
 The production LogicA to LogicB to LogicC delegatecall path is outside this test.
+
+### Safe MultiSendCallOnly
+
+Run `python scripts/check_safe_batches.py target/release/neo-solc target/famous-cache` with Neo Express on PATH. The replay compiles the upstream Safe 1.4.1-2 source at `-O2` and `-O3` with CALLT on and off. Each build runs once with the original source alone and once with an extra interface. The [15 cases](../../tests/fixtures/solidity_compat/batch_flow.json) compare execution order, call status and persistent writes across two independent target contracts. The caller catches a failed batch and reads its state in the same transaction to verify rollback. A callee that returns `false` without reverting still counts as a successful low-level call.
+
+The standalone build supports zero-value `transfer(address,uint256)`, `approve(address,uint256)` and `transferFrom(address,address,uint256)` calls to contracts with matching Solidity methods on Neo. These are ERC-20 signatures. Native NEP-17 transfers have a different argument layout. For additional selectors, compile a source file like the following with `--contract MultiSendCallOnly` and `-I target/famous-cache/node_modules`. The imported Safe contract stays unchanged.
+
+```solidity
+pragma solidity ^0.8.20;
+import "@safe-global/safe-contracts/contracts/libraries/MultiSendCallOnly.sol";
+interface IRecord {
+    function record(uint256 n, bytes calldata data) external;
+}
+```
+
+The compiler resolves supported, unambiguous signatures from other declarations in the compilation unit. The manifest lists allowed method names with a wildcard contract because targets come from the batch. Check the generated permissions when adding interfaces. Unknown selectors, nonzero value and delegate operations fail the batch. Without `IRecord`, the replay explicitly checks that the extra method is rejected. The separate delegate-based `MultiSend` contract remains unsupported.
 
 ### ABI field widths
 

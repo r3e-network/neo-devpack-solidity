@@ -147,7 +147,7 @@ pub(crate) fn lower_yul_statement(
                 if !lower_yul_expression(value_expr, state, ctx, instructions) {
                     return false;
                 }
-                instructions.push(Instruction::BinaryOp(BinaryOperator::Eq));
+                instructions.push(Instruction::WordEqual);
                 instructions.push(Instruction::Convert {
                     target: ConvertTarget::Integer,
                 });

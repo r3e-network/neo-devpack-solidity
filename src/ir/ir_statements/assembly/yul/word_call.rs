@@ -219,7 +219,7 @@ pub(super) fn prefix<'a>(
     code.extend([int(params.len()), Pack]);
     super::forwarded::invoke(
         &super::forwarded::Frame {
-            receiver,
+            receiver: LoadParameter(receiver),
             capacity: capacity as usize,
             read_only: false,
             amount: None,
@@ -294,7 +294,7 @@ pub(super) fn encoded(
     methods.sort_by_key(|(key, _)| *key);
     super::forwarded::dispatch(
         super::forwarded::Frame {
-            receiver,
+            receiver: LoadParameter(receiver),
             capacity: capacity as usize,
             read_only: false,
             amount: None,
@@ -355,7 +355,7 @@ pub(super) fn saved(
     }
     super::forwarded::dispatch(
         super::forwarded::Frame {
-            receiver,
+            receiver: LoadParameter(receiver),
             capacity: 32,
             read_only: false,
             amount: None,

@@ -259,6 +259,7 @@ mod functions;
 pub(crate) use forwarded::forward_solidity;
 mod linear;
 mod logs;
+mod memory_call;
 mod modexp;
 mod opcodes;
 mod pointers;

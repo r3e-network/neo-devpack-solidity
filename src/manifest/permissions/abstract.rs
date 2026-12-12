@@ -47,7 +47,7 @@ pub(crate) fn apply_instruction(
         AbortMsg | Throw => {
             pop_value(&mut state.stack)?;
         }
-        BinaryOp(_) => {
+        BinaryOp(_) | crate::ir::Instruction::WordEqual => {
             pop_n(&mut state.stack, 2)?;
             state.stack.push(AbstractValue::Unknown);
         }

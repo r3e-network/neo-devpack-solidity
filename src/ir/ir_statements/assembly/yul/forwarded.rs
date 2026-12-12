@@ -14,7 +14,7 @@ fn int(n: usize) -> Instruction {
 }
 
 pub(super) struct Frame {
-    pub(super) receiver: usize,
+    pub(super) receiver: Instruction,
     pub(super) capacity: usize,
     pub(super) read_only: bool,
     pub(super) amount: Option<Instruction>,
@@ -158,7 +158,7 @@ pub(super) fn encoded(
     };
     forward(
         Frame {
-            receiver,
+            receiver: LoadParameter(receiver),
             capacity,
             read_only: value.is_none(),
             amount,
@@ -197,7 +197,7 @@ pub(crate) fn forward_solidity(
     let receiver = *ctx.param_index_map.get(&target.name)?;
     let data = *ctx.param_index_map.get(&payload.name)?;
     let frame = Frame {
-        receiver,
+        receiver: LoadParameter(receiver),
         capacity: 0,
         read_only,
         amount: amount.map(LoadLocal),
@@ -481,7 +481,7 @@ pub(super) fn invoke(
         },
         int(if frame.read_only { 5 } else { 15 }),
         PushLiteral(LiteralValue::String(method.name.as_bytes().to_vec())),
-        LoadParameter(frame.receiver),
+        frame.receiver.clone(),
         CallBuiltin {
             builtin: BuiltinCall::Syscall("System.Contract.Call".into()),
             arg_count: 4,

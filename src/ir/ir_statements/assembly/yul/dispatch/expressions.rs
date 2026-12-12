@@ -158,6 +158,7 @@ pub(crate) fn lower_yul_function_call_as_expression(
     match name {
         "create2" => transfer::create2(&call.arguments, state, ctx, instructions).is_some(),
         "call" => transfer::native(&call.arguments, state, ctx, instructions)
+            .or_else(|| memory_call::lower(&call.arguments, state, ctx, instructions))
             .or_else(|| word_call::saved(&call.arguments, state, ctx, instructions))
             .or_else(|| word_call::encoded(&call.arguments, state, ctx, instructions))
             .or_else(|| forwarded::encoded(&call.arguments, state, ctx, instructions))
@@ -394,7 +395,7 @@ pub(crate) fn lower_yul_function_call_as_expression(
                 "sgt" => instructions.push(Instruction::BinaryOp(BinaryOperator::Gt)),
                 "lt" => emit_u256_unsigned_compare(instructions, BinaryOperator::Lt),
                 "gt" => emit_u256_unsigned_compare(instructions, BinaryOperator::Gt),
-                _ => instructions.push(Instruction::BinaryOp(BinaryOperator::Eq)),
+                _ => instructions.push(Instruction::WordEqual),
             }
             // Yul returns 0/1; convert the NeoVM Boolean to an Integer so
             // the value can chain into arithmetic (e.g. `add(lt(...), 1)`).

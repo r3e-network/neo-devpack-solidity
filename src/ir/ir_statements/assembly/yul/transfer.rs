@@ -274,7 +274,7 @@ pub(super) fn scratch(
         Instruction::Pack,
     ]);
     let frame = forwarded::Frame {
-        receiver,
+        receiver: LoadParameter(receiver),
         capacity: 32,
         read_only: false,
         amount: None,

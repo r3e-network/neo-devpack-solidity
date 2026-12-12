@@ -205,6 +205,8 @@ pub enum Instruction {
     ReturnVoid,
     ReturnDefault(ValueType),
     BinaryOp(BinaryOperator),
+    /// Numeric Yul equality, including Boolean call status compared to 0/1.
+    WordEqual,
     LoadState(usize),
     StoreState(usize),
     LoadStorageDynamic,

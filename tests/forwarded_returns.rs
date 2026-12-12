@@ -174,3 +174,39 @@ fn reused_abi_fields_preserve_signedness_alignment_and_byte_order() {
         }
     }
 }
+
+#[test]
+fn yul_switch_and_eq_compare_boolean_status_as_words() {
+    let src = r#"
+    pragma solidity ^0.8.20;
+    contract Host {
+        function check(bool ok) external pure returns (uint status) {
+            assembly {
+                switch ok
+                case 0 { status := add(10, eq(ok, 0)) }
+                case 1 { status := add(20, eq(ok, 1)) }
+                default { revert(0, 0) }
+            }
+        }
+    }
+    "#;
+    for level in 0..=3 {
+        let compiled =
+            compile_contracts_with_options(src, false, CompileOptions::new(level, false)).unwrap();
+        let host = &compiled[0];
+        let mut rt = NeoRuntime::new(Default::default()).unwrap();
+        for (ok, expected) in [(false, 11_i64), (true, 21)] {
+            let result = rt
+                .call_method(
+                    &host.bytecode,
+                    &host.tokens,
+                    &host.manifest,
+                    "check",
+                    &[StackItem::Boolean(ok)],
+                )
+                .unwrap();
+            assert!(result.success, "O{level} {:?}", result.exception);
+            assert_eq!(result.return_data, expected.to_le_bytes(), "O{level}");
+        }
+    }
+}

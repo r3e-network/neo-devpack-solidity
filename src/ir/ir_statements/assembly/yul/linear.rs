@@ -164,7 +164,17 @@ pub(super) fn lower(
         return None;
     }
     let mut names = Vec::new();
-    for stmt in &block.statements {
+    // A packed batch can bind its first pointer inside the loop body.
+    // Include those bindings before allocating the shared memory image.
+    let nested = block
+        .statements
+        .iter()
+        .filter_map(|stmt| match stmt {
+            Stmt::For(loop_) => Some(loop_.execution_block.statements.iter()),
+            _ => None,
+        })
+        .flatten();
+    for stmt in block.statements.iter().chain(nested) {
         if let Stmt::VariableDeclaration(_, _, Some(init)) = stmt {
             if let Some(name) = cursor(init).filter(|n| buffers::memory_bytes(n, &state, ctx)) {
                 if !names.contains(&name) {
