@@ -1953,7 +1953,7 @@ contract C {{
             "HHH2_3 compile: {:?}. If this fires on \
             a 100-char function name, the long-identifier handling in the \
             lexer or parser regressed. Name = {:?}.",
-            e, &long_name
+            e, long_name
         )
     });
     assert!(!arts.is_empty(), "HHH2_3 compile produced no artifacts");
@@ -1982,7 +1982,7 @@ contract C {{
     let mut rt = NeoRuntime::new(RuntimeConfig::default()).expect("HHH2_3 rt");
     let r = rt
         .call_method(&art.bytecode, &art.tokens, &art.manifest, &long_name, &[])
-        .unwrap_or_else(|e| panic!("HHH2_3 {}() host-level: {:?}", &long_name, e));
+        .unwrap_or_else(|e| panic!("HHH2_3 {}() host-level: {:?}", long_name, e));
     assert!(
         r.success,
         "HHH2_3 {}() must succeed; exc={:?}. If this faults, the long-\

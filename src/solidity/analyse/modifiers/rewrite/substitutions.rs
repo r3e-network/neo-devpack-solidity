@@ -193,14 +193,13 @@ fn value_type_expression_from_string(ty: &str) -> Option<Expression> {
                 PtType::Uint(parse_int_bits(rest)?)
             } else if let Some(rest) = other.strip_prefix("int") {
                 PtType::Int(parse_int_bits(rest)?)
-            } else if let Some(rest) = other.strip_prefix("bytes") {
+            } else {
+                let rest = other.strip_prefix("bytes")?;
                 let n: u8 = rest.parse().ok()?;
                 if n == 0 || n > 32 {
                     return None;
                 }
                 PtType::Bytes(n)
-            } else {
-                return None;
             }
         }
     };

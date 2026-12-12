@@ -259,10 +259,8 @@ pub(crate) fn emit_abi_dynamic_struct_tail(
                 return None;
             }
             head_slot_count += 1;
-        } else if let Some(slots) = abi_static_slot_count(&field.ty) {
-            head_slot_count += slots;
         } else {
-            return None;
+            head_slot_count += abi_static_slot_count(&field.ty)?;
         }
     }
 

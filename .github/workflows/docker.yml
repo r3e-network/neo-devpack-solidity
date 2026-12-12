@@ -1,5 +1,11 @@
 name: Docker Build & Deploy
 on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Published release tag to package with the current Dockerfile
+        required: true
+        type: string
   push:
     branches:
     - main
@@ -15,9 +21,31 @@ jobs:
   docker-build:
     name: Build Docker Images
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
     steps:
     - name: Checkout repository
       uses: actions/checkout@v4
+    - name: Verify release tag
+      if: github.event_name == 'workflow_dispatch'
+      env:
+        GH_TOKEN: ${{ github.token }}
+        RELEASE_TAG: ${{ inputs.release_tag }}
+      run: |
+        [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+        test "$(gh release view "$RELEASE_TAG" --json isDraft,isPrerelease --jq '(.isDraft or .isPrerelease)')" = false
+    - name: Checkout the published compiler sources
+      if: github.event_name == 'workflow_dispatch'
+      uses: actions/checkout@v4
+      with:
+        ref: refs/tags/${{ inputs.release_tag }}
+        path: tagged
+        persist-credentials: false
+    - name: Identify the compiler revision
+      id: source
+      working-directory: ${{ github.event_name == 'workflow_dispatch' && './tagged' || '.' }}
+      run: echo "revision=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
     - name: Set up Docker Buildx
       uses: docker/setup-buildx-action@v3
     - name: Log in to Container Registry
@@ -32,27 +60,29 @@ jobs:
       uses: docker/metadata-action@v5
       with:
         images: ${{ env.REGISTRY }}/${{ env.IMAGE_NAME }}
-        tags: 'type=ref,event=branch
-
+        labels: org.opencontainers.image.revision=${{ steps.source.outputs.revision }}
+        tags: |
+          type=ref,event=branch,enable=${{ github.event_name != 'workflow_dispatch' }}
           type=ref,event=pr
-
-          type=semver,pattern={{version}}
-
-          type=semver,pattern={{major}}.{{minor}}
-
-          type=semver,pattern={{major}}
-
-          type=sha,prefix=commit-
-
-          '
+          type=semver,pattern={{version}},value=${{ inputs.release_tag || github.ref_name }},enable=${{ github.event_name == 'workflow_dispatch' || startsWith(github.ref, 'refs/tags/') }}
+          type=semver,pattern={{major}}.{{minor}},enable=${{ startsWith(github.ref, 'refs/tags/') }}
+          type=semver,pattern={{major}},enable=${{ startsWith(github.ref, 'refs/tags/') }}
+          type=sha,prefix=commit-,enable=${{ github.event_name != 'workflow_dispatch' }}
+        flavor: latest=${{ github.event_name == 'workflow_dispatch' && 'false' || 'auto' }}
     - name: Build test image (linux/amd64)
       uses: docker/build-push-action@v5
       with:
-        context: .
+        context: ${{ github.event_name == 'workflow_dispatch' && './tagged' || '.' }}
+        file: ./Dockerfile
         platforms: linux/amd64
         load: true
         tags: neo-devpack-solidity:test
         cache-from: type=gha
+    - name: Check the packaged release version
+      if: github.event_name == 'workflow_dispatch'
+      env:
+        RELEASE_TAG: ${{ inputs.release_tag }}
+      run: docker run --rm neo-devpack-solidity:test neo-solc --version | grep -Fx "neo-solc ${RELEASE_TAG#v}"
     - name: Test Docker image
       env:
         IMAGE_UNDER_TEST: neo-devpack-solidity:test
@@ -83,7 +113,8 @@ jobs:
       if: github.event_name != 'pull_request'
       uses: docker/build-push-action@v5
       with:
-        context: .
+        context: ${{ github.event_name == 'workflow_dispatch' && './tagged' || '.' }}
+        file: ./Dockerfile
         platforms: linux/amd64
         push: true
         tags: ${{ steps.meta.outputs.tags }}
@@ -93,6 +124,7 @@ jobs:
     timeout-minutes: 45
   dev-environment:
     name: Development Environment Setup
+    if: github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
     steps:
     - name: Checkout repository

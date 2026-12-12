@@ -183,9 +183,7 @@ pub(crate) fn analyze_contract_calls(
         let mut state_out = state_in;
         if apply_instruction(&mut state_out, instr, ir_module).is_err() {
             state_out.stack.clear();
-            for slot in &mut state_out.locals {
-                *slot = AbstractValue::Unknown;
-            }
+            state_out.locals.fill(AbstractValue::Unknown);
         }
 
         let mut successors = Vec::new();

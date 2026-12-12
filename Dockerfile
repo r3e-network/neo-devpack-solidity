@@ -1,16 +1,19 @@
 # Multi-stage build for Neo DevPack for Solidity
 # Use a Rust toolchain new enough for Edition 2024 dependencies.
-FROM rust:1.88 AS rust-builder
+FROM rust:1.100.0-bookworm AS rust-builder
 
 WORKDIR /app
 COPY Cargo.toml Cargo.lock ./
 COPY src/ ./src/
+# Cargo resolves explicitly declared targets before selecting the CLI.
+COPY benches/ ./benches/
+COPY tests/fuzz_tests/ ./tests/fuzz_tests/
 
 # Build optimized release
-RUN cargo build --release
+RUN cargo build --locked --release --bin neo-solc
 
 # Final runtime image
-FROM ubuntu:22.04
+FROM debian:bookworm-slim
 
 # Install runtime dependencies
 RUN apt-get update && apt-get install -y \

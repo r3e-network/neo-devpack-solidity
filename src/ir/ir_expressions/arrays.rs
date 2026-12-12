@@ -313,12 +313,8 @@ pub(crate) fn mapping_terminal_hits_array(
                     // Terminal step lands on a Mapping — no bounds concept.
                     return None;
                 }
-                if let Some(key_type) = mapping.key_types.get(step).cloned() {
-                    head_key_types.push(key_type);
-                    head_key_expr_indices.push(step);
-                } else {
-                    return None;
-                }
+                head_key_types.push(mapping.key_types.get(step)?.clone());
+                head_key_expr_indices.push(step);
                 current = (**value).clone();
             }
             _ => return None,

@@ -57,7 +57,7 @@ impl ExecutionContext {
         match value {
             StackItem::Integer(v) => Ok(StackItem::Integer(!v)),
             StackItem::UnsignedInteger(v) => Ok(StackItem::UnsignedInteger(!v)),
-            StackItem::ByteArray { data: _, .. } => {
+            StackItem::ByteArray { .. } => {
                 let x = self.coerce_item_to_bigint(&value).ok_or_else(|| {
                     RuntimeError::ExecutionError {
                         message: "Invalid operand for bitwise NOT".to_string(),
@@ -182,9 +182,7 @@ impl ExecutionContext {
     pub(crate) fn bitwise_or(&self, a: StackItem, b: StackItem) -> Result<StackItem, RuntimeError> {
         // Task #50: accept ByteArray operands by routing through BigInt with a
         // 256-bit mask, so `uint256(2^63) | uint256(1)` no longer panics.
-        if matches!(a, StackItem::ByteArray { data: _, .. })
-            || matches!(b, StackItem::ByteArray { data: _, .. })
-        {
+        if matches!(a, StackItem::ByteArray { .. }) || matches!(b, StackItem::ByteArray { .. }) {
             let x = self
                 .coerce_item_to_bigint(&a)
                 .ok_or_else(|| RuntimeError::ExecutionError {
@@ -215,9 +213,7 @@ impl ExecutionContext {
     ) -> Result<StackItem, RuntimeError> {
         // Task #50: accept ByteArray operands via the BigInt path with a
         // 256-bit mask, matching the new OR/NOT semantics.
-        if matches!(a, StackItem::ByteArray { data: _, .. })
-            || matches!(b, StackItem::ByteArray { data: _, .. })
-        {
+        if matches!(a, StackItem::ByteArray { .. }) || matches!(b, StackItem::ByteArray { .. }) {
             let x = self
                 .coerce_item_to_bigint(&a)
                 .ok_or_else(|| RuntimeError::ExecutionError {

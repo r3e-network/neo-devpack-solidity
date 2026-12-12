@@ -231,7 +231,9 @@ impl ExecutionContext {
                         }
                     }
                     let slots: Vec<StackItem> = bytes
-                        .chunks_exact(32)
+                        .as_chunks::<32>()
+                        .0
+                        .iter()
                         .map(|chunk| {
                             // Decode as u64 when high bits are zero — lossless
                             // for the common uint64/uint256<=u64::MAX path.
@@ -648,15 +650,14 @@ impl ExecutionContext {
         const ALPHABET: &[u8; 64] =
             b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
         let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
-        let mut chunks = input.chunks_exact(3);
-        for chunk in &mut chunks {
+        let (chunks, rem) = input.as_chunks::<3>();
+        for chunk in chunks {
             let b = ((chunk[0] as u32) << 16) | ((chunk[1] as u32) << 8) | (chunk[2] as u32);
             out.push(ALPHABET[((b >> 18) & 0x3f) as usize] as char);
             out.push(ALPHABET[((b >> 12) & 0x3f) as usize] as char);
             out.push(ALPHABET[((b >> 6) & 0x3f) as usize] as char);
             out.push(ALPHABET[(b & 0x3f) as usize] as char);
         }
-        let rem = chunks.remainder();
         match rem.len() {
             1 => {
                 let b = (rem[0] as u32) << 16;
@@ -701,7 +702,7 @@ impl ExecutionContext {
             return None;
         }
         let mut out = Vec::with_capacity(cleaned.len() / 4 * 3);
-        for (chunk_idx, chunk) in cleaned.chunks_exact(4).enumerate() {
+        for (chunk_idx, chunk) in cleaned.as_chunks::<4>().0.iter().enumerate() {
             let pad = chunk.iter().rev().take_while(|b| **b == b'=').count();
             if pad > 2 {
                 return None;

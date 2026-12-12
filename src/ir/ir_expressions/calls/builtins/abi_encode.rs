@@ -176,10 +176,8 @@ pub(crate) fn lower_abi_encode_head_tail_direct(
                 return None;
             }
             head_slot_count += 1;
-        } else if let Some(slots) = abi_static_slot_count(value_type) {
-            head_slot_count += slots;
         } else {
-            return None;
+            head_slot_count += abi_static_slot_count(value_type)?;
         }
     }
 

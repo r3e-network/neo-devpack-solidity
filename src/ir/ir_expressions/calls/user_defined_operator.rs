@@ -99,8 +99,5 @@ pub(crate) fn try_lower_user_defined_operator(
     });
     // Void bound function used as an operator is invalid Solidity; mirror
     // the void-call convention so the statement-position DROP is balanced.
-    if ctx.is_void_function(func_name) {
-        return Some(false);
-    }
-    Some(true)
+    Some(!ctx.is_void_function(func_name))
 }

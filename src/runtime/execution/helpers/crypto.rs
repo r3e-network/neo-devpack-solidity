@@ -8,11 +8,10 @@ impl ExecutionContext {
         let len = data.len();
 
         // Process 4-byte chunks
-        let chunks = data.chunks_exact(4);
-        let remainder = chunks.remainder();
+        let (chunks, remainder) = data.as_chunks::<4>();
 
         for chunk in chunks {
-            let k1 = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+            let k1 = u32::from_le_bytes(*chunk);
             let k1 = k1.wrapping_mul(C1);
             let k1 = k1.rotate_left(15);
             let k1 = k1.wrapping_mul(C2);

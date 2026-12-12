@@ -309,7 +309,7 @@ pub(super) fn singleton_allocations(
     }
     let mut output = Vec::new();
     let mut previous = None;
-    for group in rest.chunks_exact(3) {
+    for group in rest.as_chunks::<3>().0 {
         let Stmt::Assign(_, targets, start) = &group[0] else {
             return None;
         };

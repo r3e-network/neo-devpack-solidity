@@ -179,7 +179,7 @@ impl ExecutionContext {
                     ),
                     0x40 | 0x41 => matches!(item, StackItem::Array(_)),
                     0x48 => matches!(item, StackItem::Map(_)),
-                    0x60 => matches!(item, StackItem::ByteArray { data: _, .. }), // interop handles as byte tokens
+                    0x60 => matches!(item, StackItem::ByteArray { .. }), // interop handles as byte tokens
                     0x80 => self.is_iterator_token(&item),
                     _ => false,
                 };

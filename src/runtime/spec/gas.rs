@@ -5,7 +5,7 @@ use super::*;
 pub fn syscall_gas_table() -> std::collections::HashMap<[u8; 4], u64> {
     use std::collections::HashMap;
     let mut m = HashMap::new();
-    for (_, spec) in SYSCALLS.iter() {
+    for spec in SYSCALLS.values() {
         let gas = match spec.name {
             // Storage
             "System.Storage.GetContext"

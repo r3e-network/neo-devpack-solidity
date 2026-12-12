@@ -118,7 +118,7 @@ cargo test --locked --features neoxp-diff --test neoxp_differential -- --ignored
 ```
 
 The test imports the npm sources from the selected installation. The
-[fixtures](../../tests/fixtures/solidity_compat) exercise the following
+[fixtures](https://github.com/r3e-network/neo-devpack-solidity/tree/v0.33.0/tests/fixtures/solidity_compat) exercise the following
 operations within individual invocations on temporary Neo Express chains.
 
 | Case | Checks |
@@ -138,7 +138,7 @@ operations within individual invocations on temporary Neo Express chains.
 | Storage | Separate namespace roots, nested mappings, typed transient fields and Yul slots |
 
 The differential test also compiles the unmodified
-[PoseidonT3 sample](../../third_party/famous-contracts/samples/zkp/PoseidonT3.sol).
+[PoseidonT3 sample](https://github.com/r3e-network/neo-devpack-solidity/blob/v0.33.0/third_party/famous-contracts/samples/zkp/PoseidonT3.sol).
 It checks three independent reference outputs on a real Neo Express node
 for inputs `[1,2]`, `[0,0]` and `[33,450]`. The NEF measures 52,322 bytes
 with `-O2 --nef-source PoseidonT3.sol`. This case reads the sole unnamed
@@ -146,7 +146,7 @@ with `-O2 --nef-source PoseidonT3.sol`. This case reads the sole unnamed
 Other memory layouts require separate validation.
 
 With the same input path and `-O2`, the three-method `UseMath` example in
-[`tests/neoxp_differential.rs`](../../tests/neoxp_differential.rs) produced
+[`tests/neoxp_differential.rs`](https://github.com/r3e-network/neo-devpack-solidity/blob/v0.33.0/tests/neoxp_differential.rs) produced
 a 5,541-byte NEF, down from 112,551 bytes at `f6459182`. The original
 build reported three skipped assembly blocks in unused dependencies.
 The smaller build emitted no such warnings. Savings depend on how much of
