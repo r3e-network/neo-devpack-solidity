@@ -929,3 +929,51 @@ contract C {
         assert!(!compile_and_run(src, "run", &[StackItem::Integer(n)]).0);
     }
 }
+
+#[test]
+fn yul_word_assignments_restore_solidity_hash160() {
+    let src = r#"pragma solidity ^0.8.20;
+    contract C {
+        function unpack(bytes32 args) external pure returns(address user) {
+            assembly { user := and(shr(32, args), 0xffffffffffffffffffffffffffffffffffffffff) }
+        }
+        function raw(bytes32 args) external pure returns(address user) {
+            assembly { user := args }
+        }
+        function pair() external pure returns(address user) {
+            uint n;
+            assembly {
+                function decode() -> x, y { x := not(0) y := 3 }
+                user, n := decode()
+            }
+            require(n == 3);
+        }
+        function replace(address input) external pure returns(address) {
+            assembly { input := 7 }
+            return input;
+        }
+    }"#;
+    let mut arg = [0u8; 32];
+    for (i, v) in arg.iter_mut().enumerate() {
+        *v = i as u8;
+    }
+    for high in [0, 1, 127, 128, 255] {
+        arg[8] = high;
+        arg[12] = high;
+        for (method, start) in [("unpack", 8), ("raw", 12)] {
+            let (ok, out, err) =
+                compile_and_run(src, method, &[StackItem::byte_array(arg.to_vec())]);
+            assert!(ok, "{method}: {err:?}");
+            let expected: Vec<_> = arg[start..start + 20].iter().rev().copied().collect();
+            assert_eq!(out, expected, "{method} high byte {high}");
+        }
+    }
+    let (ok, out, err) = compile_and_run(src, "pair", &[]);
+    assert!(ok, "{err:?}");
+    assert_eq!(out, [255; 20]);
+    let (ok, out, err) = compile_and_run(src, "replace", &[StackItem::byte_array(vec![0; 20])]);
+    assert!(ok, "{err:?}");
+    let mut expected = [0; 20];
+    expected[0] = 7;
+    assert_eq!(out, expected);
+}

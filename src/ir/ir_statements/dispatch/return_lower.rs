@@ -436,7 +436,9 @@ pub(crate) fn lower_return_statement(
             // `abi_encodePacked_small_width_matches_spec`) pin the raw-bytes
             // shape, so re-wrapping them would regress. Struct / mapping
             // single-value returns are out of scope until a harness exists.
-            if !wrap_external_single_array_return_value(ctx, instructions) {
+            if !encode_forwarded_tuple(ctx, instructions)
+                || !wrap_external_single_array_return_value(ctx, instructions)
+            {
                 return false;
             }
             instructions.push(Instruction::Return);

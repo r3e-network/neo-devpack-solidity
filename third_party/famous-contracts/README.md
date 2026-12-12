@@ -185,11 +185,15 @@ Run this after preparing the pinned cache. Each build uses a separate local chai
 python scripts/check_famous_deployments.py target/release/neo-solc target/famous-cache --market-matrix
 ```
 
-The replay deploys the original PoolAddressesProvider, Pool and L2Pool with `-O2` and `-O3`, with and without CALLT. All eight pool deployments use direct scripts, including one provider address. At `-O2` the scripts are 57,613 and 61,905 bytes by default, or 57,043 and 61,335 bytes with CALLT. The compiler uses the source filename as the NEF source label in this test.
+Each chain runs the unmodified Aave V3 Pool or L2Pool with PoolAddressesProvider, AaveOracle, AToken, StableDebtToken and VariableDebtToken. All eight pool deployments at `-O2` and `-O3`, with and without CALLT, use direct scripts including a provider address. At `-O2` the scripts are 57,844 and 62,178 bytes by default, or 57,350 and 61,684 bytes with CALLT. The test uses the source filename as the pool NEF label. It prefixes the second set of token labels with `quote/` to deploy distinct instances on the same chain.
 
-The [test contracts](../../tests/fixtures/solidity_compat/MarketProbe.sol) provide a configurator, test currency, receipt token, zero interest rates and no outstanding debt. The replay checks initialization, fees, reserve indexes and the encoded address list after removing the first and last reserves. It verifies supply and withdrawal events, four balances after every operation and the error codes for rejected requests. L2Pool also receives packed calls, including withdrawal of the entire remaining deposit.
+The [client contracts](../../tests/fixtures/solidity_compat/MarketProbe.sol) supply disposable currencies, a configurator, a zero-rate strategy and local prices. The EthereumJS reference in `check_famous_math.mjs` links the original Aave libraries and checks the same operations as the Neo Express replay.
 
-The EthereumJS reference in `check_famous_math.mjs` links the original Aave libraries and runs the same [operation sequence](../../tests/fixtures/solidity_compat/market_flow.json). The checks cover direct implementations. They do not exercise proxies, borrowing, liquidation or a live oracle.
+- The [deposit sequence](../../tests/fixtures/solidity_compat/market_flow.json) covers supply, deposit, withdrawal, rejected amounts and packed L2 operations. The replay also checks initialization, fees and reserve slot reuse.
+- The [credit sequence](../../tests/fixtures/solidity_compat/credit_flow.json) checks eight balances and the six ABI words of `getUserAccountData` after each operation. It includes variable debt, repayment in underlying or aTokens, L2 full repayment and borrowing limits. A caught withdrawal failure commits the outer transaction and verifies that the inner token movements and notifications were rolled back. An invalid rate mode checks Solidity panic code `0x21`.
+- A second participant supplies another asset. With 400 units of collateral and 120 units of debt, the pool rejects liquidation at the original price. The test lowers the collateral quote from 3 to 1, keeps the debt quote at 3 and checks that 378 units of collateral change hands, 22 remain and the debt is cleared. L2Pool receives packed liquidation arguments.
+
+These tests use direct implementations, variable borrowing at zero interest and controlled price changes. Proxy upgrades, accrued interest, stable borrowing, live price feeds and production asset integrations remain outside this replay.
 
 ## Broader evaluations
 

@@ -29,11 +29,19 @@ interface Lending {
     function dropReserve(address asset) external;
     function supply(address asset, uint256 amount, address account, uint16 code) external;
     function deposit(address asset, uint256 amount, address account, uint16 code) external;
+    function liquidationCall(address collateral, address debt, address user, uint256 amount, bool receiveAToken) external;
+    function borrow(address asset, uint256 amount, uint256 mode, uint16 code, address account) external;
+    function repay(address asset, uint256 amount, uint256 mode, address account) external returns (uint256);
+    function repayWithATokens(address asset, uint256 amount, uint256 mode) external returns (uint256);
     function withdraw(address asset, uint256 amount, address account) external returns (uint256);
 }
 
 interface PackedPool {
     function supply(bytes32 args) external;
+    function liquidationCall(bytes32 args1, bytes32 args2) external;
+    function borrow(bytes32 args) external;
+    function repay(bytes32 args) external returns (uint256);
+    function repayWithATokens(bytes32 args) external returns (uint256);
     function withdraw(bytes32 args) external returns (uint256);
 }
 
@@ -68,32 +76,16 @@ contract MarketAsset {
     }
 }
 
-// Receipt token at a constant index of one ray.
-contract MarketReceipt {
-    address public pool;
-    Asset public asset;
-    mapping(address => uint256) public scaledBalanceOf;
-    uint256 public totalSupply;
-    constructor(address market, Asset token) {
-        pool = market;
-        asset = token;
-    }
-    function mint(address caller, address to, uint256 amount, uint256 index) external returns (bool) {
-        require(msg.sender == pool && caller == to && index == 1e27, "mint");
-        bool first = scaledBalanceOf[to] == 0;
-        scaledBalanceOf[to] += amount;
-        totalSupply += amount;
-        return first;
-    }
-    function burn(address from, address to, uint256 amount, uint256 index) external {
-        require(msg.sender == pool && index == 1e27, "burn");
-        scaledBalanceOf[from] -= amount;
-        totalSupply -= amount;
-        require(asset.transfer(to, amount), "transfer");
-    }
+interface DepositToken {
+    function initialize(address pool, address treasury, address asset, address controller,
+                        uint8 decimals, string calldata name, string calldata symbol, bytes calldata params) external;
+}
+interface DebtToken {
+    function initialize(address pool, address asset, address controller,
+                        uint8 decimals, string calldata name, string calldata symbol, bytes calldata params) external;
 }
 
-// The same test client supplies the configurator, zero debt and zero rates.
+// Local configurator and fixed test price feed. The three reserve tokens are upstream contracts.
 contract MarketProbe {
     function configure(Provider provider) external returns (uint256) {
         provider.setAddress("POOL_CONFIGURATOR", address(this));
@@ -116,13 +108,56 @@ contract MarketProbe {
         market.dropReserve(asset);
         return 1;
     }
+    // The placeholder reserve is dropped before trading starts.
     function totalSupply() external pure returns (uint256) { return 0; }
-    function scaledTotalSupply() external pure returns (uint256) { return 0; }
-    function getSupplyData() external pure returns (uint256, uint256, uint256, uint40) {
-        return (0, 0, 0, 0);
+    int256 private price = 3;
+    function latestAnswer() external view returns (int256) { return price; }
+    function markdown() external returns (uint256) { price = 1; return 1; }
+    function getAssetPrice(address) external pure returns (uint256) { return 3; }
+    function list(Lending market, address asset, address receipt, address stable, address variableDebt,
+                  Provider provider, address oracle, uint16 id) external returns (uint256) {
+        provider.setAddress("PRICE_ORACLE", oracle);
+        DepositToken(receipt).initialize(address(market), address(this), asset, address(0), 0, "Deposit", "aT", "");
+        DebtToken(stable).initialize(address(market), asset, address(0), 0, "Stable", "sT", "");
+        DebtToken(variableDebt).initialize(address(market), asset, address(0), 0, "Variable", "vT", "");
+        market.initReserve(asset, receipt, stable, variableDebt, address(this));
+        return market.getReserveAddressById(id) == asset ? 1 : 0;
+    }
+    function enableCredit(Lending market, address asset) external returns (uint256) {
+        // 50% loan-to-value, 80% liquidation threshold, reserve active and borrowing enabled.
+        market.setConfiguration(asset, Configuration(5000 | (8000 << 16) | (10500 << 32) | (1 << 56) | (1 << 58)));
+        return 1;
+    }
+    // These calls revert inside the pool. Commit the outer transaction to check rollback.
+    function rejected(Lending market, address asset, uint256 mode, uint256 amount) external returns (uint256) {
+        if (mode == 0) {
+            try market.withdraw(asset, amount, address(this)) returns (uint256) {
+                revert("unexpected withdrawal");
+            } catch Error(string memory reason) {
+                require(keccak256(bytes(reason)) == keccak256(bytes("35")), "wrong withdrawal error");
+                return 35;
+            }
+        }
+        try market.borrow(asset, amount, mode, 0, address(this)) {
+            revert("unexpected borrow");
+        } catch Panic(uint256 code) {
+            return code;
+        }
+    }
+    function credit(Lending market, address asset, uint256 mode, uint256 amount) external returns (uint256) {
+        if (mode == 0) market.borrow(asset, amount, 2, 73, address(this));
+        else if (mode == 1) return market.repay(asset, amount, 2, address(this));
+        else if (mode == 2) return market.repayWithATokens(asset, amount, 2);
+        else {
+            bytes32 args = bytes32((uint256(2) << 144) | (amount << 16) | 1);
+            if (mode == 3) PackedPool(address(market)).borrow(args | bytes32(uint256(73) << 152));
+            else if (mode == 4) return PackedPool(address(market)).repay(args);
+            else return PackedPool(address(market)).repayWithATokens(args);
+        }
+        return Asset(asset).balanceOf(address(this));
     }
     function calculateInterestRates(Rates calldata rates) external pure returns (uint256, uint256, uint256) {
-        require(rates.added != rates.taken && rates.receipt != address(0), "rates");
+        require(rates.receipt != address(0), "rates");
         return (0, 0, 0);
     }
     function snapshot(Asset asset, Receipt receipt) external view returns (uint256) {
@@ -144,5 +179,27 @@ contract MarketProbe {
         else if (mode == 1) market.deposit(asset, amount, address(this), 0);
         else return market.withdraw(asset, amount, address(this));
         return Asset(asset).balanceOf(address(this));
+    }
+}
+
+// A different caller supplies the second reserve and settles the borrower's debt.
+contract MarketMaker {
+    function supply(Lending market, address quote) external returns (uint256) {
+        market.supply(quote, 800, address(this), 0);
+        return Asset(quote).balanceOf(address(this));
+    }
+    function settle(Lending market, address asset, address quote, address user, uint256 packed)
+        external returns (uint256) {
+        if (packed == 0) {
+            market.liquidationCall(asset, quote, user, type(uint256).max, false);
+        } else {
+            // Collateral is reserve 1, quote is reserve 0, receive the underlying.
+            bytes32 args = bytes32((uint256(uint160(user)) << 32) | 1);
+            PackedPool(address(market)).liquidationCall(args, bytes32(uint256(type(uint128).max)));
+        }
+        return Asset(asset).balanceOf(address(this));
+    }
+    function redeem(Lending market, address quote) external returns (uint256) {
+        return market.withdraw(quote, type(uint256).max, address(this));
     }
 }

@@ -25,21 +25,11 @@ pub(crate) fn lower_generic_member_access(
         }
     }
 
-    // Namespaced enum reference: `LibraryOrContract.EnumType.VARIANT`.
-    if let Expression::MemberAccess(_, namespace_expr, enum_type) = inner {
-        if let Expression::Variable(namespace_id) = namespace_expr.as_ref() {
-            if is_namespace_identifier(&namespace_id.name, ctx)
-                && ctx.is_contract_type_name(&namespace_id.name)
-            {
-                if let Some(variants) = ctx.enum_variant_map.get(&enum_type.name) {
-                    if let Some(value) = variants.get(&member.name) {
-                        instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
-                            BigInt::from(*value),
-                        )));
-                        return true;
-                    }
-                }
-            }
+    // Namespace-qualified casts and constants use the same declaration.
+    if let Some(values) = qualified_enum(inner, ctx) {
+        if let Some(index) = values.iter().position(|value| value == &member.name) {
+            instructions.push(Instruction::PushLiteral(LiteralValue::int(index)));
+            return true;
         }
     }
 

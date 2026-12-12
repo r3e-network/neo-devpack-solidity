@@ -300,6 +300,12 @@ pub(crate) fn infer_type_from_expression_inner(
             }
         }
         Expression::FunctionCall(_, func, args) if args.len() == 1 => {
+            if enum_cast_size(func, ctx).is_some() {
+                return Some(ValueType::Integer {
+                    signed: false,
+                    bits: 8,
+                });
+            }
             if let Some(ty) = infer_struct_constructor_type(func.as_ref(), ctx) {
                 return Some(ty);
             }

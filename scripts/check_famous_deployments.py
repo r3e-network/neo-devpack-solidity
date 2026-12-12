@@ -257,7 +257,7 @@ def main():
     parser.add_argument("cache", type=Path)
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--market-matrix", dest="mode", action="store_const", const="market",
-                       help="exercise original Aave V3 markets, deposit, supply, withdrawal and reserve removal")
+                       help="exercise Aave V3 markets, reserve tokens, borrowing, repayment and liquidation")
     modes.add_argument("--proxy-matrix", dest="mode", action="store_const", const="proxy",
                        help="exercise nested ProxyAdmin construction using the OpenZeppelin 5.4.0 package cache")
     modes.add_argument("--factory-matrix", dest="mode", action="store_const", const="factory",

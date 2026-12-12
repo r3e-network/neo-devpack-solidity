@@ -172,6 +172,8 @@ pub struct ExternalMethod {
 
 #[derive(Debug, Clone, Default)]
 pub struct SelectorRegistry {
+    /// Keep the original owner before sibling type sharing merges identically named enums.
+    pub qualified_enums: std::collections::HashMap<(String, String), Vec<String>>,
     /// Declared constructor argument types for canonical literal encoding.
     pub constructor_types: std::collections::HashMap<String, Vec<String>>,
     /// Preserve the declared type of struct fields after ABI lowering

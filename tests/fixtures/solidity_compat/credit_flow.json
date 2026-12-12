@@ -1,0 +1,20 @@
+[
+  {"method":"credit","mode":0,"amount":1,"error":"34","collateral":0,"debt":0},
+  {"method":"run","mode":0,"amount":400,"expected":600,"collateral":400,"debt":0},
+  {"method":"credit","mode":0,"amount":201,"error":"36","collateral":400,"debt":0},
+  {"method":"credit","mode":0,"amount":120,"expected":720,"collateral":400,"debt":120},
+  {"method":"credit","mode":0,"amount":81,"error":"36","collateral":400,"debt":120},
+  {"method":"credit","mode":0,"amount":80,"expected":800,"collateral":400,"debt":200},
+  {"method":"rejected","mode":0,"amount":160,"expected":35,"collateral":400,"debt":200},
+  {"method":"rejected","mode":3,"amount":1,"expected":33,"collateral":400,"debt":200},
+  {"method":"credit","mode":1,"amount":0,"error":"26","collateral":400,"debt":200},
+  {"method":"credit","mode":1,"amount":50,"expected":50,"collateral":400,"debt":150},
+  {"method":"credit","mode":2,"amount":30,"expected":30,"collateral":370,"debt":120},
+  {"method":"credit","mode":1,"amount":121,"expected":120,"collateral":370,"debt":0},
+  {"method":"credit","mode":1,"amount":1,"error":"39","collateral":370,"debt":0},
+  {"method":"credit","mode":3,"amount":100,"expected":730,"collateral":370,"debt":100},
+  {"method":"credit","mode":4,"amount":10,"expected":10,"collateral":370,"debt":90},
+  {"method":"credit","mode":5,"amount":"340282366920938463463374607431768211455","expected":90,"collateral":280,"debt":0},
+  {"method":"credit","mode":3,"amount":40,"expected":760,"collateral":280,"debt":40},
+  {"method":"credit","mode":4,"amount":"340282366920938463463374607431768211455","expected":40,"collateral":280,"debt":0}
+]

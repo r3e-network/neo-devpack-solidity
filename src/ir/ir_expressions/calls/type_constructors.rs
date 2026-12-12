@@ -1,5 +1,26 @@
 use super::*;
 
+pub(crate) fn qualified_enum<'a>(
+    expr: &Expression,
+    ctx: &'a LoweringContext,
+) -> Option<&'a [String]> {
+    let Expression::MemberAccess(_, owner, name) = expr else {
+        return None;
+    };
+    let owner = resolve_static_library_base(owner, ctx)?;
+    ctx.selector_registry
+        .qualified_enums
+        .get(&(owner, name.name.clone()))
+        .map(Vec::as_slice)
+}
+
+pub(crate) fn enum_cast_size(expr: &Expression, ctx: &LoweringContext) -> Option<usize> {
+    if let Expression::Variable(id) = expr {
+        return Some(ctx.enum_variant_map.get(&id.name)?.len());
+    }
+    Some(qualified_enum(expr, ctx)?.len())
+}
+
 pub(crate) fn try_lower_type_constructor_call(
     func: &Expression,
     args: &[Expression],
@@ -43,6 +64,33 @@ pub(crate) fn try_lower_type_constructor_call(
         }
 
         true
+    }
+
+    if let [arg] = args {
+        if let Some(count) = enum_cast_size(func, ctx) {
+            // Check the original value once, before any narrowing. Neo also
+            // represents uint256 values with the high bit set as negatives.
+            if !lower_expression(arg, ctx, instructions) {
+                return Some(false);
+            }
+            let fail = ctx.next_label();
+            let valid = ctx.next_label();
+            instructions.extend([
+                Instruction::Dup,
+                Instruction::PushLiteral(LiteralValue::int(0)),
+                Instruction::BinaryOp(BinaryOperator::Ge),
+                Instruction::JumpIf { target: fail },
+                Instruction::Dup,
+                Instruction::PushLiteral(LiteralValue::int(count)),
+                Instruction::BinaryOp(BinaryOperator::Ge),
+                Instruction::JumpIf { target: valid },
+                Instruction::Label(fail),
+                Instruction::Drop(ValueType::Any),
+            ]);
+            emit_panic(0x21, instructions);
+            instructions.push(Instruction::Label(valid));
+            return Some(true);
+        }
     }
 
     // Contract/interface casts represented as plain identifiers:

@@ -243,9 +243,15 @@ pub(super) fn assign(
                 return true;
             }
         }
-        if !buffers::read_word(&id.name, value, state, ctx, out)
-            .unwrap_or_else(|| lower_yul_expression(value, state, ctx, out))
+        let lowered = if !state.yul_locals.contains_key(&id.name)
+            && ctx.variable_type(&id.name) == Some(ValueType::Address)
         {
+            opcodes::numeric_operand(value, state, ctx, out)
+        } else {
+            buffers::read_word(&id.name, value, state, ctx, out)
+                .unwrap_or_else(|| lower_yul_expression(value, state, ctx, out))
+        };
+        if !lowered {
             return false;
         }
     } else {
@@ -272,12 +278,26 @@ pub(super) fn assign(
         slots::bind(name, Some(value), state, ctx);
         if !state.yul_locals.contains_key(name)
             && ctx.variable_type(name) == Some(ValueType::Address)
-            && matches!(value, Expr::FunctionCall(call) if matches!(call.id.name.as_str(), "tload" | "sload"))
         {
-            out.push(Instruction::Convert {
-                target: ConvertTarget::ByteArray,
-            });
-            coerce_to_fixed_bytes(20, false, ctx, out);
+            // A Solidity address crossing a Neo call boundary must be exactly
+            // 20 little-endian bytes. Keep the low 160 bits (including for
+            // negative words), then set bit 160 to force a full-width buffer.
+            let sentinel = BigInt::one() << 160usize;
+            out.extend([
+                Instruction::PushLiteral(LiteralValue::Integer(&sentinel - 1u8)),
+                Instruction::BinaryOp(BinaryOperator::BitAnd),
+                Instruction::PushLiteral(LiteralValue::Integer(sentinel)),
+                Instruction::BinaryOp(BinaryOperator::BitOr),
+                Instruction::Convert {
+                    target: ConvertTarget::ByteArray,
+                },
+                Instruction::PushLiteral(LiteralValue::int(0)),
+                Instruction::PushLiteral(LiteralValue::int(20)),
+                Instruction::Substr,
+                Instruction::Convert {
+                    target: ConvertTarget::ByteArray,
+                },
+            ]);
         }
         if !state.yul_locals.contains_key(name)
             && ctx.variable_type(name) == Some(ValueType::Boolean)

@@ -36,6 +36,7 @@ pub(crate) fn build_struct_fields_map(
 /// those defined after the primary contract in the same file).
 pub(crate) fn build_selector_registry(
     contract_map: &std::collections::HashMap<String, ContractIR>,
+    declarations: &std::collections::HashMap<String, ContractIR>,
 ) -> std::sync::Arc<SelectorRegistry> {
     // Every visible type name (contract/interface/library) — contract-typed
     // params resolve to `address` for ABI canonicalization.
@@ -271,7 +272,17 @@ pub(crate) fn build_selector_registry(
             ))
         })
         .collect();
+    let qualified_enums = declarations
+        .values()
+        .flat_map(|owner| {
+            owner
+                .enums
+                .iter()
+                .map(move |item| ((owner.name.clone(), item.name.clone()), item.values.clone()))
+        })
+        .collect();
     std::sync::Arc::new(SelectorRegistry {
+        qualified_enums,
         constructor_types,
         concrete_bases,
         field_types,
@@ -290,6 +301,7 @@ pub(crate) fn build_selector_registry(
 pub(crate) fn convert_all_contracts(
     selected: Vec<ContractIR>,
     contract_map: &std::collections::HashMap<String, ContractIR>,
+    declarations: &std::collections::HashMap<String, ContractIR>,
     contract_types: &[String],
     libraries: &[ContractIR],
 ) -> Result<Vec<ContractMetadata>, SolidityError> {
@@ -297,7 +309,7 @@ pub(crate) fn convert_all_contracts(
         return Ok(Vec::new());
     }
 
-    let selector_registry = build_selector_registry(contract_map);
+    let selector_registry = build_selector_registry(contract_map, declarations);
     let mut metadatas = Vec::new();
     for contract in selected {
         let (mut flattened, flatten_warnings) =

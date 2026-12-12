@@ -97,5 +97,11 @@ pub fn analyse_all_sources(source: &str) -> Result<Vec<ContractMetadata>, Solidi
         .collect();
 
     let selected = if has_primary { primary } else { fallback };
-    convert_all_contracts(selected, &contract_map, &contract_types, &libraries)
+    convert_all_contracts(
+        selected,
+        &contract_map,
+        &pre_merge_contract_map,
+        &contract_types,
+        &libraries,
+    )
 }
