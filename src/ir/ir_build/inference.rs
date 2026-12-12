@@ -378,21 +378,7 @@ pub(crate) fn infer_type_from_expression_inner(
 
             None
         }
-        // Task #191 — infer a user-defined function's return type from the
-        // registered `function_return_types` map so chained calls like
-        // `c.inc().value` can resolve the struct-field index. The specific
-        // cases already handled above (`T(x)` casts, `Interface(addr)`,
-        // `Syscalls.*`, etc.) stay on their fast paths; this branch covers
-        // bare `f(...)` where `f` is a contract method or injected free
-        // function (e.g. `using { inc } for T` with inc at file scope).
-        //
-        // Two call shapes produce a user-defined function name here:
-        //   - `Expression::Variable(id)` → `f(args)` (free function / same-
-        //     contract method after Task #187 injection).
-        //   - `Expression::MemberAccess(_, Variable(id), method)` → method
-        //     call on `this` / library-qualified call. We key the lookup on
-        //     the method name with the literal argument count, matching how
-        //     `function_return_types` is populated at module-build time.
+        // Resolve chained user methods, free functions and library calls.
         Expression::FunctionCall(_, func, args) => {
             if let Some(ty) = infer_struct_constructor_type(func.as_ref(), ctx) {
                 return Some(ty);
@@ -430,6 +416,10 @@ pub(crate) fn infer_type_from_expression_inner(
                         }
                         _ => {}
                     }
+                }
+
+                if let Some(ty) = external_return_type(inner, &method.name, args.len(), ctx) {
+                    return Some(ty);
                 }
 
                 // `x.f(args)` attached via `using { f } for T;` lowers to

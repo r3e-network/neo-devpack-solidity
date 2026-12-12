@@ -254,6 +254,9 @@ jobs:
           npm install --prefix "$RUNNER_TEMP/oz" --no-save --ignore-scripts @openzeppelin/contracts@${{ matrix.oz }} @openzeppelin/contracts-upgradeable@${{ matrix.oz }}
           echo "NEO_SOL_OZ_INSTALL_DIR=$RUNNER_TEMP/oz/node_modules" >> "$GITHUB_ENV"
           python3 scripts/check_openzeppelin_compat.py "$NEO_SOLC" "$RUNNER_TEMP/oz/node_modules" --fail-on-runtime-trap
+      - name: Verify nested ProxyAdmin deployment and ownership on Neo Express
+        if: matrix.oz == '5.4.0'
+        run: python3 scripts/check_famous_deployments.py "$NEO_SOLC" "$RUNNER_TEMP/oz" --proxy-matrix
       - name: Check vendored entries with their pinned import trees
         if: matrix.oz == '5.6.1'
         run: |

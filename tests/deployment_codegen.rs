@@ -297,3 +297,81 @@ fn contract_code_rejects_cycles_and_incompatible_constructors() {
         assert!(format!("{err:?}").contains(message), "{err:?}");
     }
 }
+
+#[cfg(feature = "runtime")]
+#[test]
+fn native_children_run_independent_scripts_and_rollback_together() {
+    use neo_devpack_solidity::cli::{compile_contracts_with_options, CompileOptions};
+    use neo_devpack_solidity::runtime::{types::StackItem, NeoRuntime, RuntimeConfig};
+    let source = include_str!("fixtures/solidity_compat/NativeFactory.sol");
+    let cases: Vec<(String, Vec<i64>, u64)> =
+        serde_json::from_str(include_str!("fixtures/solidity_compat/native_factory.json")).unwrap();
+    for optimizer_level in 0..=3 {
+        for use_callt in [false, true] {
+            let options = CompileOptions::new(optimizer_level, use_callt);
+            let artifacts = compile_contracts_with_options(source, false, options).unwrap();
+            let parent = artifacts
+                .iter()
+                .find(|a| a.metadata.name == "NativeFactory")
+                .unwrap();
+            assert!(!parent.metadata.methods.iter().any(|m| m.name == "credit"));
+            let mut rt = NeoRuntime::new(RuntimeConfig::default()).unwrap();
+            for (method, args, expected) in &cases {
+                let params: Vec<_> = args.iter().copied().map(StackItem::Integer).collect();
+                let result = rt
+                    .call_method(
+                        &parent.bytecode,
+                        &parent.tokens,
+                        &parent.manifest,
+                        method,
+                        &params,
+                    )
+                    .unwrap();
+                assert!(
+                    result.success,
+                    "{method}{args:?} -O{optimizer_level} CALLT={use_callt}: {:?}",
+                    result.exception
+                );
+                assert_eq!(
+                    num_bigint::BigUint::from_bytes_le(&result.return_data),
+                    (*expected).into(),
+                    "{method}{args:?} -O{optimizer_level} CALLT={use_callt}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn deployed_child_owns_its_events_and_conflicting_fields() {
+    let source = r#"
+    pragma solidity ^0.8.24;
+    interface Signals { event Changed(uint value); }
+    contract Child is Signals {
+        mapping(address => uint) balances;
+        function put(uint value) external { balances[msg.sender] = value; emit Changed(value); }
+    }
+    contract Factory {
+        uint public balances;
+        function make() external { Child c = new Child(); c.put(7); }
+    }
+    "#;
+    let artifacts = compile_contracts(source, false, 2).unwrap();
+    for artifact in &artifacts {
+        let declares = artifact.manifest["abi"]["events"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e["name"] == "Changed");
+        assert_eq!(declares, artifact.metadata.name == "Child");
+    }
+    for (expr, expected) in [
+        ("new Child(7)", "expects 0 arguments"),
+        ("new Child{value: 3}()", "zero value"),
+        ("new Factory()", "circular contract code reference"),
+    ] {
+        let err = compile_contracts(&source.replace("new Child()", expr), false, 2)
+            .expect_err("invalid creation");
+        assert!(format!("{err:?}").contains(expected), "{err:?}");
+    }
+}

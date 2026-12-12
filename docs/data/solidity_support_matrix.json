@@ -1485,7 +1485,7 @@
       "sourceRefs": [
         "docs/SOLIDITY_SUPPORT_MATRIX.md"
       ],
-      "notes": "Does not deploy a child contract; constructor-like logic is inlined/simulated and a zero-address placeholder is produced. Use `ContractManagement.deploy(...)` for real deployment",
+      "notes": "Deploys a linked child NEF with positional constructor arguments and separate storage. Requires zero value and a generated _deploy method.",
       "compileStatus": "approximate",
       "runtimeStatus": "approximate",
       "strictCompileStatus": "approximate"
@@ -1500,7 +1500,7 @@
       "sourceRefs": [
         "docs/SOLIDITY_SUPPORT_MATRIX.md"
       ],
-      "notes": "Salted creation is accepted (parses and compiles); the `salt` is ignored because Neo N3 has no CREATE2. Same inline/simulate model as `new Contract(...)`",
+      "notes": "Salt, child NEF, factory and constructor arguments distinguish deployments. Returns a Neo hash. Duplicate creation reverts.",
       "compileStatus": "approximate",
       "runtimeStatus": "approximate",
       "strictCompileStatus": "approximate"

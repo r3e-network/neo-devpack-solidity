@@ -560,10 +560,7 @@ contract P {
 }
 
 // ==================== Batch #33 — Cross-contract, fallback dispatch, decode shape, large mem arrays, mixed tuples ====================
-// Pre-probed; observed behavior baked in. K1 `A.run() { B b = new B(); return b.foo(); }`
-// compiles with deploy+foo permissions but `run()` returns 0 bytes (should be 7) — NEW
-// GAP filed as Task #83 candidate (distinct from Task #19/#70: this is factory-deploy
-// cross-contract call, not self-call). K2 fallback-only contract called with an unknown
+// K1 deploys B and forwards its result to A. K2 fallback-only contract called with an unknown
 // 4-byte selector FIRES the fallback body (h=42 stored) — GREEN. K3 abi.decode with
 // 32-byte input where 64 is required silently returns partial (8 bytes = first value),
 // no fault — consistent with Task #44 JSON-serialization lineage. K4 10k-element
@@ -574,16 +571,7 @@ proptest! {
     #![proptest_config(ProptestConfig::with_cases(15))]
 
     // K1 — cross-contract factory: `A.run() { B b = new B(); return b.foo(); }`.
-    // Pin observed: compile+permissions WIRED, call succeeds with empty return.
-    // Task #83 (batch #33 K1) — cross-contract `new B(); b.foo()` propagates
-    // the callee's return value. Fixed by merging sibling primary contracts'
-    // public/external functions into each host that instantiates them via
-    // `new X()` (see `analyse_all_sources`'s Task #83 merge pass) plus a
-    // zero-placeholder routing fallback in the runtime's `handle_contract_call`
-    // (see `src/runtime/execution/execution_impl_part2_contract_call.rs`).
-    // With these in place, A's manifest carries B's `foo` offset and the
-    // zero-hash `System.Contract.Call` routes through `self_method_offsets`
-    // the same way `this.someFn()` already does (Task #70).
+    // The linked child owns foo. The parent only needs permission to call it.
     #[test]
     fn batch33_k1_cross_contract_new_and_call_propagates_return(
         _seed in any::<u8>(),
@@ -599,7 +587,8 @@ contract A { function run() external returns (uint256) {
         let arts = compile_contracts(source, false, 2).unwrap_or_else(|e| panic!("K1 compile failed: {:?}", e));
         prop_assert_eq!(arts.len(), 2, "K1 must emit 2 artifacts (A+B); got {}", arts.len());
         let a_art = arts.iter().find(|a| a.metadata.name == "A").expect("A artifact");
-        // Permissions: Task #55 AST scanner wires deploy + foo.
+        let methods = a_art.manifest["abi"]["methods"].as_array().expect("K1 methods");
+        prop_assert!(!methods.iter().any(|m| m["name"] == "foo"));
         let perms = a_art.manifest["permissions"].as_array().expect("K1 perms array");
         let has_foo = perms.iter().any(|p| p.get("methods")
             .and_then(|m| m.as_array()).map(|ms| ms.iter().any(|x| x.as_str() == Some("foo"))).unwrap_or(false));
@@ -611,7 +600,6 @@ contract A { function run() external returns (uint256) {
         let r = rt.call_method(&a_art.bytecode, &a_art.tokens, &a_art.manifest,
             "run", &[] as &[StackItem]).expect("K1 run call");
         prop_assert!(r.success, "K1 run() must at least not fault; exc={:?}", r.exception);
-        // Spec-correct (post-fix): rd decodes to 7. Today: rd is empty.
         prop_assert_eq!(decode_uint_le(&r.return_data), num_bigint::BigUint::from(7u64),
             "K1 A.run() should forward B.foo() = 7 to caller; got rd_len={} hex={}. \
              Task #83: factory-deploy cross-contract call returns empty.",

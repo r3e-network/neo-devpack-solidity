@@ -38,6 +38,7 @@ impl ExecutionContext {
                     // into the success path's expression (batch31 H2b).
                     while self.call_stack.len() > frame.owner_call_depth {
                         if let Some(callee_frame) = self.call_stack.pop() {
+                            self.leave_contract(true);
                             // Restore the owner's locals and args. Don't push
                             // a return value — the stack unwound to the catch
                             // handler pushes the exception message itself.
@@ -148,6 +149,7 @@ impl ExecutionContext {
                     message: "expectRevert: call-stack underflow".to_string(),
                 }));
             };
+            self.leave_contract(true);
             self.stack.truncate(callee.stack_base);
             self.locals = callee.saved_locals;
             self.args = callee.saved_args;

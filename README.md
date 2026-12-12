@@ -295,7 +295,7 @@ Important NeoVM differences:
 
 | Area | Current behavior |
 | --- | --- |
-| Contract deployment | `new Contract(...)` is source-compatible but does not deploy a child contract; it inlines/simulates constructor-like logic and returns a zero-address placeholder. Use `ContractManagement.deploy(nef, manifest, data)` for real deployment. |
+| Contract deployment | Solidity `new Child(args)` and `new Child{salt: s}(args)` deploy concrete children in the same compilation unit through Neo ContractManagement. Each child has independent storage. Use its returned Neo hash. Nonzero value and EVM address prediction are unsupported. |
 | Delegate execution | `address.delegatecall(...)` and `callcode(...)` are blocked at compile time because Neo N3 has no caller-storage execution context. |
 | Value transfer | Ether-style attached value is not available; use NEP-17 callbacks and explicit GAS/NEP transfers. |
 | ABI payloads | Neo contract calls use method names and `StdLib.serialize`-style payloads, not byte-identical EVM calldata. |

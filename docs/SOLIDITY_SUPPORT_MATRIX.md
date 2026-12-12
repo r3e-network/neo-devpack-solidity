@@ -158,8 +158,8 @@ see `docs/internals/parity-and-limitations.md`.
 | Array `.length`                  | ✅     | Both memory and storage arrays                                        |
 | `new bytes(n)` / `new string(n)` | ✅     | Buffer allocation via `NEWBUFFER`                                     |
 | `new T[](n)`                     | ✅     | Dynamic array allocation via `NEWARRAY`                               |
-| `new Contract(...)`              | ⚠️     | Does not deploy a child contract; constructor-like logic is inlined/simulated and a zero-address placeholder is produced. Use `ContractManagement.deploy(...)` for real deployment |
-| `new X{salt: s}()` (CREATE2)     | ⚠️     | Salted creation is accepted (parses and compiles); the `salt` is ignored because Neo N3 has no CREATE2. Same inline/simulate model as `new Contract(...)` |
+| `new Contract(...)`              | ⚠️     | Deploys a linked child NEF with positional constructor arguments and separate storage. Requires zero value and a generated _deploy method. |
+| `new X{salt: s}()` (CREATE2)     | ⚠️     | Salt, child NEF, factory and constructor arguments distinguish deployments. Returns a Neo hash. Duplicate creation reverts. |
 
 ---
 

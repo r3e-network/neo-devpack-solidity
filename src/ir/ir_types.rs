@@ -178,6 +178,12 @@ pub enum Instruction {
     Create2 {
         name: String,
     },
+    /// Solidity new. A null salt selects sequential creation. The
+    /// constructor arguments follow the salt in source evaluation order.
+    Instantiate {
+        name: String,
+        argc: usize,
+    },
     /// A factory-built child sees the deploying contract during initialization.
     LoadFactorySender,
     Drop(ValueType),

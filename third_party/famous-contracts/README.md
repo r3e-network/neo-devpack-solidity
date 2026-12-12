@@ -87,6 +87,17 @@ python scripts/check_famous_deployments.py target/release/neo-solc target/famous
 
 Each chain creates two pairs, rejects four invalid factory or initialization calls, mints LP tokens, rejects excess output, swaps in both directions, exercises a flash swap, skims, syncs and burns. Each row compares the return value or the Keccak hash of the full revert payload. The snapshot records both reserves, total LP supply and the client's LP balance. Neo Express also checks notification order. [FactoryWords](../../tests/fixtures/solidity_compat/FactoryWords.sol) separately checks a modified image, integer and bytes32 salt equivalence, reuse across transactions and a failing constructor. See the [native deployment limits](../../docs/additional-material/yul.md#linked-child-contracts).
 
+### Solidity child deployment
+
+The factory matrix also runs [NativeFactory](../../tests/fixtures/solidity_compat/NativeFactory.sol) against [nine shared steps](../../tests/fixtures/solidity_compat/native_factory.json). EthereumJS, the Rust runtime and Neo Express check repeated creation with identical parameters, a shared salt with different inputs, isolated writes, a child-to-parent callback and a reverted deployment followed by a successful retry. Neo Express checks the child hashes and deployment notifications.
+
+The OpenZeppelin 5.4.0 constructor test deploys `TransparentUpgradeableProxy` with empty initialization data. It verifies the independent `ProxyAdmin` deployment, ownership event, owner and upgrade interface version. The test covers construction only. It does not check delegated calls or upgrades. OpenZeppelin 5.6.1 rejects empty initialization data.
+
+```sh
+npm install --prefix target/oz54 --ignore-scripts --no-save @openzeppelin/contracts@5.4.0
+python scripts/check_famous_deployments.py target/release/neo-solc target/oz54 --proxy-matrix
+```
+
 ### Uniswap V4 PoolManager
 
 The upstream PoolManager pins solc 0.8.26. The reference job uses the `solc826` npm alias for this source and keeps solc 0.8.30 for the other probes. The default deployment check and EthereumJS both exercise [nine price inputs](../../tests/fixtures/solidity_compat/pool_init.json), including both excluded bounds and the tick immediately below one. They initialize a pool with no hook, compare the pool ID, topics and data in the Initialize event, reject a duplicate, and retry with changed fee and spacing. Neo Express checks the committed event and the VM state for the duplicate. It does not compare the raw revert payload for this transaction.

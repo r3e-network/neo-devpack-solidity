@@ -21,14 +21,39 @@ description: "F. Storage and Memory from Solidity Feature Support."
 | Array `.length`                  |   ✅   | Both memory and storage arrays. Fixed-size storage arrays `T[N]` report the declared bound `N`. |
 | `new bytes(n)` / `new string(n)` |   ✅   | Buffer allocation via `NEWBUFFER`.                                     |
 | `new T[](n)`                     |   ✅   | Dynamic array allocation via `NEWARRAY`.                               |
-| `new Contract(...)`              |   ⚠️   | Does not deploy on Neo; constructor-like logic is inlined/simulated and a zero-address placeholder is produced. Use `ContractManagement.deploy(...)` for real deployment. |
-| `new X{salt: s}()`               |   ⚠️   | CREATE2 salted-creation syntax compiles; the salt is evaluated then ignored with a warning — Neo has no CREATE2. Same inline/simulate lowering as `new Contract(...)`. |
+| `new Contract(...)`              |   ⚠️   | Deploys a linked child NEF with positional constructor arguments and separate storage. Requires zero value and a generated _deploy method. |
+| `new X{salt: s}()`               |   ⚠️   | Salt, child NEF, factory and constructor arguments distinguish deployments. Returns a Neo hash. Duplicate creation reverts. |
 
 ## Contract creation via `new`
 
-`new Contract(...)` is accepted for source compatibility, but it does not perform Neo contract deployment. The current lowering inlines/simulates constructor-like logic when the contract is available in the compilation graph and returns a zero-address placeholder. For real child-contract deployment, compile the target contract separately and call `ContractManagement.deploy(nef, manifest, data)`.
+The compiler links a concrete child in the same compilation unit, including resolved imports. Both forms below call `ContractManagement.deploy` and return the new Neo contract hash.
 
-The CREATE2 salted form `new X{salt: s}()` also compiles — the salt expression is evaluated (so its side effects still run) and then ignored, with a warning, because Neo has no CREATE2 deterministic-address mechanism. Contracts written against CREATE2 patterns build unchanged; the lowering is otherwise identical to `new Contract(...)`.
+```solidity
+// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.26;
+contract Counter {
+    address public owner;
+    uint256 public value;
+    constructor(uint256 initial) {
+        owner = msg.sender;
+        value = initial;
+    }
+}
+contract Factory {
+    function create(uint256 initial) external returns (Counter) {
+        return new Counter(initial);
+    }
+    function createSalted(bytes32 salt, uint256 initial) external returns (Counter) {
+        return new Counter{salt: salt}(initial);
+    }
+}
+```
+
+Each child owns its storage, events, methods and static fields. Constructor arguments are evaluated once. During initialization, `msg.sender` is the factory. An ordinary creation advances a persistent factory nonce. For salted creation, the factory records a digest incorporating its own hash, the linked image, the serialized arguments and the salt. Reusing the identity reverts, while a different constructor payload can reuse the salt. A failed transaction rolls back the deployment and its storage changes.
+
+Use the returned hash. Neo derives the address from the transaction sender, NEF checksum and manifest name, so Ethereum address prediction does not apply. The factory NEF includes the child image and manifest. Check both deployment size and GAS, including any further creations in the constructor. Nonzero value, unsupported call options, an explicit child `_deploy` and circular code dependencies are rejected. Neo can abort a transaction when a native deployment faults.
+
+The [Yul creation path](../../additional-material/yul.md#linked-child-contracts) additionally checks the runtime image against the linked NEF and currently requires a zero-argument constructor.
 
 ## Storage key derivation
 

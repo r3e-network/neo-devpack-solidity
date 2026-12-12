@@ -11,7 +11,7 @@ const solc = requireTool("solc");
 const { createEVM } = requireTool("@ethereumjs/evm");
 const fixture = name => readFileSync(new URL("../tests/fixtures/solidity_compat/" + name, import.meta.url), "utf8");
 const { Account, createAddressFromString } = requireTool("@ethereumjs/util");
-const names = ["FactoryWords", "PairProbe", "TickWords", "HookWords", "FieldWords", "CurrencyWords", "SafeWords", "LibraryScopes", "RouterWords", "SignedWords", "DeploymentProbe", "CheckedTransfer", "CheckedEmptyTransfer"];
+const names = ["NativeFactory", "FactoryWords", "PairProbe", "TickWords", "HookWords", "FieldWords", "CurrencyWords", "SafeWords", "LibraryScopes", "RouterWords", "SignedWords", "DeploymentProbe", "CheckedTransfer", "CheckedEmptyTransfer"];
 const managerPath = "@uniswap/v4-core/src/PoolManager.sol";
 const input = {
   language: "Solidity",
@@ -108,14 +108,17 @@ async function checkFactory(coins) {
     ...coins, ...factory.contracts[path],
     PairProbe: output.contracts["PairProbe.sol"].PairProbe,
     FactoryWords: output.contracts["FactoryWords.sol"].FactoryWords,
+    NativeFactory: output.contracts["NativeFactory.sol"].NativeFactory,
   });
   const f = await install("UniswapV2Factory", "22", [7]);
   const a = await install("Coin", "11");
   const b = await install("OtherCoin", "ee");
   const probe = await install("PairProbe", "33", [f, a, b].map(address => address.toString()));
   const words = await install("FactoryWords", "44");
+  const native = await install("NativeFactory", "55");
+  const targets = new Map([[probe, "PairProbe"], [words, "FactoryWords"], [native, "NativeFactory"]]);
   async function invoke(signature, args, to = probe) {
-    const name = to === probe ? "PairProbe" : "FactoryWords";
+    const name = targets.get(to);
     const methods = output.contracts[name + ".sol"][name].evm.methodIdentifiers;
     const data = Buffer.from(methods[signature] + args.map(word).join(""), "hex");
     const { execResult } = await engine.runCall({ to, data, gasLimit: 100_000_000n });
@@ -135,6 +138,12 @@ async function checkFactory(coins) {
     assert.equal(await invoke(method + "()", [], words), word(expected), method);
   }
   console.log(compiler.version(), rows.length, "V2 factory, LP, swap, callback and rollback cases passed");
+  const sequence = JSON.parse(fixture("native_factory.json"));
+  for (const [method, args, expected] of sequence) {
+    const signature = method + (args.length ? "(uint256)" : "()");
+    assert.equal(await invoke(signature, args, native), word(expected), signature);
+  }
+  console.log(sequence.length, "constructor, instance isolation, callback and deployment rollback cases passed");
 }
 
 async function checkCallbacks(engine, manager, artifacts) {

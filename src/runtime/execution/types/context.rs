@@ -157,6 +157,7 @@ pub struct ExecutionContext {
     pub(crate) gas_balances: HashMap<Vec<u8>, u64>,
     pub(crate) neo_total_supply: u64,
     pub(crate) gas_total_supply: u64,
+    pub(crate) linked: super::super::linked::LinkedCalls,
     pub(crate) contract_registry: HashMap<Vec<u8>, ContractState>,
     pub(crate) next_contract_id: u32,
     /// Task #70: method-name → bytecode-offset table for the currently executing

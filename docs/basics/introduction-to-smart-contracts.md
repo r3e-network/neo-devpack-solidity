@@ -160,4 +160,4 @@ However, unlike EVM, Neo notifications do not utilize "Topics" for indexed param
 
 Neo N3 contracts are deployed through the native `ContractManagement.deploy()` syscall with the compiled `.nef` bytecode and `.manifest.json`.
 
-For Solidity source compatibility, `new Contract(...)` is accepted when the target contract is available in the compilation graph, but it does **not** deploy a child contract. The compiler inlines/simulates constructor-like logic and returns a zero-address placeholder. Use `ContractManagement.deploy(nef, manifest, data)` for real deployment.
+For example, `Counter counter = new Counter(5);` creates a separate contract whose constructor receives 5. The factory can call `counter.value()` using the returned Neo hash. Include the concrete `Counter` source when compiling the factory. See the [complete example](../solidity/feature-support/f-storage-and-memory.md#contract-creation-via-new).

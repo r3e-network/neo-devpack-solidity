@@ -604,7 +604,7 @@ contract Mock {
 contract Client {
     uint256 _bal;
     Mock public m;
-    function go() public { m = new Mock(); }
+    function go() public { m = Mock(address(0)); }
     function setHostBal(uint256 v) public { _bal = v; }
 }"#;
     let result = compile_contracts(src, false, 2);
@@ -634,7 +634,7 @@ contract Mock {
 contract Client {
     mapping(address => uint256) _bal;
     Mock public m;
-    function go() public { m = new Mock(); }
+    function go() public { m = Mock(address(0)); }
 }"#;
     let arts = compile_contracts(src, false, 2)
         .expect("identical-type same-name sibling state vars must keep compiling");

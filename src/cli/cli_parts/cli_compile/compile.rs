@@ -158,7 +158,7 @@ pub fn compile_contracts_with_options(
             )));
         }
     }
-    if source.contains("creationCode") || source.contains("runtimeCode") {
+    if source.contains("new") || source.contains("creationCode") || source.contains("runtimeCode") {
         return metadatas
             .par_iter()
             .filter(|m| !needs_storage_override(m))

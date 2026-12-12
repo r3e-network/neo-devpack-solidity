@@ -60,9 +60,7 @@ D newD = new D(arg);
 ```
 
 ::: tip 💡 NeoVM Difference: Dynamic Deployment
-Creating contracts dynamically via `new Contract()` does not deploy a Neo contract. The current compiler keeps this construct source-compatible by inlining/simulating constructor-like logic when the target contract is available and returning a zero-address placeholder.
-
-NeoVM handles deployment differently than EVM. To deploy a child contract, use Neo's `ContractManagement.deploy(nef, manifest, data)` intrinsic directly, passing the compiled NEF bytecode and manifest.
+Solidity `new Child(args)` and `new Child{salt: s}(args)` deploy concrete children in the same compilation unit through Neo ContractManagement. Each child has independent storage. Use its returned Neo hash. Nonzero value and EVM address prediction are unsupported. See [contract creation](../solidity/feature-support/f-storage-and-memory.md#contract-creation-via-new).
 :::
 
 ## Order of Evaluation of Expressions

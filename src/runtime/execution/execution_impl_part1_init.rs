@@ -72,6 +72,7 @@ impl ExecutionContext {
             gas_balances: HashMap::new(),
             neo_total_supply: 100_000_000,
             gas_total_supply: 30_000_000_000,
+            linked: Default::default(),
             contract_registry: HashMap::new(),
             next_contract_id: 1,
             self_method_offsets: HashMap::new(),
@@ -126,6 +127,7 @@ impl ExecutionContext {
 
     /// Initialize context for execution
     pub fn initialize(&mut self, bytecode: &[u8], input: &[u8]) -> Result<(), RuntimeError> {
+        self.reset_linked_calls();
         self.bytecode = bytecode.to_vec();
         self.method_tokens.clear();
         self.input_data = input.to_vec();

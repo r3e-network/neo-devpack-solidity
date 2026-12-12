@@ -72,6 +72,7 @@ impl VMBridge {
                             stack_trace: None,
                             metadata: ExecutionMetadata::default(),
                         };
+                        context.commit_children();
                         context.unbind_storage();
                         return Ok(result);
                     }

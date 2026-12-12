@@ -31,6 +31,7 @@ mod execution_impl_part3_offsets;
 mod execution_stack_item;
 mod helpers;
 mod instruction;
+mod linked;
 mod syscalls;
 
 // Re-export all types for backward compatibility

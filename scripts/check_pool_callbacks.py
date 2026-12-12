@@ -102,7 +102,22 @@ def check_factory(compiler, work, run, xp, factory, level, callt, fixtures):
     failure = json.loads(xp("contract", "invoke", "-r", "-j", request, "node1"))
     if failure["state"] != "FAULT" or "constructor failed" not in failure["exception"]:
         raise ValueError(f"Unexpected constructor failure behavior: {failure}")
-    return dict(constructorFault=True, steps=len(rows), rollbacks=sum("error" in row for row in rows),
+    host, _ = deploy("NativeFactory", [], "NativeFactory.sol")
+    sequence = json.loads((fixtures / "native_factory.json").read_text(encoding="utf-8"))
+    children = set()
+    for method, args, expected in sequence:
+        log = check(host, method, args, expected, commit=True)
+        events = log["notifications"]
+        if method == "create":
+            if len(events) != 1 or events[0]["eventname"] != "Deploy":
+                raise ValueError(f"Expected a single deployment: {events}")
+            child = base64.b64decode(events[0]["state"]["value"][0]["value"])
+            if len(child) != 20 or not any(child) or child in children:
+                raise ValueError("Expected a fresh nonzero child hash")
+            children.add(child)
+        elif events:
+            raise ValueError(f"Unexpected notification after {method}: {events}")
+    return dict(nativeSteps=len(sequence), children=len(children), constructorFault=True, steps=len(rows), rollbacks=sum("error" in row for row in rows),
                 finalState=rows[-1]["snapshot"], saltChecks=3, modifiedImageRejected=True)
 
 

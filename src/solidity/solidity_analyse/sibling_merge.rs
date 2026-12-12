@@ -1,11 +1,8 @@
 //! Stage 3 — Sibling contract merge.
 //!
-//! When a primary contract references a sibling primary (via `new X()`,
-//! `X(addr)` casts, interface casts, typed parameters/returns, state
-//! variables, or low-level `.call` payloads), this stage merges the sibling's
-//! relevant functions, modifiers, state variables, events, and constructors
-//! into the referencing contract so the zero-hash self-dispatch table can
-//! route calls at runtime (Task #83 and related tasks).
+//! Contracts participating in a deployment use separate programs. Other
+//! references via casts, typed parameters or low-level calls can still
+//! use the simulator's zero-address self-dispatch table.
 
 use super::*;
 
@@ -17,16 +14,8 @@ pub(crate) fn perform_sibling_merge(
     primary: &mut [ContractIR],
     pre_merge_contract_map: &std::collections::HashMap<String, ContractIR>,
 ) -> Result<(), SolidityError> {
-    // Task #83 — when a primary contract `A` runs `B b = new B(); b.foo();`
-    // the compiler emits a 20-byte zero placeholder for `b` and lowers
-    // `b.foo()` as `System.Contract.Call([0;20], "foo", flags, args)`. B's
-    // compiled body is a separate artifact, so without help the call would
-    // return `Null` and A's return value would silently go empty. Fix:
-    // merge every sibling primary's public/external functions that A
-    // references via `new X()` into A's own function table (name-preserving,
-    // host-wins-on-collision); the runtime then routes the zero-hash call
-    // through `self_method_offsets` — see the Task #83 branch in
-    // `execution_impl_part2_contract_call.rs`.
+    // A contract created with new has its own NEF, manifest and storage.
+    // Other sibling references still participate in simulator self-dispatch.
     let sibling_fn_map: std::collections::HashMap<String, Vec<FunctionIR>> = primary
         .iter()
         .map(|c| {
@@ -164,7 +153,7 @@ pub(crate) fn perform_sibling_merge(
     // The event set must include events the sibling INHERITS, not just its
     // directly-declared ones: e.g. `contract A is IERC20 { function approve()
     // { emit Approval(); } }` where `Approval` lives in `IERC20`. When a host
-    // does `new A()` and A's `approve` is merged in, carrying only `A.events`
+    // casts to `A` and A's `approve` is merged in, carrying only `A.events`
     // would drop the inherited `Approval` and the merged emit would fail "no
     // resolved declaration". We must walk the FULL base closure — including
     // INTERFACE bases, which `contract_linearization_base_to_derived`
@@ -195,35 +184,6 @@ pub(crate) fn perform_sibling_merge(
             }
             (c.name.clone(), seen.into_values().collect::<Vec<_>>())
         })
-        .collect();
-    // Task #198 — parallel constructor map. For `new Child(x, y)` inside a
-    // Parent contract, the compiled Child lives in a separate artifact, so
-    // the Parent's runtime invocation of its own `_deploy` never runs the
-    // Child constructor. Without executing the ctor body, Child's state
-    // variables (`a`, `b`) stay at their zero defaults — and the follow-up
-    // `c.a()` / `c.b()` cross-contract calls (routed through sibling-merge
-    // self-offsets; Task #83) therefore observe zeros.
-    //
-    // Fix: expose each sibling's constructor as a regular, internal,
-    // name-mangled function (`__ctor__<SiblingName>`) in the caller's
-    // merged function table. The `new Child(x, y)` lowering then calls
-    // `__ctor__Child(x, y)` in-line, running the ctor body against the
-    // already-merged sibling state-variable slots (Task #197). The address
-    // return value stays at the 20-byte zero placeholder that Task #83
-    // already routes to self-offsets dispatch.
-    let sibling_ctor_map: std::collections::HashMap<String, FunctionIR> = primary
-        .iter()
-        .filter_map(|c| {
-            let ctor = c
-                .functions
-                .iter()
-                .find(|f| matches!(f.ty, FunctionTy::Constructor))?;
-            Some((c.name.clone(), ctor.clone()))
-        })
-        .collect();
-    let primary_contract_map: std::collections::HashMap<String, ContractIR> = primary
-        .iter()
-        .map(|c| (c.name.clone(), c.clone()))
         .collect();
     // Abstract types can supply selectors and be inherited, but cannot be
     // instantiated as a sibling. Copying their callbacks into a caller
@@ -264,7 +224,7 @@ pub(crate) fn perform_sibling_merge(
     // method set is a superset of the interface's method names, and
     // include those siblings in the sibling merge below.
     //
-    // This mirrors the `new B()` / `B(addr)` / `B public b;` patterns
+    // This mirrors the `B(addr)` / `B public b;` patterns
     // already handled — without this hook, interface-typed dispatch
     // silently returns `Null` (the `invoke_native_contract` fallback for
     // unknown-hash calls), which then blows up inside `r.a` /
@@ -320,148 +280,42 @@ pub(crate) fn perform_sibling_merge(
     let interface_names: std::collections::HashSet<String> =
         interface_methods.keys().cloned().collect();
 
-    // PERF: lazily-built memo of each sibling's DIRECT contract references,
-    // shared across the whole per-primary loop below. The transitive
-    // closure used to re-walk a sibling's full AST once per (primary, pop);
-    // `collect_direct_sibling_contract_refs` depends only on tables that
-    // are fixed across the loop, so each contract needs walking at most
-    // once for the entire merge pass.
-    let mut direct_sibling_refs_memo: std::collections::HashMap<
-        String,
-        std::collections::HashSet<String>,
-    > = std::collections::HashMap::new();
+    // Compute references on the original AST once. A child can call back
+    // through an interface implemented by its creator. Copying that creator
+    // into the child would introduce a fictitious recursive code reference.
+    let mut direct = std::collections::HashMap::new();
+    let mut linked = std::collections::HashSet::new();
+    for contract in primary.iter() {
+        let (references, created) = collect_direct_sibling_contract_refs(
+            contract,
+            &primary_names,
+            &interface_names,
+            &interface_impls,
+            &primary_method_names,
+        );
+        if !created.is_empty() {
+            linked.insert(contract.name.clone());
+            linked.extend(created);
+        }
+        direct.insert(contract.name.clone(), references);
+    }
 
     for contract in primary.iter_mut() {
-        let mut referenced: std::collections::HashSet<String> = std::collections::HashSet::new();
-        let mut iface_refs: std::collections::HashSet<String> = std::collections::HashSet::new();
-        // Task #194 — collect method names statically resolvable from
-        // low-level-call payloads like
-        // `addr.call(abi.encodeWithSelector(bytes4(keccak256("m(T)"))))`,
-        // `addr.call(abi.encodeWithSignature("m(T)", …))`, or
-        // `addr.call(abi.encodeCall(Iface.m, …))`. Previously the
-        // sibling-merge pass only detected references through `new X()`,
-        // `X(addr)` casts, interface casts, and typed params/returns/
-        // state-vars. A low-level `.call()` with a constant selector is
-        // semantically identical to a typed `X(addr).m(…)` — the
-        // compiler routes it through the zero-placeholder
-        // `self_method_offsets` dispatch (see Task #83) — but without
-        // this scan the target method never lands in the merged table
-        // and the call silently returns `Null`.
-        let mut low_level_method_refs: std::collections::HashSet<String> =
-            std::collections::HashSet::new();
-        for function in &contract.functions {
-            if let Some(body) = function.body.as_ref() {
-                collect_new_contract_refs(body, &primary_names, &mut referenced);
-                // Task #115 — interface casts `I(expr)` in statements.
-                collect_interface_casts_stmt(body, &interface_names, &mut iface_refs);
-                // Task #194 — low-level calls whose payload encodes a
-                // statically resolvable method name.
-                collect_low_level_call_method_refs_stmt(body, &mut low_level_method_refs);
-            }
-            // Task K4 — function params/returns typed as a sibling contract
-            // (e.g. `function bounce() external returns (B) {...}`, or
-            // `function xfer(C to, ...)`) mean the function is wired to
-            // call into the sibling. Merge so self-call routing can see
-            // the target method at runtime.
-            for p in function.parameters.iter().chain(function.returns.iter()) {
-                if primary_names.contains(&p.ty) {
-                    referenced.insert(p.ty.clone());
-                }
-                // Task #115 — also scan for interface-typed parameters.
-                if interface_names.contains(&p.ty) {
-                    iface_refs.insert(p.ty.clone());
-                }
-            }
+        if linked.contains(&contract.name) {
+            continue;
         }
-        // Task K4 — also scan state-variable types and initializers.
-        // `B public b;` means A is wired to call into B via the storage
-        // slot without ever going through `new B()`. Without this hook,
-        // K4 (cross-contract reentrancy) fails: `b.bounce()` routes
-        // through `System.Contract.Call([0;20], "bounce", …)` which then
-        // returns `Null` because B wasn't merged.
-        for state in &contract.state_variables {
-            if primary_names.contains(&state.ty) {
-                referenced.insert(state.ty.clone());
-            }
-            if interface_names.contains(&state.ty) {
-                iface_refs.insert(state.ty.clone());
-            }
-            if let Some(init) = state.initializer.as_ref() {
-                collect_new_refs_expr(init, &primary_names, &mut referenced);
-                collect_interface_casts_expr(init, &interface_names, &mut iface_refs);
-                collect_low_level_call_method_refs_expr(init, &mut low_level_method_refs);
-            }
-        }
-        // Task #115 — expand interface references to the primary contracts
-        // that implement them. Multiple primaries may satisfy the same
-        // interface; merge all of them so dispatch sees any signature.
-        for iface in &iface_refs {
-            if let Some(impls) = interface_impls.get(iface) {
-                for prim in impls {
-                    if prim != &contract.name {
-                        referenced.insert(prim.clone());
-                    }
-                }
-            }
-        }
-        // Task #194 — expand low-level-call method references to every
-        // sibling primary that declares a method of that name. When
-        // multiple siblings satisfy the same name (e.g. both X and Y
-        // declare `foo()`), merge all of them so the dispatcher sees the
-        // union; which one actually fires at runtime is decided by the
-        // caller's address (handled in `handle_contract_call`). We skip
-        // the host contract itself — its methods are already visible
-        // through normal dispatch.
-        if !low_level_method_refs.is_empty() {
-            for (prim_name, prim_methods) in &primary_method_names {
-                if prim_name == &contract.name {
-                    continue;
-                }
-                if low_level_method_refs
-                    .iter()
-                    .any(|m| prim_methods.contains(m))
-                {
-                    referenced.insert(prim_name.clone());
-                }
-            }
-        }
-        // Task #206 — close over TRANSITIVE sibling references. The
-        // zero-hash self-dispatch table is built from the caller
-        // artifact's manifest only, so if `Client` references `Middle`
-        // and `Middle` references `Target`, the merged `Client`
-        // artifact must carry both `wrap` and `fail`. Without this
-        // closure, the grandchild call silently falls through
-        // `handle_contract_call`'s zero-hash branch and returns `Null`.
-        //
-        // PERF: the direct-reference set of each sibling is MEMOIZED in
-        // `direct_sibling_refs_memo` (computed lazily, shared across the
-        // whole per-primary outer loop). Previously every pop re-walked
-        // the sibling's full statement/expression tree via
-        // `collect_direct_sibling_contract_refs` — O(primaries × edges)
-        // full-AST walks on multi-contract units; its inputs are all
-        // fixed across the outer loop, so one walk per contract suffices.
-        let mut transitive_queue: Vec<String> = referenced.iter().cloned().collect();
-        while let Some(sibling_name) = transitive_queue.pop() {
-            let Some(sibling_contract) = primary_contract_map.get(&sibling_name) else {
+        let mut referenced = std::collections::HashSet::new();
+        let mut queue = vec![contract.name.clone()];
+        while let Some(sibling) = queue.pop() {
+            let Some(edges) = direct.get(&sibling) else {
                 continue;
             };
-            let transitive_refs = direct_sibling_refs_memo
-                .entry(sibling_name.clone())
-                .or_insert_with(|| {
-                    collect_direct_sibling_contract_refs(
-                        sibling_contract,
-                        &primary_names,
-                        &interface_names,
-                        &interface_impls,
-                        &primary_method_names,
-                    )
-                });
-            for transitive in transitive_refs.iter() {
-                if transitive == &contract.name {
-                    continue;
-                }
-                if referenced.insert(transitive.clone()) {
-                    transitive_queue.push(transitive.clone());
+            for name in edges {
+                if name != &contract.name
+                    && !linked.contains(name)
+                    && referenced.insert(name.clone())
+                {
+                    queue.push(name.clone());
                 }
             }
         }
@@ -660,42 +514,6 @@ pub(crate) fn perform_sibling_merge(
                     }
                 }
             }
-        }
-
-        // Task #198 — merge sibling constructors as name-mangled internal
-        // regular functions so the caller's `new Child(args)` lowering can
-        // invoke the ctor body in-line. Without this, `new Child(x, y)`
-        // silently drops its args and the follow-up `c.a()` / `c.b()`
-        // reads land on uninitialized storage (all zeros). Re-typing from
-        // `Constructor` to `Function` prevents the caller's own `_deploy`
-        // prologue from accidentally calling the merged entry at deploy
-        // time (constructor_indices is populated by FunctionKind, so
-        // Regular entries are skipped there).
-        for sibling_name in &sibling_names {
-            let Some(sibling_ctor) = sibling_ctor_map.get(sibling_name) else {
-                continue;
-            };
-            let mangled_name = format!("__ctor__{sibling_name}");
-            let sig = (mangled_name.clone(), sibling_ctor.parameters.len());
-            if !existing_sigs.insert(sig) {
-                continue;
-            }
-            let mut cloned = sibling_ctor.clone();
-            cloned.name = mangled_name;
-            cloned.ty = FunctionTy::Function;
-            cloned.visibility = VisibilityKind::Internal;
-            // Compiler-synthesized helper: its `internal` visibility is set
-            // here by rule, so it must not trip the missing-visibility check
-            // (a constructor carries no specifier, so the clone's flag is
-            // `false`).
-            cloned.explicit_visibility = true;
-            // Base-constructor invocations (`base_or_modifiers`) were
-            // already resolved by `apply_modifiers_and_base_constructors`
-            // in the owning contract's pipeline; clear the residue so the
-            // caller's modifier-application pass (which ran before this
-            // merge) doesn't re-expand anything.
-            cloned.base_or_modifiers.clear();
-            contract.functions.push(cloned);
         }
     }
 

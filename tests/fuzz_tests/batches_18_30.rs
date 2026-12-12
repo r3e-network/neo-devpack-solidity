@@ -648,31 +648,8 @@ contract C {
 
     // Harness #4 — `new Child(n)` dynamic deployment (factory pattern).
     //
-    // CURRENT observed behavior (COMPILE-ONLY — we do NOT execute because
-    // `call_function` is broken per Task #19):
-    //   (a) Both `Child` and `Parent` COMPILE successfully — two manifests
-    //       are produced.
-    //   (b) Parent's manifest declares the `spawn` method with
-    //       `returntype: Hash160` (address → Hash160 mapping is correct).
-    //   (c) Parent's manifest `permissions` is EMPTY — NO `contractCall`
-    //       entry targeting Child, NO ContractManagement.deploy permission,
-    //       NO compiler warning about unsupported dynamic deployment.
-    //
-    // This is a SILENT compile — the resulting bytecode CANNOT work at
-    // runtime (a `System.Contract.Call` or `ContractManagement.deploy`
-    // without a permission entry is rejected by the real Neo N3 VM). The
-    // compiler should EITHER:
-    //   (A) wire a ContractManagement.deploy permission + method token, OR
-    //   (B) emit a compile-time warning/error "dynamic deployment of
-    //       nested contract not supported on NeoVM".
-    //
-    // Today it does NEITHER. This is a NEW gap to file — distinct from
-    // Task #19 (call_function execution) because this is about the
-    // COMPILER side, not the runtime side.
-    //
-    // EXPECTED (post-fix, at minimum): Parent's manifest includes either
-    // a `contractCall` permission for Child OR a diagnostic surfaces from
-    // `compile_contracts`.
+    // Child and Parent have distinct manifests. Parent needs the exact
+    // native deploy permission even when it never calls the child.
     #[test]
     fn new_contract_dynamic_deployment_compiles_or_errors(
         _seed in 0u32..=0u32,
@@ -709,33 +686,16 @@ contract Parent {
             "H4: Parent manifest must declare spawn method; got methods={:?}",
             methods);
 
-        // (c) Pin CURRENT permissions state. Parent's permissions is empty
-        // today — a silent compile of code that cannot work at runtime.
         let perms = parent.manifest.get("permissions")
             .and_then(|p| p.as_array())
             .expect("H4: Parent.permissions must exist (even if empty)");
-        let has_child_perm = perms.iter().any(|p| {
-            let c = p.get("contract").and_then(|c| c.as_str()).unwrap_or("");
-            c.to_ascii_lowercase().contains("child")
-                || c.contains("0x") // any explicit hash counts
-        });
         let has_deploy_perm = perms.iter().any(|p| {
-            let methods = p.get("methods").and_then(|m| m.as_array());
-            methods.map(|ms| ms.iter().any(|x| {
-                matches!(x.as_str(), Some("deploy") | Some("*"))
-            })).unwrap_or(false)
+            p["contract"].as_str() == Some("0xfffdc93764dbaddd97c48f252a53ea4643faa3fd")
+                && p["methods"].as_array().is_some_and(|methods| {
+                    methods.iter().any(|m| m.as_str() == Some("deploy"))
+                })
         });
-
-        // Task #55 (POST-FIX): Parent's manifest must declare a
-        // `ContractManagement.deploy` permission because its body contains
-        // `new Child(...)`. The AST scanner in cli_manifest/permissions/
-        // detects the `Expression::New(FunctionCall(Variable(Child), _))`
-        // pattern and wires `ContractManagement.deploy` into the manifest
-        // so the bytecode cannot fault at runtime for want of permission.
-        prop_assert!(has_child_perm || has_deploy_perm,
-            "H4 post-fix: Parent must declare a permission entry to \
-             deploy/call Child (got perms={:?})",
-            perms);
+        prop_assert!(has_deploy_perm, "H4 Parent must declare ContractManagement.deploy, got {:?}", perms);
     }
 
     // Harness #5 — `keccak256(abi.encode(x,y))` vs.

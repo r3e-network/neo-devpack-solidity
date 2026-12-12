@@ -55,11 +55,8 @@ impl ExecutionContext {
         // compiled method offset from the manifest, so `invoke_native_contract`
         // doesn't return `Null` (silently 0/false for typed returns).
         //
-        // Task #83 (batch #33 K1): also route the 20-byte zero placeholder
-        // that `new Contract()` pushes for factory-deploy receivers — the
-        // analyse phase merges the sibling's public methods into the host
-        // (see `analyse_all_sources`), so `self_method_offsets` already
-        // carries an entry for the target method name.
+        // Explicit zero-address casts can still use merged sibling methods.
+        // Deployed children have their own script and a nonzero hash.
         let is_zero_placeholder = hash.iter().all(|b| *b == 0);
         if hash[..] == self.default_account_bytes[..] || is_zero_placeholder {
             // Task #126 — if the explicitly-named method isn't in the merged
@@ -144,6 +141,7 @@ impl ExecutionContext {
                 // result lands at `stack_base + 1` and the check fires
                 // correctly.
                 self.push_call_frame(return_address)?;
+                self.checkpoint_call();
                 // S7 fix — capture the storage-overlay snapshot BEFORE the
                 // mutable borrow of call_stack below (snapshot_storage_overlay
                 // borrows self too, which would conflict with last_mut).
@@ -217,6 +215,16 @@ impl ExecutionContext {
             });
         }
 
+        if self.enter_linked_call(
+            &hash,
+            &method,
+            &params,
+            requested_flags,
+            self.instruction_pointer + 5,
+        )? {
+            self.syscall_suppress_ip_advance = true;
+            return Ok(());
+        }
         let result = self.invoke_native_contract(&hash, &method, params);
         self.push_stack(result)?;
         Ok(())

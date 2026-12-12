@@ -1360,22 +1360,8 @@ contract C is B { uint public x_c = 3; }
 // Parent.make(3, 7) must return (3, 7) as a tuple. 15 fuzz cases rotate
 // through different (x, y) pairs via seed.
 //
-// STATUS: FIXED by Task #198. Prior to the fix: with seed=0,
-// Parent.make(1, 3) returned 128 bytes of zeros, neither x nor y
-// surfacing structurally. Root cause: the compiler's `new Child(x, y)`
-// lowering (src/ir/expressions/dispatch/calls.rs) dropped all ctor
-// arguments and pushed a 20-byte zero placeholder for the address,
-// skipping any constructor-body execution. The subsequent `c.a()` /
-// `c.b()` cross-contract reads routed through Task #83 self-offsets
-// dispatch and landed on uninitialised storage (both slots still at 0).
-// Fix (Task #198): merge each sibling's constructor into the caller's
-// function table under a mangled name (`__ctor__<Name>`) with
-// `FunctionTy::Function` visibility so `_deploy`-prologue detection
-// skips it; the `new` lowering then invokes `__ctor__Child(x, y)`
-// in-line against the already-merged sibling state slots (Task #197)
-// before pushing the zero-placeholder address. Distinct from batch91
-// OOO1 (Task #197) which was interface-as-param multi-method dispatch
-// with sibling-merged handle — QQQ1 is the DYNAMIC-DEPLOY shape.
+// The constructor runs against the new child's storage. Both accessors
+// must read that instance through the hash returned by deployment.
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(15))]
 

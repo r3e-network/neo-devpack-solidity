@@ -2313,7 +2313,7 @@ contract C {
 }
 
 /// Regression (bug-hunt #23): a contract's own event declarations must survive
-/// when another primary contract references it by type (`new Emitter()`). The
+/// when another primary contract references it by type (`Emitter(address(0))`). The
 /// sibling-merge pass pulls `Emitter.doSimple` into the referencing host `E`;
 /// without carrying `Emitter`'s event declarations too, the merged `doSimple`
 /// body's `emit Simple(...)` fails the "no resolved declaration" guard and the
@@ -2331,7 +2331,7 @@ contract Emitter {
 }
 contract E {
     Emitter e;
-    function run() public returns (uint256) { e = new Emitter(); e.doSimple(); return e.counter(); }
+    function run() public returns (uint256) { e = Emitter(address(0)); e.doSimple(); return e.counter(); }
 }"#;
     let arts = compile_contracts(src, false, 2).expect("sibling-referenced events must compile");
     let has_simple = |name: &str| {
@@ -2767,7 +2767,7 @@ contract Market {
 }
 
 /// Regression (famous-contracts eval, inherited-event sibling-merge — completes
-/// #23 + 8fe413b): when a host does `new A()` and A's method is merged in, the
+/// #23 + 8fe413b): when a host casts to `A` and A's method is merged in, the
 /// merge must carry events A INHERITS (from interface/base declarations), not
 /// just A's directly-declared events. `contract A is IERC20` emits IERC20's
 /// `Approval`; the sibling-event map now walks A's FULL base closure (including
@@ -2779,7 +2779,7 @@ fn sibling_merge_carries_inherited_events_from_interface_base() {
 pragma solidity ^0.8.20;
 interface IERC20 { event Approval(address indexed o, address indexed s, uint256 v); }
 contract A is IERC20 { function approve(address s, uint256 v) external { emit Approval(msg.sender, s, v); } }
-contract B { A token; constructor() { token = new A(); } function go(address s) external { token.approve(s, 1); } }"#;
+contract B { A token; constructor() { token = A(address(0)); } function go(address s) external { token.approve(s, 1); } }"#;
     let arts = compile_contracts(src, false, 2)
         .expect("sibling that emits an inherited interface event must compile");
     let has_approval = |name: &str| {
@@ -2799,11 +2799,7 @@ contract B { A token; constructor() { token = new A(); } function go(address s) 
     );
 }
 
-/// Regression (famous-contracts eval): `new X{salt: s}(args)` (CREATE2-style
-/// salted creation, used by Uniswap Trident / 0x / Seaport ConduitController
-/// factories) must compile. Neo N3 has no CREATE2, so the salt option is
-/// evaluated for side effects then ignored and the contract is deployed as a
-/// normal `new` — rather than failing "unsupported `new` expression".
+/// A salt selects the native linked creation path.
 #[test]
 fn new_with_salt_option_compiles() {
     let src = r#"// SPDX-License-Identifier: MIT

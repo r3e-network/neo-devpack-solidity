@@ -356,7 +356,9 @@ pub(crate) fn emit_ir_function(
                 ir::Instruction::LoadTransientMap => local.push(OpCode::LDSFLD0.byte()),
                 ir::Instruction::NativeModPow => local.push(OpCode::MODPOW.byte()),
                 ir::Instruction::NativeModMul => local.push(OpCode::MODMUL.byte()),
-                ir::Instruction::ContractCode { name, .. } | ir::Instruction::Create2 { name } => {
+                ir::Instruction::ContractCode { name, .. }
+                | ir::Instruction::Create2 { name }
+                | ir::Instruction::Instantiate { name, .. } => {
                     return Err(format!("unlinked child contract '{name}'"));
                 }
                 ir::Instruction::LoadFactorySender => {

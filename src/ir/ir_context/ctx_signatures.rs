@@ -61,14 +61,6 @@ impl<'a> LoweringContext<'a> {
             return true;
         }
 
-        // Sibling-merge (Task #198 in solidity_analyse.rs) renames sibling
-        // constructors to `__ctor__<SiblingName>` and re-types them as
-        // `FunctionTy::Function` so the host's `_deploy` prologue doesn't
-        // accidentally re-run them. The body still semantically runs as
-        // construction code (it's invoked from the host's `new Sibling(...)`
-        // lowering), so it must remain allowed to assign to immutable
-        // state vars — same as a regular constructor.
-        //
         // Inheritance flattening additionally preserves a base constructor
         // body under `__super_<original>` / `__super2_<original>` etc. when
         // a derived contract overrides the constructor's name. Those super-
@@ -80,7 +72,6 @@ impl<'a> LoweringContext<'a> {
         // immutable-write check rejected it without this clause.
         self.function_name == "constructor"
             || self.function_name == "_deploy"
-            || self.function_name.starts_with("__ctor__")
             || self.function_name.contains("__ctor__")
     }
 

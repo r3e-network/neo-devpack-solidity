@@ -156,6 +156,36 @@ pub(crate) fn build_selector_registry(
             })
             .collect();
 
+        // Public scalar variables expose zero-argument ABI getters even
+        // when the receiver has its own NEF and no merged host method.
+        for state in &selector_contract.state_variables {
+            if state.visibility.as_deref() != Some("public")
+                || state.ty.contains('[')
+                || state.ty.starts_with("mapping")
+            {
+                continue;
+            }
+            let Some(name) = &state.name else { continue };
+            let Ok(output) = NeoType::from_solidity_with_aliases(
+                &state.ty,
+                &sel_struct_types,
+                &sel_enum_types,
+                &registry_contract_types,
+                &selector_contract.type_aliases,
+            ) else {
+                continue;
+            };
+            let selector = compute_function_selector(name, &[]);
+            external_methods.insert(
+                (contract.name.clone(), selector),
+                Some(ExternalMethod {
+                    name: name.clone(),
+                    inputs: Vec::new(),
+                    output: Some(output),
+                }),
+            );
+            per_type.entry(name.clone()).or_default().push(selector);
+        }
         for function in &selector_contract.functions {
             if !matches!(function.ty, FunctionTy::Function) {
                 continue;
@@ -228,7 +258,21 @@ pub(crate) fn build_selector_registry(
 
         type_method_selectors.insert(contract.name.clone(), per_type);
     }
+    let constructor_types = contract_map
+        .values()
+        .filter_map(|contract| {
+            let ctor = contract
+                .functions
+                .iter()
+                .find(|f| matches!(f.ty, FunctionTy::Constructor))?;
+            Some((
+                contract.name.clone(),
+                ctor.parameters.iter().map(|p| p.ty.clone()).collect(),
+            ))
+        })
+        .collect();
     std::sync::Arc::new(SelectorRegistry {
+        constructor_types,
         concrete_bases,
         field_types,
         external_methods,

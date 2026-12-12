@@ -203,3 +203,32 @@ pub(crate) fn native_contract_from_constant(base: &str, constant: &str) -> Optio
         _ => None,
     }
 }
+
+/// Prefer the actual receiver's ABI to an unrelated local function with
+/// the same name. Leave ambiguous overloads to the ordinary resolver.
+pub(crate) fn external_return_type(
+    inner: &Expression,
+    name: &str,
+    argc: usize,
+    ctx: &LoweringContext,
+) -> Option<ValueType> {
+    let owner = match inner {
+        Expression::FunctionCall(_, target, _) => resolve_contract_type_name(target, ctx)?,
+        _ => ctx.contract_instance(inner)?.to_owned(),
+    };
+    let selectors = ctx.type_method_selectors(&owner, name)?;
+    let mut matches = selectors
+        .iter()
+        .filter_map(|selector| {
+            ctx.selector_registry
+                .external_methods
+                .get(&(owner.clone(), *selector))?
+                .as_ref()
+        })
+        .filter(|decl| decl.inputs.len() == argc);
+    let method = matches.next()?;
+    if matches.next().is_some() {
+        return None;
+    }
+    method.output.as_ref().map(ValueType::from_neotype)
+}

@@ -194,6 +194,10 @@ pub(crate) fn apply_instruction(
         crate::ir::Instruction::StoreReturnData => {
             pop_value(&mut state.stack)?;
         }
+        crate::ir::Instruction::Instantiate { argc, .. } => {
+            pop_n(&mut state.stack, *argc + 1)?;
+            state.stack.push(AbstractValue::Unknown);
+        }
         crate::ir::Instruction::Create2 { .. } => {
             pop_n(&mut state.stack, 2)?;
             state.stack.push(AbstractValue::Unknown);

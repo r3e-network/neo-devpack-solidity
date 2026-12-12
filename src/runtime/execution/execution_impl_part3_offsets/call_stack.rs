@@ -63,6 +63,9 @@ impl ExecutionContext {
             // expected slot rather than underflowing into a synthetic fault
             // that routes a happy-path `try Target(t).voidFn()` into the catch
             // arm.
+            if let Some(state) = self.leave_contract(false) {
+                return_value = Some(state);
+            }
             if return_value.is_none() && frame.syscall_result_expected {
                 return_value = Some(StackItem::Null);
             }

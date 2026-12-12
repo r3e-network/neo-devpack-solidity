@@ -331,6 +331,7 @@ impl ExecutionContext {
     }
 
     pub fn unbind_storage(&mut self) {
+        self.reset_linked_calls();
         self.storage_host = None;
         self.storage_account = Some(self.default_account.clone());
         self.storage_overlay.clear();

@@ -104,10 +104,10 @@ impl ExecutionContext {
                 let key = Self::stack_item_to_bytes(slot_item);
 
                 let value = if let Some(entry) = self.storage_overlay.get(&key) {
-                    entry.value.clone().unwrap_or_default()
+                    entry.value.clone()
                 } else {
                     let fetched = self.fetch_storage_value(&key)?;
-                    let bytes = fetched.clone().unwrap_or_default();
+                    let bytes = fetched.clone();
                     self.storage_overlay.insert(
                         key.clone(),
                         OverlayEntry {
@@ -118,7 +118,8 @@ impl ExecutionContext {
                     bytes
                 };
 
-                self.push_stack(StackItem::byte_array(value))?;
+                // Neo distinguishes a missing key from a stored empty byte string.
+                self.push_stack(value.map_or(StackItem::Null, StackItem::byte_array))?;
                 Ok(true)
             }
             "System.Storage.Put" => {

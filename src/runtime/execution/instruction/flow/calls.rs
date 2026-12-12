@@ -148,6 +148,15 @@ impl ExecutionContext {
                 }
 
                 let params = StackItem::array(args);
+                if self.enter_linked_call(
+                    &token.hash,
+                    &token.method,
+                    &params,
+                    token.call_flags,
+                    self.instruction_pointer + 3,
+                )? {
+                    return Ok(true);
+                }
                 let result = self.invoke_native_contract(&token.hash, &token.method, params);
                 if token.has_return_value {
                     self.push_stack(result)?;

@@ -216,7 +216,11 @@ pub(crate) fn generate_contract_bytecode(
     let helpers = ir_module
         .functions
         .iter()
-        .filter(|f| f.name.starts_with("#yul:") || f.name.starts_with("#create2:"))
+        .filter(|f| {
+            f.name.starts_with("#yul:")
+                || f.name.starts_with("#create2:")
+                || f.name.starts_with("#new:")
+        })
         .map(|f| Ok::<_, String>((f, None)));
     for item in methods.chain(helpers) {
         let (ir_function, method) = item?;
@@ -262,9 +266,21 @@ pub(crate) fn generate_contract_bytecode(
             {
                 bytecode.extend_from_slice(&prelude);
                 if factory_sender && method.name == "_deploy" && arity == 2 {
-                    // The child NEF receives its factory hash as deploy data.
-                    // Other manifest entries leave this slot null.
-                    bytecode.extend([OpCode::DUP.byte(), OpCode::STSFLD6.byte()]);
+                    // Update calls have no factory argument. Skip the six
+                    // opcodes that read the initial creator from deploy data.
+                    // Constructor data is [arg0, ..., argN, factory]. Keep
+                    // the complete array for the generated argument decoder.
+                    bytecode.extend([
+                        OpCode::OVER.byte(),
+                        OpCode::JMPIF.byte(),
+                        8,
+                        OpCode::DUP.byte(),
+                        OpCode::DUP.byte(),
+                        OpCode::SIZE.byte(),
+                        OpCode::DEC.byte(),
+                        OpCode::PICKITEM.byte(),
+                        OpCode::STSFLD6.byte(),
+                    ]);
                 }
                 if deployment_flag {
                     // The manifest entry stack has update under data before INITSLOT.

@@ -1,12 +1,15 @@
 use super::*;
 
-/// Task #83 — walk a statement tree collecting every `new X()` target name
-/// that matches a known primary contract. Mirrors the ast_scan permissions
-/// pass but accumulates matches instead of returning a boolean.
+#[derive(Default)]
+pub(crate) struct SiblingTargets {
+    casts: std::collections::HashSet<String>,
+    created: std::collections::HashSet<String>,
+}
+
 pub(crate) fn collect_new_contract_refs(
     stmt: &Statement,
     primary_names: &std::collections::HashSet<String>,
-    sink: &mut std::collections::HashSet<String>,
+    sink: &mut SiblingTargets,
 ) {
     stacker::maybe_grow(32 * 1024, 1024 * 1024, || {
         collect_new_contract_refs_inner(stmt, primary_names, sink)
@@ -16,7 +19,7 @@ pub(crate) fn collect_new_contract_refs(
 pub(crate) fn collect_new_contract_refs_inner(
     stmt: &Statement,
     primary_names: &std::collections::HashSet<String>,
-    sink: &mut std::collections::HashSet<String>,
+    sink: &mut SiblingTargets,
 ) {
     match stmt {
         Statement::Block { statements, .. } => {
@@ -240,7 +243,7 @@ pub(crate) fn collect_interface_casts_expr_inner(
 pub(crate) fn collect_new_refs_expr(
     expr: &Expression,
     primary_names: &std::collections::HashSet<String>,
-    sink: &mut std::collections::HashSet<String>,
+    sink: &mut SiblingTargets,
 ) {
     stacker::maybe_grow(32 * 1024, 1024 * 1024, || {
         collect_new_refs_expr_inner(expr, primary_names, sink)
@@ -250,13 +253,17 @@ pub(crate) fn collect_new_refs_expr(
 pub(crate) fn collect_new_refs_expr_inner(
     expr: &Expression,
     primary_names: &std::collections::HashSet<String>,
-    sink: &mut std::collections::HashSet<String>,
+    sink: &mut SiblingTargets,
 ) {
     if let Expression::New(_, inner) = expr {
         if let Expression::FunctionCall(_, func, _) = inner.as_ref() {
-            if let Expression::Variable(id) = func.as_ref() {
+            let target = match func.as_ref() {
+                Expression::FunctionCallBlock(_, target, _) => target.as_ref(),
+                other => other,
+            };
+            if let Expression::Variable(id) = target {
                 if primary_names.contains(&id.name) {
-                    sink.insert(id.name.clone());
+                    sink.created.insert(id.name.clone());
                 }
             }
         }
@@ -269,7 +276,7 @@ pub(crate) fn collect_new_refs_expr_inner(
     if let Expression::FunctionCall(_, func, _) = expr {
         if let Expression::Variable(id) = func.as_ref() {
             if primary_names.contains(&id.name) {
-                sink.insert(id.name.clone());
+                sink.casts.insert(id.name.clone());
             }
         }
     }
@@ -699,7 +706,11 @@ pub(crate) fn collect_direct_sibling_contract_refs(
     interface_names: &std::collections::HashSet<String>,
     interface_impls: &std::collections::HashMap<String, Vec<String>>,
     primary_method_names: &std::collections::HashMap<String, std::collections::HashSet<String>>,
-) -> std::collections::HashSet<String> {
+) -> (
+    std::collections::HashSet<String>,
+    std::collections::HashSet<String>,
+) {
+    let mut targets = SiblingTargets::default();
     let mut referenced: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut iface_refs: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut low_level_method_refs: std::collections::HashSet<String> =
@@ -707,7 +718,7 @@ pub(crate) fn collect_direct_sibling_contract_refs(
 
     for function in &contract.functions {
         if let Some(body) = function.body.as_ref() {
-            collect_new_contract_refs(body, primary_names, &mut referenced);
+            collect_new_contract_refs(body, primary_names, &mut targets);
             collect_interface_casts_stmt(body, interface_names, &mut iface_refs);
             collect_low_level_call_method_refs_stmt(body, &mut low_level_method_refs);
         }
@@ -729,7 +740,7 @@ pub(crate) fn collect_direct_sibling_contract_refs(
             iface_refs.insert(state.ty.clone());
         }
         if let Some(init) = state.initializer.as_ref() {
-            collect_new_refs_expr(init, primary_names, &mut referenced);
+            collect_new_refs_expr(init, primary_names, &mut targets);
             collect_interface_casts_expr(init, interface_names, &mut iface_refs);
             collect_low_level_call_method_refs_expr(init, &mut low_level_method_refs);
         }
@@ -759,6 +770,8 @@ pub(crate) fn collect_direct_sibling_contract_refs(
         }
     }
 
+    referenced.extend(targets.casts);
     referenced.remove(&contract.name);
-    referenced
+    referenced.retain(|name| !targets.created.contains(name));
+    (referenced, targets.created)
 }

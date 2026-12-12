@@ -172,6 +172,8 @@ pub struct ExternalMethod {
 
 #[derive(Debug, Clone, Default)]
 pub struct SelectorRegistry {
+    /// Declared constructor argument types for canonical literal encoding.
+    pub constructor_types: std::collections::HashMap<String, Vec<String>>,
     /// Preserve the declared type of struct fields after ABI lowering
     /// erases interfaces and address-backed user-defined types. Conflicting
     /// declarations across namespaces have no unambiguous owner.

@@ -21,7 +21,7 @@ contract Factory {
 }
 ```
 
-The linker recognizes a local directly initialized with the complete creation image. The value must be literal zero. The child must use a zero-argument constructor and the generated `_deploy` entry. Arbitrary EVM initcode, appended arguments, partial buffers and Solidity `new` are outside this path.
+The linker recognizes a local directly initialized with the complete creation image. The value must be literal zero. The child must use a zero-argument constructor and the generated `_deploy` entry. Arbitrary EVM initcode, appended arguments, and partial buffers are outside this path. Solidity [contract creation via `new`](../solidity/feature-support/f-storage-and-memory.md#contract-creation-via-new) also supports positional constructor arguments.
 
 The generated helper checks the image hash, records the factory, image and salt identity in storage and calls Neo ContractManagement. The embedded child receives the factory hash for constructor calls to `msg.sender`. A modified image or a repeated salt for the same factory and image returns the zero address. A reverting constructor can fault the entire Neo invocation. The compiler emits `W_NEO_CREATE2` to flag this difference.
 

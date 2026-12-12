@@ -8,7 +8,7 @@ import json
 from pathlib import Path
 import tempfile
 
-from check_pool_callbacks import check_callbacks, check_factory, create_chain
+from check_pool_callbacks import check_callbacks, check_factory, create_chain, probe_helpers
 from check_openzeppelin_compat import MAX_TRANSACTION_SCRIPT_BYTES, deployment_script_size, script_size
 
 
@@ -123,6 +123,39 @@ def check_pool_manager(address, invoke, xp):
     return dict(prices=len(pool["prices"]), poolId=fields[1], tick=0, duplicateRejected=True, distinctKeys=2)
 
 
+def check_proxy_constructor(compiler, modules, work, run, xp, fixtures, level, callt):
+    """OZ 5.4 permits empty initialization data. Exercise its nested new ProxyAdmin(owner)."""
+    deploy, _ = probe_helpers(compiler, work, run, xp, level, callt, fixtures)
+    implementation, _ = deploy("Coin", [])
+    source = "@openzeppelin/contracts/proxy/transparent/TransparentUpgradeableProxy.sol"
+    name = "TransparentUpgradeableProxy"
+    owner = bytes(range(1, 21))
+    prefix = work / name
+    params = [{"hash160": implementation}, {"hash160": "0x" + owner.hex()}, {"bytes": "0x"}]
+    run(compiler, modules / source, "--contract", name, "--format", "deploy", "--nef-source", name + ".sol",
+        f"-O{level}", *(["--callt"] if callt else []), "--deploy-args", json.dumps(params), "-o", prefix)
+    proxy = xp("contract", "hash", prefix.with_suffix(".nef"), "node1")
+    tx = json.loads(xp("execute", "-j", "-a", "node1", prefix.with_suffix(".deploy.hex")))
+    log = json.loads(xp("show", "transaction", tx))["application-log"]["executions"][0]
+    hashes = ["0x" + base64.b64decode(e["state"]["value"][0]["value"])[::-1].hex()
+              for e in log["notifications"] if e["eventname"] == "Deploy"]
+    if log["vmstate"] != "HALT" or len(hashes) != 2 or hashes[-1] != proxy or hashes[0] == proxy:
+        raise ValueError(f"Missing nested ProxyAdmin deployment: {log}")
+    admin = hashes[0]
+    senders = [e["contract"] for e in log["notifications"] if e["eventname"] == "OwnershipTransferred"]
+    if senders != [admin]:
+        raise ValueError(f"Expected ProxyAdmin ownership event, got {senders}")
+    invocation = work / "read.neo-invoke.json"
+    for method, expected in (("owner", owner[::-1]), ("UPGRADE_INTERFACE_VERSION", b"5.0.0")):
+        invocation.write_text(json.dumps(dict(contract=admin, operation=method, args=[])), encoding="utf-8")
+        reply = json.loads(xp("contract", "invoke", "-r", "-j", invocation, "node1"))
+        if (reply["state"] != "HALT" or len(reply["stack"]) != 1
+                or base64.b64decode(reply["stack"][0]["value"]) != expected):
+            raise ValueError(f"ProxyAdmin.{method} returned {reply}")
+    return [dict(source=source, callt=callt, optimization=level, child="ProxyAdmin",
+                 owner="0x" + owner.hex(), version="5.0.0", ownershipEvent=True)]
+
+
 def verify(compiler, modules, work, config=None):
     run, xp = create_chain(work)
     invoke = work / "read.neo-invoke.json"
@@ -164,6 +197,8 @@ def verify(compiler, modules, work, config=None):
         return {"hash160": address}
 
     fixtures = Path(__file__).resolve().parents[1] / "tests/fixtures/solidity_compat"
+    if mode == "proxy":
+        return check_proxy_constructor(compiler, modules, work, run, xp, fixtures, level, callt)
     if mode == "factory":
         setter = {"hash160": "0x" + bytes(range(1, 21)).hex()}
         factory = deploy("@uniswap/v2-core/contracts/UniswapV2Factory.sol", [setter], "allPairsLength", "0")
@@ -218,6 +253,8 @@ def main():
     parser.add_argument("compiler", type=Path)
     parser.add_argument("cache", type=Path)
     modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--proxy-matrix", dest="mode", action="store_const", const="proxy",
+                       help="exercise nested ProxyAdmin construction using the OpenZeppelin 5.4.0 package cache")
     modes.add_argument("--factory-matrix", dest="mode", action="store_const", const="factory",
                        help="deploy the original V2 factory and exercise creation, swaps and LP redemption")
     modes.add_argument("--manager-matrix", dest="mode", action="store_const", const="manager",

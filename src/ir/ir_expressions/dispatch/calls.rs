@@ -70,37 +70,30 @@ pub(crate) fn lower_new_expression(
 ) -> bool {
     match expr {
         Expression::FunctionCall(_, func, args) => {
-            // `new X{salt: s}(args)` — CREATE2-style salted creation. solang-parser
-            // represents the `{...}` options as a `FunctionCallBlock` wrapping the
-            // type expression. Neo N3 has no CREATE2 (deployment is an external
-            // transaction, and a deterministic address can't be derived from a
-            // salt here), so evaluate the option values for side effects, warn
-            // they're ignored, and lower as a plain `new X(args)` — mirroring the
-            // `{gas: ...}` / `{value: ...}` handling for ordinary method calls.
             if let Expression::FunctionCallBlock(_, inner, block) = func.as_ref() {
-                if let Statement::Args(_, named_args) = block.as_ref() {
-                    let names: Vec<String> =
-                        named_args.iter().map(|a| a.name.name.clone()).collect();
-                    ctx.record_warning_with_suggestion(
-                        format!(
-                            "call options ({}) on `new` are ignored on Neo N3; the contract is \
-                             deployed as a normal `new` (Neo N3 has no CREATE2 salt).",
-                            names.join(", ")
-                        ),
-                        "A deterministic address is not derived from the salt here; use a factory \
-                         / ContractManagement if you need the deployed contract hash.",
-                    );
-                    for a in named_args {
-                        if lower_expression(&a.expr, ctx, instructions) {
-                            instructions.push(Instruction::Drop(ValueType::Any));
+                if let (Expression::Variable(id), Statement::Args(_, options)) =
+                    (inner.as_ref(), block.as_ref())
+                {
+                    if ctx.is_contract_type_name(&id.name) {
+                        let mut salt = None;
+                        for option in options {
+                            match option.name.name.as_str() {
+                                "salt" if salt.is_none() => salt = Some(&option.expr),
+                                "value" if matches!(&option.expr, Expression::NumberLiteral(_, n, _, _) if n == "0") =>
+                                    {}
+                                _ => {
+                                    ctx.record_error(
+                                        "Neo child deployment supports salt and zero value only",
+                                    );
+                                    return false;
+                                }
+                            }
                         }
+                        return lower_child_creation(&id.name, salt, args, ctx, instructions);
                     }
                 }
-                return lower_new_expression(
-                    &Expression::FunctionCall(Default::default(), inner.clone(), args.clone()),
-                    ctx,
-                    instructions,
-                );
+                ctx.record_error("unsupported child deployment options");
+                return false;
             }
             // `new bytes(n)` / `new string(n)`
             if matches!(
@@ -181,57 +174,15 @@ pub(crate) fn lower_new_expression(
                 );
             }
 
-            // `new Contract(args)` — Neo N3 has no contract-creation-from-contract
-            // syscall (deployment is an external transaction), so we simulate the
-            // `new` expression by (a) invoking the sibling's constructor body
-            // in-line (merged as a name-mangled regular function
-            // `__ctor__<Name>`; see Task #198 in `solidity_analyse.rs`) so its
-            // state-variable assignments persist against the already-merged
-            // sibling state slots (Task #197), and (b) pushing a 20-byte zero
-            // placeholder for the "address". Subsequent `c.method()` calls on
-            // the zero-hash route through `self_method_offsets` (Task #83), so
-            // getters against the merged state observe the ctor-written values.
-            if let Expression::Variable(identifier) = func.as_ref() {
-                if ctx.is_contract_type_name(&identifier.name) {
-                    let mangled = format!("__ctor__{}", identifier.name);
-                    let mangled_resolves = ctx.neo_function_name(&mangled, args.len()).is_some();
-                    if mangled_resolves {
-                        let mut success = true;
-                        for arg in args {
-                            if !lower_expression(arg, ctx, instructions) {
-                                success = false;
-                            }
-                        }
-                        if success {
-                            if let Some(neo_name) = ctx.neo_function_name(&mangled, args.len()) {
-                                instructions.push(Instruction::CallFunction {
-                                    name: neo_name,
-                                    arg_count: args.len(),
-                                });
-                            }
-                        }
-                    } else {
-                        // No matching constructor (sibling either has no
-                        // constructor or has one with a different arity).
-                        // Preserve the pre-Task-#198 behaviour: evaluate the
-                        // arguments for side effects and discard them.
-                        for arg in args {
-                            if lower_expression(arg, ctx, instructions) {
-                                instructions.push(Instruction::Drop(ValueType::Any));
-                            }
-                        }
-                    }
-                    instructions.push(Instruction::PushLiteral(LiteralValue::Address(vec![
-                        0u8;
-                        20
-                    ])));
-                    return true;
+            if let Expression::Variable(id) = func.as_ref() {
+                if ctx.is_contract_type_name(&id.name) {
+                    return lower_child_creation(&id.name, None, args, ctx, instructions);
                 }
             }
 
             ctx.record_error_with_suggestion(
                 "unsupported `new` expression",
-                "Neo N3 supports `new bytes(n)`, `new string(n)`, `new T[](n)`, and `new T[N]`; use ContractManagement for contract deployment",
+                "Neo N3 supports `new bytes(n)`, `new string(n)`, `new T[](n)`, and `new T[N]`; use a concrete child type from this compilation unit",
             );
             for arg in args {
                 if lower_expression(arg, ctx, instructions) {
@@ -500,4 +451,50 @@ pub(crate) fn try_lower_named_function_call(
         return Some(false);
     }
     Some(success)
+}
+
+fn lower_child_creation(
+    name: &str,
+    salt: Option<&Expression>,
+    args: &[Expression],
+    ctx: &mut LoweringContext,
+    out: &mut Vec<Instruction>,
+) -> bool {
+    if let Some(salt) = salt {
+        let word = ValueType::ByteArray {
+            fixed_len: Some(32),
+        };
+        if !try_lower_bytesn_literal_canonical(salt, &word, ctx, out)
+            && !lower_expression(salt, ctx, out)
+        {
+            return false;
+        }
+    } else {
+        out.push(Instruction::PushLiteral(LiteralValue::Null));
+    }
+    for (index, arg) in args.iter().enumerate() {
+        let width = ctx
+            .selector_registry
+            .constructor_types
+            .get(name)
+            .and_then(|params| params.get(index))
+            .and_then(|ty| ty.strip_prefix("bytes"))
+            .and_then(|n| n.parse().ok());
+        if let Some(width) = width {
+            let ty = ValueType::ByteArray {
+                fixed_len: Some(width),
+            };
+            if try_lower_bytesn_literal_canonical(arg, &ty, ctx, out) {
+                continue;
+            }
+        }
+        if !lower_expression(arg, ctx, out) {
+            return false;
+        }
+    }
+    out.push(Instruction::Instantiate {
+        name: name.into(),
+        argc: args.len(),
+    });
+    true
 }

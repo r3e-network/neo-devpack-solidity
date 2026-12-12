@@ -80,22 +80,6 @@ pub(crate) fn infer_permissions(
         native_methods.entry(contract).or_default().extend(methods);
     }
 
-    // Task #55: the IR-level lowering for `new Contract(...)` does not emit a
-    // `CallBuiltin::DeployContract`, so neither `collect_contract_call_permissions`
-    // nor `collect_native_permissions` can discover the intent. Walk the parsed
-    // AST to detect the pattern and wire the `ContractManagement.deploy`
-    // permission ourselves; if the emitted bytecode ever starts performing the
-    // deployment, the manifest will already authorize it.
-    if contract_uses_new_contract(metadata) {
-        let hash_le = codegen::native_contract_hash(ir::NativeContract::ContractManagement);
-        let hash_be = hash_le.iter().rev().copied().collect::<Vec<_>>();
-        let contract_str = format!("0x{}", hex::encode(hash_be));
-        native_methods
-            .entry(contract_str)
-            .or_default()
-            .insert("deploy".to_string());
-    }
-
     if needs_wildcard {
         return vec![json!({ "contract": "*", "methods": "*" })];
     }
