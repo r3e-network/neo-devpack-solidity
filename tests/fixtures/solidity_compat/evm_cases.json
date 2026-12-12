@@ -1,10 +1,13 @@
 {
   "AuthorityProbe": 159,
+  "BaseText": 806,
   "Bounds": 416,
   "BytePowers": 3324,
   "CalldataWords": 25435,
   "CallResults": 3286,
   "Coins": 5,
+  "CursorBytes": 769,
+  "DecodedText": 407,
   "ForwardCalls": 1830,
   "ForwardWords": 39,
   "History": 2631,

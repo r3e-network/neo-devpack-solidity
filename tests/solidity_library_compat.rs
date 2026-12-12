@@ -102,6 +102,15 @@ fn calldata_word_reads_and_overlapping_copies() {
 }
 
 #[test]
+fn pointer_loops_allocate_bytes_and_keep_adjacent_writes() {
+    check_contract(
+        include_str!("fixtures/solidity_compat/CursorBytes.sol"),
+        "CursorBytes",
+        769,
+    );
+}
+
+#[test]
 fn assembly_writes_are_visible_to_solidity_aliases_and_later_blocks() {
     check_contract(
         include_str!("fixtures/solidity_compat/MemoryWords.sol"),

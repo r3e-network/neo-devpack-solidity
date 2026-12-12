@@ -433,7 +433,7 @@ impl NeoxpEnv {
         self.invoke_json(method, json!(args))
     }
 
-    fn invoke_json(&self, method: &str, args: Value) -> String {
+    fn invoke_result(&self, method: &str, args: &Value) -> Value {
         let invoke = json!({
             "contract": self.contract_hash,
             "operation": method,
@@ -459,9 +459,12 @@ impl NeoxpEnv {
             ],
         );
 
-        let v: Value = serde_json::from_str(out.trim()).unwrap_or_else(|e| {
-            panic!("neoxp invoke({method}) returned non-JSON: {e}\nraw: {out}")
-        });
+        serde_json::from_str(out.trim())
+            .unwrap_or_else(|e| panic!("neoxp invoke({method}) returned non-JSON: {e}\nraw: {out}"))
+    }
+
+    fn invoke_json(&self, method: &str, args: Value) -> String {
+        let v = self.invoke_result(method, &args);
         let state = v["state"].as_str().unwrap_or("");
         assert_eq!(
             state, "HALT",
@@ -615,11 +618,16 @@ contract Items is ERC1155 {
     )
     .unwrap()
     .contains("function isValidERC1271SignatureNowCalldata(");
+    let has_decode =
+        fs::read_to_string(Path::new(&modules).join("@openzeppelin/contracts/utils/Base64.sol"))
+            .unwrap()
+            .contains("function decode(");
     let forwarding = Path::new(&modules)
         .join("@openzeppelin/contracts/utils/LowLevelCall.sol")
         .exists();
     for (name, expected) in cases {
-        if (name == "ForwardCalls" && !forwarding)
+        if (name == "DecodedText" && !has_decode)
+            || (name == "ForwardCalls" && !forwarding)
             || (name == "WideHistory" && !has_wide)
             || (name == "SignatureCalldata" && !has_calldata)
         {
@@ -634,6 +642,22 @@ contract Items is ERC1155 {
         };
         let mut chain = NeoxpEnv::deploy(&work.path().join(format!("{artifact}.nef")));
         assert_eq!(chain.invoke("run", &[]), BigUint::from(expected), "{name}");
+        if name == "BaseText" {
+            let plain = "Solidity Neo N3 ".repeat(33);
+            let encoded = STANDARD
+                .decode(chain.invoke_json("pack", json!([plain])))
+                .unwrap();
+            assert_eq!(encoded, STANDARD.encode(plain).as_bytes());
+        }
+        if name == "DecodedText" {
+            let data: Vec<u8> = (0..=255).cycle().take(513).collect();
+            let decoded = chain.invoke_json("unpack", json!([STANDARD.encode(&data)]));
+            assert_eq!(STANDARD.decode(decoded).unwrap(), data);
+            for bad in ["Zg*=", "Zg ="] {
+                let result = chain.invoke_result("unpack", &json!([bad]));
+                assert_eq!(result["state"], "FAULT", "{bad:?}: {result}");
+            }
+        }
         let (client, result) = match name.as_str() {
             "SignatureProbe" => ("SignatureClient", 1271u32),
             "Coins" => ("TokenClient", 2309u32),

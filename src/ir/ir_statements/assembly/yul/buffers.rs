@@ -265,40 +265,52 @@ pub(super) fn read_word(
     ctx: &mut LoweringContext,
     out: &mut Vec<Instruction>,
 ) -> Option<bool> {
-    if state.yul_locals.contains_key(target)
-        || !matches!(
-            ctx.variable_type(target),
-            Some(ValueType::ByteArray {
-                fixed_len: Some(32)
-            })
-        )
-    {
+    if state.yul_locals.contains_key(target) {
         return None;
     }
-    if let Some([addr]) = args(expr, "calldataload") {
-        return read_calldata(addr, state, ctx, out, false);
-    }
-    let [addr] = args(expr, "mload")? else {
+    let ValueType::ByteArray {
+        fixed_len: Some(width),
+    } = ctx.variable_type(target)?
+    else {
         return None;
     };
-    // A bytes32 destination needs the raw big-endian bytes, including
-    // all leading zeroes. Numeric mload would shrink an all-zero pointer
-    // to an empty byte string on the next mstore.
-    if matches!(addr, Expr::NumberLiteral(..) | Expr::HexNumberLiteral(..)) {
-        out.push(Instruction::LoadLocal(state.ensure_memory(ctx)));
-        if !lower_yul_expression(addr, state, ctx, out) {
-            return Some(false);
+    let ok = if let Some([addr]) = args(expr, "calldataload") {
+        read_calldata(addr, state, ctx, out, false)?
+    } else {
+        let [addr] = args(expr, "mload")? else {
+            return None;
+        };
+        // A bytesN destination takes the leading bytes of the big-endian
+        // word. Going through a numeric value loses zeroes and reverses it.
+        if matches!(addr, Expr::NumberLiteral(..) | Expr::HexNumberLiteral(..))
+            || variable(addr).is_some_and(|n| state.yul_locals.contains_key(n))
+        {
+            out.push(Instruction::LoadLocal(state.ensure_memory(ctx)));
+            if !lower_yul_expression(addr, state, ctx, out) {
+                return Some(false);
+            }
+            out.extend([
+                int(width as usize),
+                Instruction::Substr,
+                Instruction::Convert {
+                    target: ConvertTarget::ByteArray,
+                },
+            ]);
+            return Some(true);
         }
+        read_payload(addr, state, ctx, out, false)?
+    };
+    if ok && width < 32 {
         out.extend([
-            int(32),
+            int(0),
+            int(width as usize),
             Instruction::Substr,
             Instruction::Convert {
                 target: ConvertTarget::ByteArray,
             },
         ]);
-        return Some(true);
     }
-    read_payload(addr, state, ctx, out, false)
+    Some(ok)
 }
 
 /// A numeric mload reads a big-endian word. Only reverse the fresh copy,
@@ -560,35 +572,95 @@ pub(super) fn bind_cursor(
     Some(true)
 }
 
+/// In a pointer loop the whole word is available in a single buffer.
+/// Read the selected byte directly instead of building a 256-bit integer.
+fn word_byte(
+    word: &Expr,
+    offset: usize,
+    state: &mut YulLoweringState,
+    ctx: &mut LoweringContext,
+    out: &mut Vec<Instruction>,
+) -> Option<bool> {
+    if !state.linear {
+        return None;
+    }
+    let [addr] = args(word, "mload")? else {
+        return None;
+    };
+    if payload(addr, state, ctx).is_some()
+        || variable(addr).is_some_and(|name| !state.yul_locals.contains_key(name))
+    {
+        return None;
+    }
+    out.push(Instruction::LoadLocal(state.ensure_memory(ctx)));
+    if !lower_yul_expression(addr, state, ctx, out) {
+        return Some(false);
+    }
+    if offset != 0 {
+        out.extend([int(offset), Instruction::BinaryOp(BinaryOperator::Add)]);
+    }
+    out.push(Instruction::ArrayGet);
+    Some(true)
+}
+
+fn low_byte(
+    value: &Expr,
+    state: &mut YulLoweringState,
+    ctx: &mut LoweringContext,
+    out: &mut Vec<Instruction>,
+) -> bool {
+    if let Some(ok) = word_byte(value, 31, state, ctx, out) {
+        return ok;
+    }
+    if let Some(ValueType::ByteArray {
+        fixed_len: Some(width),
+    }) = variable(value)
+        .filter(|name| !state.yul_locals.contains_key(*name))
+        .and_then(|name| ctx.variable_type(name))
+    {
+        // bytesN is left aligned. Only bytes32 has a non-padding low byte.
+        if width < 32 {
+            out.push(int(0));
+            return true;
+        }
+        if !lower_yul_expression(value, state, ctx, out) {
+            return false;
+        }
+        out.extend([int(31), Instruction::ArrayGet]);
+        return true;
+    }
+    if !lower_yul_expression(value, state, ctx, out) {
+        return false;
+    }
+    out.extend([int(255), Instruction::BinaryOp(BinaryOperator::BitAnd)]);
+    true
+}
+
 pub(super) fn store_byte(
     addr: &Expr,
     value: &Expr,
     state: &mut YulLoweringState,
     ctx: &mut LoweringContext,
     out: &mut Vec<Instruction>,
-) -> Option<bool> {
-    if let Some((base, index)) = payload(addr, state, ctx) {
-        if !writable(base, state, ctx, out) || !index.emit(state, ctx, out) {
-            return Some(false);
-        }
-    } else {
-        let name = variable(addr)?;
-        if state.yul_locals.contains_key(name) {
-            return None;
-        }
-        let slot = ctx.resolve_local(name)?;
-        out.push(Instruction::LoadLocal(*ctx.yul_buffer_pointers.get(&slot)?));
-        out.push(Instruction::LoadLocal(slot));
+) -> bool {
+    // Evaluate arguments from right to left, then update only the
+    // requested byte. Writing a padded word would overwrite its neighbors.
+    if !low_byte(value, state, ctx, out) {
+        return false;
     }
-    if !lower_yul_expression(value, state, ctx, out) {
-        return Some(false);
+    let byte = ctx.allocate_local("__yul_byte".into(), None);
+    out.push(Instruction::StoreLocal(byte));
+    if let Some((slot, buffer)) = variable(addr)
+        .filter(|name| !state.yul_locals.contains_key(*name))
+        .and_then(|name| ctx.resolve_local(name))
+        .and_then(|slot| Some((slot, *ctx.yul_buffer_pointers.get(&slot)?)))
+    {
+        out.extend([Instruction::LoadLocal(buffer), Instruction::LoadLocal(slot)]);
+    } else if !location(addr, true, state, ctx, out) {
+        return false;
     }
-    out.extend([
-        int(255),
-        Instruction::BinaryOp(BinaryOperator::BitAnd),
-        Instruction::ArraySet,
-    ]);
-    Some(true)
+    out.extend([Instruction::LoadLocal(byte), Instruction::ArraySet]);
+    true
 }
 
 /// BYTE uses a big-endian word and returns zero past the end. Solidity
@@ -600,6 +672,11 @@ pub(super) fn byte(
     out: &mut Vec<Instruction>,
 ) -> bool {
     let [index, word] = args else { return false };
+    if arrays::number(index, 0) {
+        if let Some(ok) = word_byte(word, 0, state, ctx, out) {
+            return ok;
+        }
+    }
     let width = variable(word)
         .filter(|name| !state.yul_locals.contains_key(*name))
         .and_then(|name| ctx.variable_type(name))

@@ -377,7 +377,27 @@ pub(crate) const YUL_ARITHMETIC: [(&str, BinaryOperator); 3] = [
 /// Share wrapping word arithmetic across Yul call sites. A native ADD on
 /// two large positive operands can fault before a following mask executes.
 pub(crate) fn yul_arithmetic_helper(name: &str, op: BinaryOperator) -> Function {
-    let mut instructions = vec![Instruction::LoadParameter(0), Instruction::LoadParameter(1)];
+    // Memory cursors and lengths are typically small positive integers.
+    // A single OR tests the upper bits of both operands. With at most
+    // 127 bits each the product fits a signed word. For sums and
+    // differences the corresponding bound is 254 bits. Negative-looking
+    // words always take the wrapping path (arithmetic SHR keeps the sign).
+    use Instruction::{BinaryOp, LoadParameter, Return};
+    let limit = if op == BinaryOperator::Mul {
+        127u32
+    } else {
+        254
+    };
+    let mut instructions = vec![
+        LoadParameter(0),
+        LoadParameter(1),
+        BinaryOp(BinaryOperator::BitOr),
+        Instruction::PushLiteral(LiteralValue::Integer(limit.into())),
+        BinaryOp(BinaryOperator::Shr),
+        Instruction::JumpIf { target: 0 },
+        LoadParameter(0),
+        LoadParameter(1),
+    ];
     let slots = if op == BinaryOperator::Mul {
         let s = std::array::from_fn::<_, 15, _>(|i| i);
         mul_columns(&s, &mut instructions);
@@ -387,7 +407,14 @@ pub(crate) fn yul_arithmetic_helper(name: &str, op: BinaryOperator) -> Function 
         emit_u256_limb_op(op, &[0, 1, 2], &mut instructions);
         3
     };
-    instructions.push(Instruction::Return);
+    instructions.extend([
+        Return,
+        Instruction::Label(0),
+        LoadParameter(0),
+        LoadParameter(1),
+        BinaryOp(op),
+        Return,
+    ]);
     let word = ValueType::Integer {
         signed: false,
         bits: 256,

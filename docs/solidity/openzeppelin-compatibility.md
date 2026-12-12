@@ -10,7 +10,7 @@ must have an ABI method list with offsets inside the script.
 | OpenZeppelin | v0.32.1 | v0.33.0 | Current | Skipped assembly in v0.33.0 | Skipped assembly now | Runtime trap now |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | 5.4.0 | 240 / 291 | 291 / 291 | 291 / 291 | 101 | 20 | 0 |
-| 5.6.1 | 244 / 312 | 312 / 312 | 312 / 312 | 141 | 42 | 0 |
+| 5.6.1 | 244 / 312 | 312 / 312 | 312 / 312 | 141 | 41 | 0 |
 
 Counts include libraries, interfaces, and abstract contracts. Each warning
 column counts entry files with at least one matching diagnostic anywhere in
@@ -81,6 +81,20 @@ Check the actual execution paths of a port before relying on its behavior.
   the modulus, including leading zeroes. Extra input is ignored and
   missing input is zero-filled. Oversized fields return `(false, "")`.
   OpenZeppelin checks for a zero modulus before calling the precompile.
+- The compiler builds a shared memory buffer for Yul loops with explicit
+  byte or string cursors. This includes the length words, aligned payloads
+  and scratch space used by OpenZeppelin Base64. An allocation of the form
+  `result := mload(0x40)` followed by `mstore(result, size)` can reserve the
+  result when its length is a literal or a Solidity integer available at
+  block entry. The buffer is local to the assembly block. It must fit the
+  NeoVM item size limit, including input, output and padding. Passing raw
+  pointers between blocks or relying on the relative addresses of two
+  Solidity objects requires separate review.
+- Yul `mstore8` changes just the addressed byte. Word loads into `bytesN`
+  keep the leading bytes, and string literals in bitwise expressions use
+  big-endian, right-padded words. Left shifts discard bits beyond bit 255.
+  Small arithmetic operands use native NeoVM operations, with wrapping
+  arithmetic for wide inputs.
 - Reading a constant scratch-memory position into a `bytes32` value
   preserves the whole word, including leading zeroes. This lets the
   OpenZeppelin ERC4626 constructor save and restore its memory pointer
@@ -208,6 +222,9 @@ code at its address to support self-calls. It also runs separate clients
 against the signature probe and the ERC20 token. Trace256 and the
 calldata variant of ERC-1271 run only when their declarations are
 present in the installed package. ForwardCalls requires LowLevelCall.sol.
+DecodedText requires an OpenZeppelin release with `Base64.decode`. The
+Neo Express suite also checks long payloads against the Rust base64
+library and expects invalid characters to fault.
 
 The separate VaultCheck tests run the ERC4626 constructor against two
 deployed asset implementations. The EVM test executes the creation
@@ -277,6 +294,9 @@ operations within individual invocations on temporary Neo Express chains.
 | ReturnWindow | Internal calls, identity precompile, a 321-byte response, attempted payments and clearing previous data |
 | CallResults | Stored and inline ABI payloads, repeated calls, return data length and partial copies |
 | CalldataWords | Full and partial words, zero extension, overlapping memory copies and hashing |
+| BaseText | Standard and URL-safe Base64 alphabets, padding, empty input and multiword encoding |
+| DecodedText | Mixed alphabets, padded and unpadded decoding, long binary input and invalid characters |
+| CursorBytes | 513-byte allocation, independent output, adjacent byte stores and shifts at the word boundary |
 | MemoryWords | Shared buffers, numeric and fixed-byte writes, partial words and string literals |
 | ShortText | Short and empty strings, a 32-byte fallback, and preserving the saved value |
 | Set snapshots | Copy, clear, reinsert and retain independent values under two mapping keys |

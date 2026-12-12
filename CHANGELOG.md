@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Compile keyed and borrowed storage views, array bounds and checkpoint lookups from unmodified OpenZeppelin libraries.
 - Reuse local slots across disjoint lifetimes so larger inlined functions can fit in a NeoVM frame.
+- Compile the original OpenZeppelin Base64 encoders and the 5.6.1 decoder using byte-addressed memory for Yul cursor loops. Preserve adjacent bytes on `mstore8` and support right-padded string words in expressions.
+- Implement wrapping left shifts with signed-width masks, clamp oversized Yul shifts and use native arithmetic when both operands fit. Accept full-width memory offsets in the simulator after a checked conversion.
 - Lower empty calldata slices, typed memory word reads and writes and OpenZeppelin ShortStrings. Preserve fixed-byte order through user-defined value types.
 - Support both OpenZeppelin modular exponentiation overloads and raw EIP-198 payloads up to 1,024 bytes per operand. Direct `address(5).staticcall` results now use the declared modulus length. Update callers that assumed a fixed 32-byte result for shorter moduli.
 - Forward declared ABI calls through OpenZeppelin Address and LowLevelCall, including multiple bytes and string arguments. Supported low-level calls return false when Neo cannot send a nonzero attached value.

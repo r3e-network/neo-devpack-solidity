@@ -23,8 +23,8 @@ fn yul_mstore8_writes_low_byte() {
     let src = r#"// SPDX-License-Identifier: MIT
 pragma solidity ^0.8.19;
 contract C {
-    function f() external pure returns (bytes1) {
-        bytes1 r;
+    function f() external pure returns (bytes32) {
+        bytes32 r;
         assembly {
             mstore8(0x00, 0xab)
             r := mload(0x00)
@@ -36,8 +36,7 @@ contract C {
     assert!(ok, "mstore8 must succeed; exc={exc:?}");
     // mstore8(0x00, 0xab) writes 0xab into memory[0], leaving memory[1..32]=0.
     // mload(0x00) reads 32 bytes BE: [0xab, 0x00, ..., 0x00] (31 zeros).
-    // bytes1 return takes the first byte = 0xab. The runtime RET returns the
-    // raw 32-byte BE slot; verify both the first byte and the full layout.
+    // Read the entire slot to verify all 31 neighboring bytes.
     assert_eq!(
         rd[0], 0xab,
         "mstore8(0x00,0xab) then mload must put 0xab at byte 0"
@@ -47,6 +46,29 @@ contract C {
         "mstore8 must leave the rest of the 32-byte slot zero"
     );
     assert_eq!(rd.len(), 32, "mload(0x00) returns a 32-byte BE slot");
+}
+
+#[test]
+fn yul_mstore8_keeps_neighbors_and_uses_the_low_byte_of_fixed_words() {
+    let src = r#"pragma solidity ^0.8.24;
+    contract C {
+        function f() external pure returns (bytes32 word) {
+            bytes32 full = hex"0102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1fde";
+            bytes1 short = 0xfa;
+            assembly {
+                mstore(0, not(0))
+                mstore8(2, full)
+                mstore8(0, 0x1ab)
+                mstore8(1, short)
+                word := mload(0)
+            }
+        }
+    }"#;
+    let (ok, rd, exc) = compile_and_run(src, "f", &[]);
+    assert!(ok, "fault: {exc:?}");
+    let mut expected = [255u8; 32];
+    expected[..3].copy_from_slice(&[0xab, 0, 0xde]);
+    assert_eq!(rd, expected);
 }
 
 #[test]

@@ -286,6 +286,15 @@ pub(crate) fn lower_yul_mcopy(
     true
 }
 
+pub(super) fn literal_word(value_expr: &solang_parser::pt::YulExpression) -> Option<Vec<u8>> {
+    use solang_parser::pt::YulExpression as Expr;
+    match value_expr {
+        Expr::HexStringLiteral(part, _) => decode_hex_segments(std::slice::from_ref(part)),
+        Expr::StringLiteral(part, _) => Some(string_literal_bytes(std::slice::from_ref(part))),
+        _ => None,
+    }
+}
+
 /// Encode the source word once, then copy it into the same address space
 /// used by mload. Typed memory buffers do not contain a length prefix.
 pub(crate) fn lower_yul_mstore(
@@ -295,16 +304,11 @@ pub(crate) fn lower_yul_mstore(
     ctx: &mut LoweringContext,
     out: &mut Vec<Instruction>,
 ) -> bool {
-    use solang_parser::pt::YulExpression as Expr;
     use Instruction::{
         BinaryOp, Convert, Drop, Dup, GetSize, JumpIf, Label, LoadLocal, MemCpy, StoreLocal,
     };
     let int = |n: u32| Instruction::PushLiteral(LiteralValue::Integer(n.into()));
-    let literal = match value_expr {
-        Expr::HexStringLiteral(part, _) => decode_hex_segments(std::slice::from_ref(part)),
-        Expr::StringLiteral(part, _) => Some(string_literal_bytes(std::slice::from_ref(part))),
-        _ => None,
-    };
+    let literal = literal_word(value_expr);
     let width = arrays::variable(value_expr)
         .filter(|name| !state.yul_locals.contains_key(*name))
         .and_then(|name| match ctx.variable_type(name) {
@@ -324,9 +328,27 @@ pub(crate) fn lower_yul_mstore(
         // Fixed bytes are left-aligned. Integers need big-endian encoding.
         if width != Some(32) {
             if width.is_none() {
-                out.push(Convert {
-                    target: ConvertTarget::ByteArray,
-                });
+                // A negative NeoVM integer has a minimal signed LE encoding.
+                // Extend it with ones before reversing it into the EVM word.
+                let positive = ctx.next_label();
+                out.extend([
+                    Dup,
+                    int(0),
+                    BinaryOp(BinaryOperator::Lt),
+                    JumpIf { target: positive },
+                    Convert {
+                        target: ConvertTarget::ByteArray,
+                    },
+                    Instruction::PushLiteral(LiteralValue::ByteArray(vec![255; 32])),
+                    Instruction::CallBuiltin {
+                        builtin: BuiltinCall::BytesConcat,
+                        arg_count: 2,
+                    },
+                    Label(positive),
+                    Convert {
+                        target: ConvertTarget::ByteArray,
+                    },
+                ]);
             }
             coerce_to_fixed_bytes(32, width.is_none(), ctx, out);
         }
@@ -382,6 +404,16 @@ pub(crate) fn lower_yul_mstore(
     true
 }
 
+pub(super) fn reverse_word(out: &mut Vec<Instruction>) {
+    out.extend([
+        Instruction::Dup,
+        Instruction::ReverseItems,
+        Instruction::Convert {
+            target: ConvertTarget::Integer,
+        },
+    ]);
+}
+
 /// Emit `mload(offset)` — read 32 bytes from `__yul_memory[offset..offset+32]`,
 /// decoded as a big-endian uint256.
 pub(crate) fn lower_yul_mload(
@@ -402,16 +434,9 @@ pub(crate) fn lower_yul_mload(
     )));
     instructions.push(Instruction::Substr);
 
-    // CONVERT→ByteArray yields an immutable ByteString (0x28), which
-    // REVERSEITEMS rejects. Canonicalize the slice to bytes first, then
-    // materialize it as a mutable Buffer before reversing into LE.
-    instructions.push(Instruction::Convert {
-        target: ConvertTarget::ByteArray,
-    });
-    crate::ir::materialize_byte_array_buffer(ctx, instructions, true);
-    instructions.push(Instruction::Convert {
-        target: ConvertTarget::Integer,
-    });
+    // SUBSTR has already made a private buffer. Reverse that slice in
+    // place without allocating and copying a second word.
+    reverse_word(instructions);
     true
 }
 

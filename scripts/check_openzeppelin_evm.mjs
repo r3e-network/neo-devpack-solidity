@@ -26,9 +26,10 @@ for (const root of roots) {
   const wide = read(join(pkg, "utils/structs/Checkpoints.sol")).includes("struct Trace256");
   const calldata = read(join(pkg, "utils/cryptography/SignatureChecker.sol"))
     .includes("function isValidERC1271SignatureNowCalldata(");
+  const decode = read(join(pkg, "utils/Base64.sol")).includes("function decode(");
   const forwarding = existsSync(join(pkg, "utils/LowLevelCall.sol"));
   const names = Object.keys(cases).filter((name) =>
-    (name !== "ForwardCalls" || forwarding) &&
+    (name !== "DecodedText" || decode) && (name !== "ForwardCalls" || forwarding) &&
     (name !== "WideHistory" || wide) && (name !== "SignatureCalldata" || calldata));
   assert(names.length > 0);
   const sources = {};

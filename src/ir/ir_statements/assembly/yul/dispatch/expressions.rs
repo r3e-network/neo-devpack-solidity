@@ -26,6 +26,20 @@ pub(crate) fn lower_yul_expression(
                 None => false,
             }
         }
+        YulExpression::StringLiteral(..) | YulExpression::HexStringLiteral(..) => {
+            let Some(mut bytes) = literal_word(expr) else {
+                return false;
+            };
+            if bytes.len() > 32 {
+                return false;
+            }
+            // Yul string literals occupy the high end of a 256-bit word.
+            bytes.resize(32, 0);
+            instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+                BigInt::from_signed_bytes_be(&bytes),
+            )));
+            true
+        }
         YulExpression::BoolLiteral(_, value, _) => {
             instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
                 BigInt::from(u8::from(*value)),
@@ -158,10 +172,42 @@ pub(crate) fn lower_yul_function_call_as_expression(
             {
                 return false;
             }
-            instructions.push(Instruction::CallFunction {
+            let wrapped = Instruction::CallFunction {
                 name: format!("#yul_{name}"),
                 arg_count: 2,
-            });
+            };
+            if state.linear && matches!(name, "add" | "sub") && small_literal(b).is_some() {
+                // Inline common cursor increments. The top two bits must
+                // be clear before using signed ADD or SUB on an unknown
+                // word. BYTE results already lie in [0,255].
+                let op = if name == "add" {
+                    BinaryOperator::Add
+                } else {
+                    BinaryOperator::Sub
+                };
+                if arrays::args(a, "byte").is_some() {
+                    instructions.push(Instruction::BinaryOp(op));
+                } else {
+                    let small = ctx.next_label();
+                    let end = ctx.next_label();
+                    instructions.extend([
+                        Instruction::Swap,
+                        Instruction::Dup,
+                        Instruction::PushLiteral(LiteralValue::Integer(254u32.into())),
+                        Instruction::BinaryOp(BinaryOperator::Shr),
+                        Instruction::JumpIf { target: small },
+                        Instruction::Swap,
+                        wrapped,
+                        Instruction::Jump { target: end },
+                        Instruction::Label(small),
+                        Instruction::Swap,
+                        Instruction::BinaryOp(op),
+                        Instruction::Label(end),
+                    ]);
+                }
+            } else {
+                instructions.push(wrapped);
+            }
             true
         }
         "div" | "mod" => {
@@ -221,6 +267,9 @@ pub(crate) fn lower_yul_function_call_as_expression(
             if !lower_yul_expression(&call.arguments[1], state, ctx, instructions) {
                 return false;
             }
+            if name == "shl" && literal_shl(&call.arguments[0], instructions) {
+                return true;
+            }
             if !lower_yul_expression(&call.arguments[0], state, ctx, instructions) {
                 return false;
             }
@@ -229,14 +278,11 @@ pub(crate) fn lower_yul_function_call_as_expression(
             if name == "shr" {
                 emit_u256_logical_shr_ir(ctx, instructions);
             } else {
-                instructions.push(Instruction::BinaryOp(BinaryOperator::Shl));
+                emit_u256_shl_ir(ctx, instructions);
             }
             true
         }
-        // Yul `sar`(shift_amount, value): arithmetic right shift. NeoVM SHR is
-        // already arithmetic on BigIntegers (sign bit preserved), so reverse the
-        // EVM arg order `(shift, value)` into NeoVM's `(value, shift)` and emit
-        // native Shr directly — no short-circuit needed.
+        // Clamp large unsigned shift amounts before using NeoVM SHR.
         "sar" => {
             if call.arguments.len() != 2 {
                 return false;
@@ -247,8 +293,7 @@ pub(crate) fn lower_yul_function_call_as_expression(
             if !lower_yul_expression(&call.arguments[0], state, ctx, instructions) {
                 return false;
             }
-            // Stack: [value, shift_amount] -> Shr -> value >> shift (arithmetic).
-            instructions.push(Instruction::BinaryOp(BinaryOperator::Shr));
+            emit_i256_arith_shr_ir(ctx, instructions);
             true
         }
         // Yul `exp(base, exponent)`: exponentiation mod 2^256.
@@ -578,4 +623,47 @@ pub(crate) fn lower_yul_function_call_as_expression(
         }
         _ => false,
     }
+}
+
+fn small_literal(expr: &solang_parser::pt::YulExpression) -> Option<u32> {
+    use solang_parser::pt::YulExpression as Expr;
+    match expr {
+        Expr::NumberLiteral(_, text, exp, _) if exp.is_empty() => text.parse().ok(),
+        Expr::HexNumberLiteral(_, text, _) => {
+            u32::from_str_radix(text.trim_start_matches("0x"), 16).ok()
+        }
+        _ => None,
+    }
+}
+
+/// Constant left shifts can sign-extend the surviving bits with literal
+/// masks. A shift by zero preserves the word, even if it has bit 255 set.
+fn literal_shl(amount: &solang_parser::pt::YulExpression, out: &mut Vec<Instruction>) -> bool {
+    let Some(n) = small_literal(amount) else {
+        return false;
+    };
+    if n == 0 {
+        return true;
+    }
+    if n >= 256 {
+        out.extend([
+            Instruction::Drop(ValueType::Any),
+            Instruction::PushLiteral(LiteralValue::Integer(BigInt::zero())),
+        ]);
+        return true;
+    }
+    // Let s = 2^(255-n). ((x & (2s-1)) XOR s) - s is in [-s, s).
+    let sign = BigInt::one() << (255 - n);
+    let push = |value| Instruction::PushLiteral(LiteralValue::Integer(value));
+    out.extend([
+        push((&sign << 1u32) - 1u32),
+        Instruction::BinaryOp(BinaryOperator::BitAnd),
+        push(sign.clone()),
+        Instruction::BinaryOp(BinaryOperator::BitXor),
+        push(sign),
+        Instruction::BinaryOp(BinaryOperator::Sub),
+        push(n.into()),
+        Instruction::BinaryOp(BinaryOperator::Shl),
+    ]);
+    true
 }

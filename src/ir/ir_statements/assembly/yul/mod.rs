@@ -9,14 +9,10 @@ use super::*;
 // address patterns are recognized (see buffers.rs and arrays.rs).
 //
 // Memory model:
-//   Yul exposes a flat byte-addressed memory. We materialise it as a NeoVM
-//   Buffer allocated on first mstore/mload inside the block. Because we
-//   can't know the maximum offset ahead of time without a second static
-//   pass, we pre-size conservatively to 256 bytes (enough for the
-//   `mstore(0x40, ...)` free-memory-pointer slot plus a 32-byte return slot
-//   at offset 0). Accesses above that bound trap at runtime with
-//   `MEMCPY: range out of bounds` — an acceptable signal for "this yul block
-//   is too ambitious for the stub."
+//   Pointer loops and explicit bytes allocations use a dynamically sized
+//   buffer (linear.rs). Other blocks use a scratch area.
+//   Scratch memory is allocated once per block when needed. Accesses
+//   beyond the reserved size trap on the VM.
 //
 // Return handling:
 //   yul `return(offset, length)` terminates the function with the memory
@@ -67,6 +63,9 @@ pub(crate) fn lower_yul_block(
         return true;
     }
 
+    if let Some(ok) = linear::lower(block, ctx, instructions) {
+        return ok;
+    }
     let mut body = block.statements.as_slice();
     if let Some(rest) = word_call::prefix(body, &mut state, ctx, instructions) {
         body = rest;
@@ -97,7 +96,7 @@ pub(crate) fn lower_yul_block(
     true
 }
 
-/// Size in bytes of the Yul memory buffer. Chosen to cover the standard
+/// Default size of the Yul scratch buffer. Chosen to cover the standard
 /// `0x40` free-memory-pointer slot (64–95) plus a 32-byte return slot at
 /// 0–31 plus some scratch space. Yul blocks that mstore above this bound
 /// will trap at runtime with `MEMCPY: range out of bounds`.
@@ -107,6 +106,7 @@ pub(crate) const YUL_MEMORY_BYTES: u64 = 256;
 /// memory buffer (lazily allocated on first mstore/mload) and a map of yul
 /// variable names to NeoVM local slots.
 pub(crate) struct YulLoweringState {
+    linear: bool,
     memory_local: Option<usize>,
     yul_locals: std::collections::HashMap<String, usize>,
 }
@@ -114,6 +114,7 @@ pub(crate) struct YulLoweringState {
 impl YulLoweringState {
     pub(crate) fn new() -> Self {
         Self {
+            linear: false,
             memory_local: None,
             yul_locals: std::collections::HashMap::new(),
         }
@@ -186,6 +187,7 @@ pub(crate) use dispatch::*;
 mod forwarded;
 mod forwarded_dynamic;
 pub(crate) use forwarded::forward_solidity;
+mod linear;
 mod modexp;
 mod opcodes;
 mod selector_call;

@@ -3,16 +3,20 @@ use super::*;
 impl ExecutionContext {
     pub(crate) fn pop_usize(&mut self, opname: &str) -> Result<usize, RuntimeError> {
         let item = self.pop_stack()?;
-        let as_usize = match item {
-            StackItem::Integer(i) if i >= 0 => i as usize,
-            StackItem::UnsignedInteger(u) => u as usize,
-            _ => {
-                return Err(RuntimeError::ExecutionError {
-                    message: format!("{opname}: expected non-negative integer"),
-                })
-            }
-        };
-        Ok(as_usize)
+        // A Yul MLOAD can leave a full-width integer on the stack even
+        // for a small offset. Decode it as signed LE and reject overflow
+        // instead of truncating a large offset to its low machine word.
+        match &item {
+            StackItem::Integer(i) => usize::try_from(*i).ok(),
+            StackItem::UnsignedInteger(u) => usize::try_from(*u).ok(),
+            StackItem::ByteArray { data, .. } if data.borrow().len() <= 32 => self
+                .coerce_item_to_bigint(&item)
+                .and_then(|n| usize::try_from(n).ok()),
+            _ => None,
+        }
+        .ok_or_else(|| RuntimeError::ExecutionError {
+            message: format!("{opname}: expected non-negative integer"),
+        })
     }
 
     pub(crate) fn clear_stack(&mut self) {
