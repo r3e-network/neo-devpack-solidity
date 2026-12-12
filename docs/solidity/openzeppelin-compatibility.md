@@ -9,8 +9,8 @@ must have an ABI method list with offsets inside the script.
 
 | OpenZeppelin | v0.32.1 | v0.33.0 | Current | Skipped assembly in v0.33.0 | Skipped assembly now | Runtime trap now |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 5.4.0 | 240 / 291 | 291 / 291 | 291 / 291 | 101 | 29 | 0 |
-| 5.6.1 | 244 / 312 | 312 / 312 | 312 / 312 | 141 | 49 | 0 |
+| 5.4.0 | 240 / 291 | 291 / 291 | 291 / 291 | 101 | 20 | 0 |
+| 5.6.1 | 244 / 312 | 312 / 312 | 312 / 312 | 141 | 44 | 0 |
 
 Counts include libraries, interfaces, and abstract contracts. Each warning
 column counts entry files with at least one matching diagnostic anywhere in
@@ -44,6 +44,16 @@ Check the actual execution paths of a port before relying on its behavior.
   interface reference, low-level calls use that declaration's return type.
   A local method with the same name and arity can have a different return
   type. The compiler preserves this information for a saved payload too.
+- For unambiguous interface methods with static `address`, `uint256`
+  and `bool` arguments, saving an `abi.encodeCall` or qualified
+  `abi.encodeWithSelector` payload preserves the selector and ABI words.
+  The compiler evaluates arguments once, including when the payload is
+  also used for a named Neo call.
+- Interface handles support `using SafeERC20 for IERC20`. The compiler
+  recognizes the forwarded bytes used by 5.4.0 and the scratch memory
+  layout used by 5.6.1. Both paths emit a zero-value call to the declared
+  method using Neo's full call flags. A void response has zero return
+  bytes. A Boolean false response has one zero word.
 - The compiler recognizes the typed read-only call frames used by
   `SignatureChecker` for ERC-1271, `ERC165Checker` and `AuthorityUtils`.
   It emits `System.Contract.Call` with read-only flags and the resolved
@@ -175,12 +185,14 @@ node scripts/check_openzeppelin_evm.mjs target/evm target/compat/node_modules ta
 
 This compiles the cases listed in `tests/fixtures/solidity_compat/evm_cases.json`
 with solc and runs each `run()` method in a fresh EthereumJS EVM. These cases
-have no constructor and start with empty storage. The Neo Express tests
-read the same expected return values. The EVM runner installs each
-contract's runtime code at its address to support self-calls, then runs
-a separate client against the signature probe. Trace256 and the calldata
-variant of ERC-1271 run only when their declarations are present in the
-installed package.
+start with empty storage on the EVM and do not depend on constructor
+state. For example, the ERC20 fixture does not read the token name or
+symbol. The Neo Express tests deploy the contracts and read the same
+expected return values. The EVM runner installs each contract's runtime
+code at its address to support self-calls. It also runs separate clients
+against the signature probe and the ERC20 token. Trace256 and the
+calldata variant of ERC-1271 run only when their declarations are
+present in the installed package.
 
 ## Modular exponentiation benchmark
 
@@ -217,6 +229,8 @@ operations within individual invocations on temporary Neo Express chains.
 | --- | --- |
 | Math and ERC1155 metadata | Average, ceiling division, maximum, initial balance and constructor URI |
 | ERC20 | Mint, transfer, burn, supply, balances and allowance spending |
+| TokenClient | Independently deployed ERC20, two transfers, force approval, increased and decreased allowance and balance read-back |
+| TokenProbe and VoidToken | Transfer, delegated transfer, false and reverted calls, reset before reapproval and a token with no return value |
 | ERC20TemporaryApproval | Independent spenders and spending temporary credit before ordinary credit |
 | ERC721EnumerableUpgradeable | Ownership, transfer, burn, per-owner and global indexes |
 | ERC1155 | Mint, transfer and burn to ordinary addresses |
@@ -277,6 +291,14 @@ selector, payload layout and result type must be identifiable. The
 uses the Neo invocation budget. The signature fixtures check contract
 responses, not the EOA recovery path. Raw calldata addresses unrelated to
 a typed byte slice and unrestricted delegate calls remain unsupported.
+
+The writable Yul adapters target deployed contracts with ERC20-style
+methods. They require a declared Boolean result and one to three
+`address` or `uint256` arguments. The forwarded bytes path rejects
+unknown selectors, wrong lengths and nonzero address padding. A
+two-argument ERC20 transfer cannot directly invoke a four-argument
+NEP-17 transfer. The compiler does not supply NEP-17 witness checks or
+payment callbacks for these calls.
 
 The tests do not cover ERC1155 receiver callbacks, upgrade transactions,
 or every imported method. ERC1155 has no direct Neo token standard equivalent.

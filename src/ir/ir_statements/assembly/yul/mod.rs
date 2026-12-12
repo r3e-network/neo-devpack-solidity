@@ -65,7 +65,9 @@ pub(crate) fn lower_yul_block(
     }
 
     let mut body = block.statements.as_slice();
-    if let Some(rest) = static_call::prefix(body, &mut state, ctx, instructions) {
+    if let Some(rest) = word_call::prefix(body, &mut state, ctx, instructions) {
+        body = rest;
+    } else if let Some(rest) = static_call::prefix(body, &mut state, ctx, instructions) {
         body = rest;
     }
     for stmt in body {
@@ -182,4 +184,5 @@ mod modexp;
 mod opcodes;
 mod selector_call;
 mod static_call;
+mod word_call;
 pub(crate) use opcodes::*;

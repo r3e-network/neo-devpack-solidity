@@ -222,7 +222,38 @@ pub(crate) fn try_lower_member_call(
             })
             && ctx.function_names.contains(&member.name)
             && ctx.neo_function_name(&member.name, args.len()).is_some();
-        let is_external_target = !chained_call_binds_to_using_library
+        // An interface-typed variable may have using-for extensions. Only
+        // prefer a merged extension when the interface has no such member.
+        let interface_extension = ctx.contract_instance(inner).is_some_and(|owner| {
+            ctx.type_method_selectors(owner, &member.name).is_none()
+                && ctx.using_target_types.iter().any(|t| {
+                    t.as_deref().is_none_or(|ty| {
+                        using_target_matches_signature(ty, &owner.to_ascii_lowercase())
+                            || ty == "address"
+                    })
+                })
+                && ctx.receiver_matches_function_overload(
+                    &member.name,
+                    args.len() + 1,
+                    &ValueType::Address,
+                )
+                && ctx
+                    .neo_function_name(&member.name, args.len() + 1)
+                    .is_some()
+                && ctx.using_libraries.iter().any(|lib| {
+                    let library = lib.rsplit('.').next().unwrap_or(lib);
+                    let key = (library.to_owned(), member.name.clone(), args.len() + 1);
+                    ctx.selector_registry
+                        .library_signatures
+                        .get(&key)
+                        .and_then(Option::as_ref)
+                        .and_then(|sig| sig.split_once('('))
+                        .and_then(|(_, params)| params.split([',', ')']).next())
+                        .is_some_and(|first| using_target_matches_signature(first, owner))
+                })
+        });
+        let is_external_target = !interface_extension
+            && !chained_call_binds_to_using_library
             && !merged_static_library_call
             && (matches!(
                 infer_type_from_expression(inner.as_ref(), ctx),
@@ -483,7 +514,7 @@ pub(crate) fn try_lower_member_call(
                 }
 
                 if let Some(receiver_type) = receiver_type.as_ref() {
-                    if !ctx.using_target_allows_receiver(receiver_type) {
+                    if !interface_extension && !ctx.using_target_allows_receiver(receiver_type) {
                         ctx.record_error_with_suggestion(
                             format!(
                                 "member-style call '{}(...)' is not available for receiver type '{receiver_type:?}' under the current `using` directives",

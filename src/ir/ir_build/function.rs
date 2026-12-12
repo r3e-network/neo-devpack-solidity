@@ -23,6 +23,7 @@ impl Function {
         function_overloads: &FunctionOverloadTable,
         function_first_param_types: &HashMap<(String, usize), Vec<ValueType>>,
         function_return_types: &HashMap<(String, usize), ValueType>,
+        using_libraries: &[String],
         using_target_types: &[Option<String>],
         using_function_list_targets: &HashMap<String, Vec<Option<String>>>,
         using_function_list_scope_targets: &[Option<String>],
@@ -92,6 +93,14 @@ impl Function {
             storage_pointer_returning_fns,
             using_operator_bindings,
         );
+
+        ctx.using_libraries = using_libraries;
+        for (index, param) in metadata.parameters.iter().enumerate() {
+            let ty = param.ty.rsplit('.').next().unwrap_or(&param.ty);
+            if ctx.is_contract_type_name(ty) {
+                ctx.param_contracts.insert(index, ty.to_string());
+            }
+        }
 
         // Hand-written assembly may consume the sole unnamed uint256[N]
         // memory parameter directly from the first decoded words at 0x80.

@@ -110,7 +110,7 @@ pub(super) fn encoded(
     }
     let capacity = [0, 32, 64].into_iter().find(|n| number(size, *n))? as usize;
     let slot = ctx.resolve_local(data)?;
-    let (name, output) = ctx.call_data_locals.get(&slot)?.clone();
+    let (slot, name, output) = ctx.call_data_locals.get(&slot)?.clone();
     let ty = output?;
     if !matches!(
         ty,
@@ -147,7 +147,6 @@ fn emit(
 ) -> Option<()> {
     let caught = ctx.next_label();
     let end = ctx.next_label();
-    let data = ctx.returndata_slot();
     let ok = ctx.allocate_local(format!("#static_ok_{end}"), None);
     out.extend([
         Instruction::Try {
@@ -185,6 +184,23 @@ fn emit(
     } else {
         emit_abi_encode_single_stack_value_for_type(&ty, ctx, out)?;
     }
+    finish(caught, end, ok, capacity, state, ctx, out);
+    Some(())
+}
+
+/// Complete a typed CALL or STATICCALL with the encoded return bytes on
+/// the stack. Retain the complete response even when the caller requested
+/// only a prefix in scratch memory.
+pub(super) fn finish(
+    caught: usize,
+    end: usize,
+    ok: usize,
+    capacity: usize,
+    state: &mut YulLoweringState,
+    ctx: &mut LoweringContext,
+    out: &mut Vec<Instruction>,
+) {
+    let data = ctx.returndata_slot();
     out.extend([
         StoreLocal(data),
         PushLiteral(LiteralValue::Boolean(true)),
@@ -220,5 +236,4 @@ fn emit(
         ]);
     }
     out.push(LoadLocal(ok));
-    Some(())
 }

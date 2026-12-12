@@ -89,6 +89,7 @@ pub(crate) fn lower_yul_function_call_as_expression(
 ) -> bool {
     let name = call.id.name.as_str();
     match name {
+        "call" => word_call::encoded(&call.arguments, state, ctx, instructions).is_some(),
         "staticcall" => static_call::encoded(&call.arguments, state, ctx, instructions).is_some(),
         "calldataload" => {
             let [addr] = call.arguments.as_slice() else {

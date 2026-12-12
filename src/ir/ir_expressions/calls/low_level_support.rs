@@ -310,13 +310,19 @@ pub(crate) fn low_level_output(
         _ => None,
     };
     if let Some(Expression::MemberAccess(_, owner, _)) = payload {
-        if is_contract_type_reference(owner, ctx) {
-            let name = match owner.as_ref() {
-                Expression::Variable(id) | Expression::MemberAccess(_, _, id) => &id.name,
-                _ => return None,
+        if is_contract_type_reference(owner, ctx) || ctx.contract_instance(owner).is_some() {
+            let name = if let Some(instance) = ctx.contract_instance(owner) {
+                instance.to_owned()
+            } else {
+                match owner.as_ref() {
+                    Expression::Variable(id) | Expression::MemberAccess(_, _, id) => {
+                        id.name.clone()
+                    }
+                    _ => return None,
+                }
             };
             let mut outputs = ctx
-                .type_method_selectors(name, method)?
+                .type_method_selectors(&name, method)?
                 .iter()
                 .filter_map(|selector| {
                     ctx.selector_registry
@@ -348,8 +354,7 @@ pub(crate) fn resolve_call_data_local(
         }
         Expression::Variable(identifier) => {
             let slot = ctx.resolve_local(&identifier.name)?;
-            let (method, output) = ctx.call_data_locals.get(&slot)?.clone();
-            Some((slot, method, output))
+            ctx.call_data_locals.get(&slot).cloned()
         }
         _ => None,
     }

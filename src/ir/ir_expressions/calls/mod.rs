@@ -4,6 +4,8 @@ mod storage_array;
 pub(crate) use storage_array::*;
 mod value_transfer;
 pub(crate) use value_transfer::*;
+mod saved_payload;
+pub(crate) use saved_payload::*;
 mod low_level_support;
 pub(crate) use low_level_support::*;
 mod low_level;

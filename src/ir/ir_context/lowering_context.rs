@@ -191,12 +191,17 @@ pub(crate) struct LoweringContext<'a> {
     pub(crate) local_types: HashMap<usize, ValueType>,
     pub(crate) scope_stack: Vec<Vec<String>>,
     pub(crate) storage_aliases: HashMap<String, StorageReference>,
-    pub(crate) call_data_locals: HashMap<usize, (String, Option<ValueType>)>,
+    pub(crate) call_data_locals: HashMap<usize, (usize, String, Option<ValueType>)>,
     /// Latest low-level return bytes, shared across nested Solidity scopes.
     pub(crate) returndata: Option<usize>,
     /// A selector alone does not identify the return type. Keep the
     /// declared interface for bytes4 locals initialized by T.f.selector.
     pub(crate) selector_owners: HashMap<usize, String>,
+    // The NeoVM representation of all contract types is Hash160. Retain
+    // the source declaration to resolve instance selectors and extensions.
+    pub(crate) using_libraries: &'a [String],
+    pub(crate) param_contracts: HashMap<usize, String>,
+    pub(crate) local_contracts: HashMap<usize, String>,
     /// An unnamed, fixed-length word array decoded at the start of memory.
     pub(crate) yul_input_words: usize,
     /// Local pointer slot -> captured Solidity bytes/string buffer. The
@@ -336,6 +341,9 @@ impl<'a> LoweringContext<'a> {
             call_data_locals: HashMap::new(),
             returndata: None,
             selector_owners: HashMap::new(),
+            using_libraries: &[],
+            param_contracts: HashMap::new(),
+            local_contracts: HashMap::new(),
             yul_input_words: 0,
             yul_buffer_pointers: HashMap::new(),
             local_count: 0,
@@ -589,19 +597,25 @@ impl<'a> LoweringContext<'a> {
         slot
     }
 
-    pub(crate) fn set_call_data_local(
-        &mut self,
-        local_index: usize,
-        method: String,
-        payload: &Expression,
-        arity: usize,
-    ) {
-        let output = low_level_output(payload, &method, arity, self);
-        self.call_data_locals.insert(local_index, (method, output));
-    }
-
     pub(crate) fn clear_call_data_local(&mut self, local_index: usize) {
         self.call_data_locals.remove(&local_index);
+    }
+
+    pub(crate) fn contract_instance(&self, expr: &Expression) -> Option<&str> {
+        let Expression::Variable(id) = expr else {
+            return None;
+        };
+        if let Some(slot) = self.resolve_local(&id.name) {
+            return self.local_contracts.get(&slot).map(String::as_str);
+        }
+        if let Some(slot) = self.param_index_map.get(&id.name) {
+            return self.param_contracts.get(slot).map(String::as_str);
+        }
+        let state = self
+            .state_variables
+            .get(*self.state_index_map.get(&id.name)?)?;
+        let name = state.ty.rsplit('.').next()?;
+        self.is_contract_type_name(name).then_some(name)
     }
 
     pub(crate) fn is_contract_type_name(&self, name: &str) -> bool {

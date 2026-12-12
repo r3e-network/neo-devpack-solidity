@@ -1,4 +1,4 @@
-// Reference outputs for the constructor-free cases in neoxp_differential.rs.
+// Reference outputs for cases that do not depend on constructor state.
 // Use a separate tool installation to keep each OpenZeppelin tree unchanged.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -29,10 +29,8 @@ for (const root of roots) {
   const names = Object.keys(cases).filter((name) =>
     (name !== "WideHistory" || wide) && (name !== "SignatureCalldata" || calldata));
   assert(names.length > 0);
-  const sources = {
-    "SignatureClient.sol": { content: read(join(fixtures, "SignatureClient.sol")) },
-  };
-  for (const name of names) {
+  const sources = {};
+  for (const name of [...names, "SignatureClient", "TokenClient"]) {
     const file = name + ".sol";
     sources[file] = { content: read(join(fixtures, file)) };
   }
@@ -69,8 +67,9 @@ for (const root of roots) {
     const value = BigInt("0x" + Buffer.from(result.returnValue).toString("hex"));
     assert.equal(value, BigInt(cases[name]), label);
     console.log(label, value.toString());
-    if (name === "SignatureProbe") {
-      const client = output.contracts["SignatureClient.sol"].SignatureClient.evm;
+    if (name === "SignatureProbe" || name === "Coins") {
+      const [caller, expected] = name === "Coins" ? ["TokenClient", 2309n] : ["SignatureClient", 1271n];
+      const client = output.contracts[caller + ".sol"][caller].evm;
       const from = createAddressFromString("0x2222222222222222222222222222222222222222");
       const peer = await evm.runCode({
         to: from,
@@ -80,8 +79,8 @@ for (const root of roots) {
       });
       assert.ifError(peer.exceptionError);
       assert.equal(peer.returnValue.length, 32);
-      assert.equal(BigInt("0x" + Buffer.from(peer.returnValue).toString("hex")), 1271n);
-      console.log(version, "SignatureClient", "1271");
+      assert.equal(BigInt("0x" + Buffer.from(peer.returnValue).toString("hex")), expected, caller);
+      console.log(version, caller, expected.toString());
     }
   }
 }

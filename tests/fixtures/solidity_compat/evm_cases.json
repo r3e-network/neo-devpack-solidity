@@ -4,6 +4,7 @@
   "BytePowers": 3324,
   "CalldataWords": 25435,
   "CallResults": 3286,
+  "Coins": 5,
   "History": 2631,
   "InterfaceProbe": 165,
   "MaxBytePowers": 1024,
@@ -13,5 +14,7 @@
   "ShortText": 3206,
   "SignatureCalldata": 100,
   "SignatureProbe": 100,
+  "TokenProbe": 2381,
+  "VoidToken": 13,
   "WideHistory": 1752
 }

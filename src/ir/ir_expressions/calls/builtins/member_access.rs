@@ -66,7 +66,7 @@ pub(crate) fn try_lower_member_builtin(
                     {
                         Some(type_id.name.clone())
                     }
-                    _ => None,
+                    _ => ctx.contract_instance(target_inner).map(str::to_owned),
                 };
 
                 let resolved = type_name

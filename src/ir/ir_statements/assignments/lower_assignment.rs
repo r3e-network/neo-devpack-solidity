@@ -478,37 +478,7 @@ pub(crate) fn lower_assignment(
         if let Some(index) = ctx.resolve_local(&identifier.name) {
             match parse_low_level_call_data(rhs, ctx) {
                 Ok(Some((method_name, encode_args))) => {
-                    let mut lowered = true;
-                    for arg in &encode_args {
-                        if !lower_expression(arg, ctx, instructions) {
-                            lowered = false;
-                        }
-                    }
-
-                    if lowered {
-                        if encode_args.is_empty() {
-                            instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
-                                BigInt::zero(),
-                            )));
-                            instructions.push(Instruction::NewArray {
-                                element_type: ValueType::Any,
-                            });
-                            instructions.push(Instruction::CallBuiltin {
-                                builtin: BuiltinCall::NativeCall {
-                                    contract: NativeContract::StdLib,
-                                    method: "serialize".to_string(),
-                                },
-                                arg_count: 1,
-                            });
-                        } else {
-                            instructions.push(Instruction::CallBuiltin {
-                                builtin: BuiltinCall::AbiEncode,
-                                arg_count: encode_args.len(),
-                            });
-                        }
-                        instructions.push(Instruction::StoreLocal(index));
-                        ctx.set_call_data_local(index, method_name, rhs, encode_args.len());
-                    }
+                    bind_call_data(index, method_name, rhs, &encode_args, ctx, instructions);
                 }
                 Ok(None) => {
                     // Wave-#28: same-contract dynamic-return path. See
@@ -586,37 +556,7 @@ pub(crate) fn lower_assignment(
         let index = ctx.ensure_local(&identifier.name);
         match parse_low_level_call_data(rhs, ctx) {
             Ok(Some((method_name, encode_args))) => {
-                let mut lowered = true;
-                for arg in &encode_args {
-                    if !lower_expression(arg, ctx, instructions) {
-                        lowered = false;
-                    }
-                }
-
-                if lowered {
-                    if encode_args.is_empty() {
-                        instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
-                            BigInt::zero(),
-                        )));
-                        instructions.push(Instruction::NewArray {
-                            element_type: ValueType::Any,
-                        });
-                        instructions.push(Instruction::CallBuiltin {
-                            builtin: BuiltinCall::NativeCall {
-                                contract: NativeContract::StdLib,
-                                method: "serialize".to_string(),
-                            },
-                            arg_count: 1,
-                        });
-                    } else {
-                        instructions.push(Instruction::CallBuiltin {
-                            builtin: BuiltinCall::AbiEncode,
-                            arg_count: encode_args.len(),
-                        });
-                    }
-                    instructions.push(Instruction::StoreLocal(index));
-                    ctx.set_call_data_local(index, method_name, rhs, encode_args.len());
-                }
+                bind_call_data(index, method_name, rhs, &encode_args, ctx, instructions);
             }
             Ok(None) => {
                 if lower_expression(rhs, ctx, instructions) {

@@ -468,6 +468,7 @@ impl Module {
                 &function_overloads,
                 &function_first_param_types,
                 &function_return_types,
+                &metadata.using_for_libraries,
                 &using_target_types,
                 &using_function_list_targets,
                 &using_function_list_scope_targets,

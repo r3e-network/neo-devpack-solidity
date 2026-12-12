@@ -621,17 +621,27 @@ contract Items is ERC1155 {
         }
         let source = fs::read_to_string(fixtures.join(format!("{name}.sol"))).unwrap();
         compile(&name, &source);
-        let mut chain = NeoxpEnv::deploy(&work.path().join(format!("{name}.nef")));
+        let artifact = if name == "Coins" {
+            "Coins-Coins"
+        } else {
+            &name
+        };
+        let mut chain = NeoxpEnv::deploy(&work.path().join(format!("{artifact}.nef")));
         assert_eq!(chain.invoke("run", &[]), BigUint::from(expected), "{name}");
-        if name == "SignatureProbe" {
-            let caller = include_str!("fixtures/solidity_compat/SignatureClient.sol").replace(
+        let (client, result) = match name.as_str() {
+            "SignatureProbe" => ("SignatureClient", 1271u32),
+            "Coins" => ("TokenClient", 2309u32),
+            _ => continue,
+        };
+        let caller = fs::read_to_string(fixtures.join(format!("{client}.sol")))
+            .unwrap()
+            .replace(
                 "0x1111111111111111111111111111111111111111",
                 &chain.contract_hash,
             );
-            compile("SignatureClient", &caller);
-            chain.deploy_peer(&work.path().join("SignatureClient.nef"));
-            assert_eq!(chain.invoke("run", &[]), BigUint::from(1271u32));
-        }
+        compile(client, &caller);
+        chain.deploy_peer(&work.path().join(format!("{client}.nef")));
+        assert_eq!(chain.invoke("run", &[]), BigUint::from(result), "{client}");
     }
     for (name, source, artifact, expected) in [
         (
@@ -645,12 +655,6 @@ contract Items is ERC1155 {
             include_str!("fixtures/solidity_compat/Temporary.sol"),
             "Temporary-Temporary.nef",
             6u64,
-        ),
-        (
-            "Coins",
-            include_str!("fixtures/solidity_compat/Coins.sol"),
-            "Coins-Coins.nef",
-            5u64,
         ),
         (
             "Cards",

@@ -64,6 +64,12 @@ pub(crate) fn lower_variable_definition_statement(
 
             let slot = ctx.allocate_local(ident.name.clone(), inferred_type.clone());
 
+            if let Expression::Variable(id) | Expression::MemberAccess(_, _, id) = &decl.ty {
+                if ctx.is_contract_type_name(&id.name) {
+                    ctx.local_contracts.insert(slot, id.name.clone());
+                }
+            }
+
             // An internal function-pointer local (`function (…) internal … f`)
             // must dispatch through CALLA like an fp PARAMETER does — otherwise
             // a later `f(args)` hits the silent compatibility fallback that
@@ -99,44 +105,14 @@ pub(crate) fn lower_variable_definition_statement(
                 } else {
                     match parse_low_level_call_data(initializer, ctx) {
                         Ok(Some((method_name, encode_args))) => {
-                            // Support `bytes data = abi.encodeWithSignature/encodeWithSelector(...)`
-                            // for subsequent `address.call(data)` lowering.
-                            let mut lowered = true;
-                            for arg in &encode_args {
-                                if !lower_expression(arg, ctx, instructions) {
-                                    lowered = false;
-                                }
-                            }
-
-                            if lowered {
-                                if encode_args.is_empty() {
-                                    instructions.push(Instruction::PushLiteral(
-                                        LiteralValue::Integer(BigInt::zero()),
-                                    ));
-                                    instructions.push(Instruction::NewArray {
-                                        element_type: ValueType::Any,
-                                    });
-                                    instructions.push(Instruction::CallBuiltin {
-                                        builtin: BuiltinCall::NativeCall {
-                                            contract: NativeContract::StdLib,
-                                            method: "serialize".to_string(),
-                                        },
-                                        arg_count: 1,
-                                    });
-                                } else {
-                                    instructions.push(Instruction::CallBuiltin {
-                                        builtin: BuiltinCall::AbiEncode,
-                                        arg_count: encode_args.len(),
-                                    });
-                                }
-                                instructions.push(Instruction::StoreLocal(slot));
-                                ctx.set_call_data_local(
-                                    slot,
-                                    method_name,
-                                    initializer,
-                                    encode_args.len(),
-                                );
-                            }
+                            bind_call_data(
+                                slot,
+                                method_name,
+                                initializer,
+                                &encode_args,
+                                ctx,
+                                instructions,
+                            );
                         }
                         Ok(None) => {
                             if try_copy_storage_array(initializer, slot, ctx, instructions) {

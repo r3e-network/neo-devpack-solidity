@@ -824,3 +824,116 @@ fn qualified_library_calls_keep_their_own_overload_and_value_type() {
         58,
     );
 }
+
+#[test]
+fn saved_interface_payload_preserves_abi_bytes_and_evaluates_arguments_once() {
+    let source = r#"
+        pragma solidity ^0.8.24;
+        interface IToken { function approve(address who, uint amount) external returns(bool); }
+        contract C {
+            uint n;
+            function next() internal returns(uint) { ++n; return 9; }
+            function make(IToken token) internal returns(bytes memory) {
+                bytes memory data = abi.encodeCall(token.approve, (address(0x1234), next()));
+                return data;
+            }
+            function run() external returns(uint) {
+                bytes memory data = make(IToken(address(this)));
+                require(data.length == 68);
+                require(keccak256(data) == keccak256(hex"095ea7b300000000000000000000000000000000000000000000000000000000000012340000000000000000000000000000000000000000000000000000000000000009"));
+                return n;
+            }
+        }"#;
+    check_run(
+        &source.replace(
+            "bytes memory data = abi.encodeCall",
+            "bytes memory data; data = abi.encodeCall",
+        ),
+        1,
+    );
+    check_run(source, 1);
+    check_run(
+        &source.replace(
+            "encodeCall(token.approve, (address(0x1234), next()))",
+            "encodeWithSelector(IToken.approve.selector, address(0x1234), next())",
+        ),
+        1,
+    );
+}
+
+#[test]
+fn yul_call_checks_frame_and_interface_before_lowering() {
+    let src = r#"
+        pragma solidity ^0.8.24;
+        interface Token { function pay(address to, uint value) external returns(bool); }
+        contract C {
+            function send(Token token, address to, uint value) external returns(bool ok) {
+                bytes4 id = Token.pay.selector;
+                assembly {
+                    let p := mload(64)
+                    mstore(0, id)
+                    mstore(4, and(to, shr(96, not(0))))
+                    mstore(36, value)
+                    ok := call(gas(), token, 0, 0, 68, 0, 32)
+                    mstore(64, p)
+                }
+            }
+        }"#;
+    let check = |source: &str, supported: bool| {
+        let built = compile_contracts(source, false, 2).unwrap();
+        let c = built.iter().find(|a| a.metadata.name == "C").unwrap();
+        assert_eq!(
+            c.warnings
+                .iter()
+                .any(|w| w.message.contains("compiled as no-op")),
+            !supported,
+            "{source}"
+        );
+        assert_eq!(
+            c.manifest["permissions"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|p| p["methods"] == serde_json::json!(["pay"])),
+            supported
+        );
+    };
+    check(src, true);
+    for (from, to) in [
+        ("token, 0, 0", "token, 1, 0"),
+        ("68, 0, 32", "67, 0, 32"),
+        ("shr(96,", "shr(95,"),
+        ("mstore(36,", "mstore(38,"),
+        ("Token token", "address token"),
+        ("returns(bool);", "returns(uint);"),
+    ] {
+        check(&src.replace(from, to), false);
+    }
+}
+
+#[test]
+fn forwarded_call_rejects_invalid_abi_frames_before_dispatch() {
+    check_run(
+        r#"
+        pragma solidity ^0.8.24;
+        interface IToken { function transfer(address who, uint amount) external returns(bool); }
+        contract C {
+            function forward(IToken token, bytes memory data) internal returns (bool ok) {
+                assembly {
+                    ok := call(gas(), token, 0, add(data, 32), mload(data), 0, 32)
+                }
+            }
+            function run() external returns(uint) {
+                IToken token = IToken(address(this));
+                require(!forward(token, hex"01"));
+                require(!forward(token, hex"ffffffff"));
+                require(!forward(token, hex"a9059cbb00"));
+                // The high address padding is nonzero. No partially decoded
+                // arguments may be left on the stack when this fails.
+                require(!forward(token, hex"a9059cbbff000000000000000000000000000000000000000000000000000000000012340000000000000000000000000000000000000000000000000000000000000003"));
+                return 19;
+            }
+        }"#,
+        19,
+    );
+}
