@@ -625,6 +625,18 @@ impl<'a> LoweringContext<'a> {
     // Keep address-backed user-defined types distinct from interface
     // instances. Both may be library receivers, only the latter own an ABI.
     pub(crate) fn address_owner(&self, expr: &Expression) -> Option<&str> {
+        if let Expression::MemberAccess(_, base, field) = expr {
+            let ValueType::Struct { name, .. } = infer_type_from_expression(base, self)? else {
+                return None;
+            };
+            let ty = self
+                .selector_registry
+                .field_types
+                .get(&(name, field.name.clone()))?
+                .as_deref()?;
+            let owner = ty.rsplit('.').next()?;
+            return self.is_address_owner(owner).then_some(owner);
+        }
         let Expression::Variable(id) = expr else {
             return None;
         };

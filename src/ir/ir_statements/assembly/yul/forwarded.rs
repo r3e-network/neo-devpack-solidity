@@ -27,10 +27,15 @@ pub(super) fn returned_bytes(
     ctx: &LoweringContext,
     out: &mut Vec<Instruction>,
 ) -> Option<()> {
-    let [Stmt::Assign(_, dst, init), length, Stmt::FunctionCall(copy), update] =
-        block.statements.as_slice()
-    else {
+    let [Stmt::Assign(_, dst, init), rest @ ..] = block.statements.as_slice() else {
         return None;
+    };
+    let (length, copy, update) = match rest {
+        [length, Stmt::FunctionCall(copy), update] if copy.id.name == "returndatacopy" => {
+            (length, copy, update)
+        }
+        [update, length, Stmt::FunctionCall(copy)] => (length, copy, update),
+        _ => return None,
     };
     let [result] = dst.as_slice() else {
         return None;
@@ -48,8 +53,24 @@ pub(super) fn returned_bytes(
     let [base, delta] = args(after, "add")? else {
         return None;
     };
-    let [header, bytes] = args(delta, "add")? else {
-        return None;
+    let bytes = match args(delta, "add") {
+        Some([header, bytes]) if number(header, 32) => bytes,
+        _ => {
+            // roundUp32(32 + returndatasize())
+            let [rounded, mask] = args(delta, "and")? else {
+                return None;
+            };
+            let [bytes, padding] = args(rounded, "add")? else {
+                return None;
+            };
+            let [low] = args(mask, "not")? else {
+                return None;
+            };
+            if !number(padding, 63) || !number(low, 31) {
+                return None;
+            }
+            bytes
+        }
     };
     if !matches!(
         ctx.local_type(slot)?,
@@ -61,7 +82,6 @@ pub(super) fn returned_bytes(
         || !number(from, 0)
         || !number(pointer, 64)
         || variable(base)? != result
-        || !number(header, 32)
         || [size, count, bytes]
             .iter()
             .any(|e| !args(e, "returndatasize").is_some_and(<[_]>::is_empty))
@@ -204,22 +224,7 @@ fn forward(
         .iter()
         .filter_map(|(key, method)| {
             let decl = method.as_ref()?;
-            if !decl.inputs.iter().all(|s| forwarded_type(s).is_some()) {
-                return None;
-            }
-            if let Some(ty) = &decl.output {
-                if !matches!(
-                    ValueType::from_neotype(ty),
-                    ValueType::Boolean
-                        | ValueType::Integer { .. }
-                        | ValueType::Address
-                        | ValueType::ByteArray { .. }
-                        | ValueType::String
-                ) {
-                    return None;
-                }
-            }
-            Some((*key, decl.clone()))
+            supported(decl).then(|| (*key, decl.clone()))
         })
         .collect();
     if methods.is_empty() {
@@ -244,6 +249,20 @@ fn forward(
         );
     }
     dispatch(frame, LoadParameter(data), methods, state, ctx, out)
+}
+
+pub(super) fn supported(decl: &ExternalMethod) -> bool {
+    decl.inputs.iter().all(|s| forwarded_type(s).is_some())
+        && decl.output.as_ref().is_none_or(|ty| {
+            matches!(
+                ValueType::from_neotype(ty),
+                ValueType::Boolean
+                    | ValueType::Integer { .. }
+                    | ValueType::Address
+                    | ValueType::ByteArray { .. }
+                    | ValueType::String
+            )
+        })
 }
 
 pub(super) fn dispatch(
@@ -292,6 +311,21 @@ pub(super) fn dispatch(
             .iter()
             .map(|s| forwarded_type(s))
             .collect::<Option<Vec<_>>>()?;
+        // ABI stores the fields of static tuples inline. Validate the flat
+        // head first, then build one Neo array per tuple before packing args.
+        let mut words = Vec::new();
+        let mut pack_at = Vec::new();
+        for ty in types {
+            if let ValueType::Struct { fields, .. } = ty {
+                pack_at.push(Some(fields.len()));
+                pack_at.resize(words.len() + fields.len(), None);
+                words.extend(fields.into_iter().map(|f| f.ty));
+            } else {
+                words.push(ty);
+                pack_at.push(None);
+            }
+        }
+        let types = words;
         let slots = super::forwarded_dynamic::decode(&data, &types, failed, ctx, out);
         // Validate every word before pushing any arguments. A rejected
         // frame must leave no partially decoded values on the stack.
@@ -299,6 +333,30 @@ pub(super) fn dispatch(
             let start = 4 + i * 32;
             let (pos, pad) = match *ty {
                 ValueType::Address => (start, 12),
+                ValueType::Integer { signed: true, bits } if bits < 256 => {
+                    // A signed ABI word has a prefix of all zeroes or all
+                    // ones matching the first significant byte's sign bit.
+                    let pad = 32 - bits as usize / 8;
+                    out.extend([
+                        data.clone(),
+                        int(start),
+                        int(pad),
+                        Substr,
+                        Convert {
+                            target: ConvertTarget::Integer,
+                        },
+                        int(0),
+                        data.clone(),
+                        int(start + pad),
+                        Instruction::ArrayGet,
+                        int(7),
+                        BinaryOp(BinaryOperator::Shr),
+                        BinaryOp(BinaryOperator::Sub),
+                        BinaryOp(BinaryOperator::Eq),
+                        JumpIf { target: failed },
+                    ]);
+                    continue;
+                }
                 ValueType::Boolean => {
                     out.extend([
                         data.clone(),
@@ -349,27 +407,40 @@ pub(super) fn dispatch(
                         target: ConvertTarget::ByteArray,
                     },
                 ]);
-                continue;
-            }
-            let padding = if ty == ValueType::Address { 12 } else { 0 };
-            out.extend([
-                data.clone(),
-                int(start + padding),
-                int(32 - padding),
-                Substr,
-                Convert {
-                    target: ConvertTarget::Buffer,
-                },
-                Dup,
-                Instruction::ReverseItems,
-                Convert {
-                    target: match ty {
-                        ValueType::Address => ConvertTarget::ByteArray,
-                        ValueType::Boolean => ConvertTarget::Boolean,
-                        _ => ConvertTarget::Integer,
+            } else if ty == ValueType::Boolean {
+                // A Neo Buffer is truthy even if it holds only zero bytes.
+                // The final byte of a validated bool is exactly 0 or 1.
+                out.extend([
+                    data.clone(),
+                    int(start + 31),
+                    Instruction::ArrayGet,
+                    Convert {
+                        target: ConvertTarget::Boolean,
                     },
-                },
-            ]);
+                ]);
+            } else {
+                let padding = if ty == ValueType::Address { 12 } else { 0 };
+                out.extend([
+                    data.clone(),
+                    int(start + padding),
+                    int(32 - padding),
+                    Substr,
+                    Convert {
+                        target: ConvertTarget::Buffer,
+                    },
+                    Dup,
+                    Instruction::ReverseItems,
+                    Convert {
+                        target: match ty {
+                            ValueType::Address => ConvertTarget::ByteArray,
+                            _ => ConvertTarget::Integer,
+                        },
+                    },
+                ]);
+            }
+            if let Some(n) = pack_at[i] {
+                out.extend([int(n), Pack]);
+            }
         }
         out.extend([int(method.inputs.len()), Pack]);
         invoke(&frame, &method, state, ctx, out)?;

@@ -1,5 +1,67 @@
 use super::*;
 
+/// A cast or another call can also be the receiver of a merged library
+/// method. Its result uses the same convention as a direct library call.
+pub(crate) fn is_chained_extension(
+    inner: &Expression,
+    method: &str,
+    arity: usize,
+    ctx: &LoweringContext,
+) -> bool {
+    let inner_is_function_call = matches!(inner, Expression::FunctionCall(_, _, _));
+    inner_is_function_call
+        && ctx.has_using_directives()
+        && ctx.function_names.contains(method)
+        && infer_type_from_expression(inner, ctx)
+            .is_none_or(|ty| ctx.receiver_matches_function_overload(method, arity + 1, &ty))
+        && ctx.neo_function_name(method, arity + 1).is_some()
+}
+
+/// An interface extension uses the merged library body and returns Neo
+/// values directly. Keep dispatch and assignment decoding in agreement.
+pub(crate) fn is_interface_extension(
+    inner: &Expression,
+    method: &str,
+    arity: usize,
+    ctx: &LoweringContext,
+) -> bool {
+    ctx.address_owner(inner).is_some_and(|owner| {
+        // A library overload can share the name of an interface method
+        // that takes additional arguments (e.g. the callback sender).
+        let has_member = ctx
+            .type_method_selectors(owner, method)
+            .is_some_and(|selectors| {
+                selectors.iter().any(|key| {
+                    ctx.selector_registry
+                        .external_methods
+                        .get(&(owner.to_owned(), *key))
+                        .and_then(Option::as_ref)
+                        .is_none_or(|decl| decl.inputs.len() == arity)
+                })
+            });
+        !has_member
+            && ctx.using_target_types.iter().any(|t| {
+                t.as_deref().is_none_or(|ty| {
+                    using_target_matches_signature(ty, &owner.to_ascii_lowercase())
+                        || ty == "address"
+                })
+            })
+            && ctx.receiver_matches_function_overload(method, arity + 1, &ValueType::Address)
+            && ctx.neo_function_name(method, arity + 1).is_some()
+            && ctx.using_libraries.iter().any(|lib| {
+                let library = lib.rsplit('.').next().unwrap_or(lib);
+                let key = (library.to_owned(), method.to_owned(), arity + 1);
+                ctx.selector_registry
+                    .library_signatures
+                    .get(&key)
+                    .and_then(Option::as_ref)
+                    .and_then(|sig| sig.split_once('('))
+                    .and_then(|(_, params)| params.split([',', ')']).next())
+                    .is_some_and(|first| using_target_matches_signature(first, owner))
+            })
+    })
+}
+
 /// Resolve both Lib.f(x, y) and x.f(y) against the same argument list.
 /// The arity-only lookup returns the first declaration, which can select
 /// the wrong body when a library overloads on the receiver type.

@@ -331,20 +331,9 @@ pub(crate) fn lower_yul_function_call_as_statement(
         }
         "calldatacopy" => buffers::copy_calldata(&call.arguments, state, ctx, instructions),
         "keccak256" => {
-            if call.arguments.len() != 2 {
+            if !hash_memory(&call.arguments, state, ctx, instructions) {
                 return false;
             }
-            if !buffers::location(&call.arguments[0], false, state, ctx, instructions) {
-                return false;
-            }
-            if !lower_yul_expression(&call.arguments[1], state, ctx, instructions) {
-                return false;
-            }
-            instructions.push(Instruction::Substr);
-            instructions.push(Instruction::CallBuiltin {
-                builtin: BuiltinCall::Keccak256,
-                arg_count: 1,
-            });
             instructions.push(Instruction::Drop(ValueType::Any));
             true
         }
@@ -469,4 +458,48 @@ pub(crate) fn lower_yul_function_call_as_statement(
         }
         _ => false,
     }
+}
+
+/// A flat struct lives as a Neo array. Its Solidity memory representation
+/// is one ABI word per field, so hashing the whole struct needs no pointer.
+fn hash_memory(
+    args: &[solang_parser::pt::YulExpression],
+    state: &mut YulLoweringState,
+    ctx: &mut LoweringContext,
+    out: &mut Vec<Instruction>,
+) -> bool {
+    let [ptr, size] = args else { return false };
+    let structure = arrays::variable(ptr)
+        .filter(|name| !state.yul_locals.contains_key(*name) && ctx.storage_alias(name).is_none())
+        .and_then(|name| ctx.variable_type(name));
+    if let Some(ref ty @ ValueType::Struct { ref fields, .. }) = structure {
+        if fields.is_empty()
+            || !arrays::number(size, fields.len() as u64 * 32)
+            || !fields.iter().all(|f| is_static_abi_slot_value_type(&f.ty))
+            || !lower_yul_expression(ptr, state, ctx, out)
+        {
+            return false;
+        }
+        let slot = ctx.allocate_local("#hash_struct".into(), None);
+        out.push(Instruction::StoreLocal(slot));
+        if emit_abi_static_slots_from_local(slot, ty, ctx, out) != Some(fields.len()) {
+            return false;
+        }
+        out.push(Instruction::CallBuiltin {
+            builtin: BuiltinCall::BytesConcat,
+            arg_count: fields.len(),
+        });
+    } else {
+        if !buffers::location(ptr, false, state, ctx, out)
+            || !lower_yul_expression(size, state, ctx, out)
+        {
+            return false;
+        }
+        out.push(Instruction::Substr);
+    }
+    out.push(Instruction::CallBuiltin {
+        builtin: BuiltinCall::Keccak256,
+        arg_count: 1,
+    });
+    true
 }

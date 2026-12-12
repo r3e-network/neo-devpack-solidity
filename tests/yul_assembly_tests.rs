@@ -706,3 +706,125 @@ fn unrecognized_token_frames_are_not_dispatched_as_transfers() {
         assert!(skipped(&changed), "{changed}");
     }
 }
+
+#[test]
+fn mapping_assembly_and_typed_access_share_nested_signed_keys() {
+    let src = r#"pragma solidity ^0.8.24;
+    contract C {
+        mapping(uint256 => mapping(int16 => uint256)) data;
+        function f() external returns (uint256 result) {
+            mapping(int16 => uint256) storage words = data[9];
+            words[-2] = 42;
+            data[8][-2] = 90;
+            assembly {
+                mstore(0, sub(0, 2))
+                mstore(32, words.slot)
+                let p := keccak256(0, 64)
+                sstore(p, xor(sload(p), 4))
+            }
+            assembly {
+                mstore(0, sub(0, 2))
+                mstore(32, words.slot)
+                let p := keccak256(0, 64)
+                result := sload(p)
+            }
+            require(data[9][-2] == 46 && data[8][-2] == 90);
+        }
+    }"#;
+    let (ok, bytes, error) = compile_and_run(src, "f", &[]);
+    assert!(ok, "{error:?}");
+    assert_eq!(i64::from_le_bytes(bytes[..8].try_into().unwrap()), 46);
+}
+
+#[test]
+fn packed_slot_roundtrip_preserves_sign_and_next_field() {
+    let src = r#"pragma solidity ^0.8.24;
+    contract C {
+        struct Entry { int64 low; uint64 mid; int128 high; uint256 next; }
+        mapping(uint256 => Entry) data;
+        function f() external returns (uint256) {
+            Entry storage item = data[2];
+            item.next = 77;
+            assembly { sstore(item.slot, or(shl(128, sub(0, 3)), 0xffffffffffffffff)) }
+            require(item.low == -1 && item.mid == 0 && item.high == -3);
+            item.mid = 17;
+            uint256 matched;
+            assembly {
+                let expected := or(shl(128, sub(0, 3)), or(shl(64, 17), 0xffffffffffffffff))
+                matched := eq(sload(item.slot), expected)
+            }
+            return matched * 100 + item.next;
+        }
+    }"#;
+    let (ok, bytes, error) = compile_and_run(src, "f", &[]);
+    assert!(ok, "{error:?}");
+    assert_eq!(i64::from_le_bytes(bytes[..8].try_into().unwrap()), 177);
+}
+
+#[test]
+fn saved_and_inline_static_tuple_payloads_have_identical_heads_and_tails() {
+    let src = r#"pragma solidity ^0.8.24;
+    struct Pair { int24 tick; bool flag; }
+    interface I { function run(Pair calldata p, bytes calldata tail) external; }
+    contract C {
+        function f() external pure returns (uint256) {
+            Pair memory p = Pair(-3, false);
+            bytes memory saved = abi.encodeCall(I.run, (p, hex"0102"));
+            require(keccak256(saved) == keccak256(abi.encodeCall(I.run, (p, hex"0102"))));
+            require(saved[35] == 0xfd && saved[67] == 0 && saved[99] == 0x60 && saved[131] == 0x02);
+            return saved.length;
+        }
+    }"#;
+    let (ok, bytes, error) = compile_and_run(src, "f", &[]);
+    assert!(ok, "{error:?}");
+    assert_eq!(i64::from_le_bytes(bytes[..8].try_into().unwrap()), 164);
+}
+
+#[test]
+fn interface_field_uses_library_extension_when_callback_has_different_arity() {
+    let src = r#"pragma solidity ^0.8.24;
+    interface I { function notify(address sender, uint256 val) external; }
+    struct Key { I receiver; }
+    library L {
+        function notify(I self, uint256 val) internal pure returns (bytes memory) {
+            require(address(self) == address(7) && val == 43);
+            return hex"001122ff";
+        }
+    }
+    contract C {
+        using L for I;
+        function f() external pure returns (uint256) {
+            Key memory key = Key(I(address(7)));
+            bytes memory result = key.receiver.notify(43);
+            return result.length;
+        }
+    }"#;
+    let (ok, bytes, error) = compile_and_run(src, "f", &[]);
+    assert!(ok, "{error:?}");
+    assert_eq!(i64::from_le_bytes(bytes[..8].try_into().unwrap()), 4);
+}
+
+#[test]
+fn yul_struct_hash_matches_abi_and_packed_bytes_keep_leading_zeroes() {
+    let src = r#"pragma solidity ^0.8.24;
+    contract C {
+        struct Key { address target; uint24 fee; int24 spacing; }
+        bytes32 value;
+        function f() external returns (uint256 result) {
+            Key memory key = Key(address(1), 3000, -60);
+            bytes32 id;
+            assembly { id := keccak256(key, 96) }
+            require(id == keccak256(abi.encode(key.target, key.fee, key.spacing)));
+            bytes32 word;
+            assembly { word := or(shl(208, 3000), 42) }
+            value = word;
+            return unpack(value);
+        }
+        function unpack(bytes32 word) internal pure returns (uint256 result) {
+            assembly { result := add(shr(208, word), and(word, 255)) }
+        }
+    }"#;
+    let (ok, bytes, error) = compile_and_run(src, "f", &[]);
+    assert!(ok, "{error:?}");
+    assert_eq!(i64::from_le_bytes(bytes[..8].try_into().unwrap()), 3042);
+}

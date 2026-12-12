@@ -45,6 +45,19 @@ pub(crate) fn build_selector_registry(
         String,
         std::collections::HashMap<String, Vec<[u8; 4]>>,
     > = std::collections::HashMap::new();
+    let mut field_types = std::collections::HashMap::new();
+    for def in contract_map.values().flat_map(|c| &c.structs) {
+        for field in &def.fields {
+            field_types
+                .entry((def.name.clone(), field.name.clone()))
+                .and_modify(|previous: &mut Option<String>| {
+                    if previous.as_ref() != Some(&field.ty) {
+                        *previous = None;
+                    }
+                })
+                .or_insert_with(|| Some(field.ty.clone()));
+        }
+    }
     let mut external_methods = std::collections::HashMap::new();
     let mut interface_types: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut internal_library_functions = std::collections::HashMap::new();
@@ -217,6 +230,7 @@ pub(crate) fn build_selector_registry(
     }
     std::sync::Arc::new(SelectorRegistry {
         concrete_bases,
+        field_types,
         external_methods,
         internal_library_functions,
         library_scopes,

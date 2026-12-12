@@ -302,13 +302,13 @@ pub(crate) fn lower_yul_function_call_as_expression(
             if call.arguments.len() != 2 {
                 return false;
             }
-            if !lower_yul_expression(&call.arguments[1], state, ctx, instructions) {
+            if !opcodes::numeric_operand(&call.arguments[1], state, ctx, instructions) {
                 return false;
             }
             if name == "shl" && literal_shl(&call.arguments[0], instructions) {
                 return true;
             }
-            if !lower_yul_expression(&call.arguments[0], state, ctx, instructions) {
+            if !opcodes::numeric_operand(&call.arguments[0], state, ctx, instructions) {
                 return false;
             }
             // Stack: [value, shift]. EVM `shr` is a LOGICAL shift; native NeoVM
@@ -325,10 +325,10 @@ pub(crate) fn lower_yul_function_call_as_expression(
             if call.arguments.len() != 2 {
                 return false;
             }
-            if !lower_yul_expression(&call.arguments[1], state, ctx, instructions) {
+            if !opcodes::numeric_operand(&call.arguments[1], state, ctx, instructions) {
                 return false;
             }
-            if !lower_yul_expression(&call.arguments[0], state, ctx, instructions) {
+            if !opcodes::numeric_operand(&call.arguments[0], state, ctx, instructions) {
                 return false;
             }
             emit_i256_arith_shr_ir(ctx, instructions);
@@ -470,24 +470,7 @@ pub(crate) fn lower_yul_function_call_as_expression(
             )));
             true
         }
-        "keccak256" => {
-            // keccak256(ptr, size): hash the memory slice.
-            if call.arguments.len() != 2 {
-                return false;
-            }
-            if !buffers::location(&call.arguments[0], false, state, ctx, instructions) {
-                return false;
-            }
-            if !lower_yul_expression(&call.arguments[1], state, ctx, instructions) {
-                return false;
-            }
-            instructions.push(Instruction::Substr);
-            instructions.push(Instruction::CallBuiltin {
-                builtin: BuiltinCall::Keccak256,
-                arg_count: 1,
-            });
-            true
-        }
+        "keccak256" => hash_memory(&call.arguments, state, ctx, instructions),
         "sload" => slots::load(&call.arguments, state, ctx, instructions),
         // ===== Task #201 — environment / block / tx access (expression form) =====
         "number" | "timestamp" | "gaslimit" | "gasprice" | "chainid" | "coinbase"

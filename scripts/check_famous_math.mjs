@@ -11,7 +11,8 @@ const solc = requireTool("solc");
 const { createEVM } = requireTool("@ethereumjs/evm");
 const fixture = name => readFileSync(new URL("../tests/fixtures/solidity_compat/" + name, import.meta.url), "utf8");
 const { Account, createAddressFromString } = requireTool("@ethereumjs/util");
-const names = ["FieldWords", "CurrencyWords", "SafeWords", "LibraryScopes", "RouterWords", "SignedWords", "DeploymentProbe", "CheckedTransfer", "CheckedEmptyTransfer"];
+const names = ["TickWords", "HookWords", "FieldWords", "CurrencyWords", "SafeWords", "LibraryScopes", "RouterWords", "SignedWords", "DeploymentProbe", "CheckedTransfer", "CheckedEmptyTransfer"];
+const managerPath = "@uniswap/v4-core/src/PoolManager.sol";
 const input = {
   language: "Solidity",
   sources: Object.fromEntries(names.map(name => [name + ".sol", { content: fixture(name + ".sol") }])),
@@ -71,6 +72,82 @@ async function deploy(name) {
     }
   }
   return { check, size: runtime.length };
+}
+
+// Execute the upstream constructor to populate the noDelegateCall immutable.
+// Roll back price probes. Keep one initialization to test pool identity.
+async function checkPoolManager() {
+  const pool = JSON.parse(fixture("pool_init.json"));
+  const compiler = requireTool("solc826");
+  const content = readFileSync(join(cache, "node_modules", managerPath), "utf8");
+  const manager = JSON.parse(compiler.compile(JSON.stringify({
+    language: "Solidity",
+    sources: { [managerPath]: { content } },
+    settings: {
+      optimizer: { enabled: true },
+      viaIR: true,
+      remappings: ["solmate/=@uniswap/v4-core/lib/solmate/"],
+      outputSelection: { [managerPath]: { PoolManager: ["evm.bytecode.object", "evm.methodIdentifiers"] } },
+    },
+  }), { import: path => ({ contents: readFileSync(join(cache, "node_modules", path), "utf8") }) }));
+  for (const diagnostic of manager.errors ?? []) {
+    if (diagnostic.severity === "error") throw new Error(diagnostic.formattedMessage);
+  }
+  const artifact = manager.contracts[managerPath].PoolManager.evm;
+  const engine = await createEVM();
+  const to = createAddressFromString("0x2222222222222222222222222222222222222222");
+  await engine.stateManager.putAccount(to, new Account());
+  const code = Buffer.from(artifact.bytecode.object + word(7), "hex");
+  const init = await engine.runCode({ to, code, gasLimit: 100_000_000n });
+  assert.ifError(init.exceptionError);
+  await engine.stateManager.putCode(to, init.returnValue);
+  const selector = artifact.methodIdentifiers["initialize((address,address,uint24,int24,address),uint160)"];
+  assert.ok(selector);
+  async function initialize(price, tick, fee = pool.fee, spacing = pool.spacing) {
+    const args = [0, "0x" + pool.currency1, fee, spacing, 0, price];
+    const data = Buffer.from(selector + args.map(word).join(""), "hex");
+    const result = await engine.runCode({ to, code: init.returnValue, data, gasLimit: 100_000_000n });
+    if (tick === null) {
+      assert.equal(result.exceptionError?.error, "revert", String(price));
+      return;
+    }
+    assert.ifError(result.exceptionError);
+    assert.equal(Buffer.from(result.returnValue).toString("hex"), word(tick));
+    if (fee === pool.fee && spacing === pool.spacing) {
+      assert.equal(result.logs.length, 1);
+      const [, topics, payload] = result.logs[0];
+      assert.deepEqual(topics.map(x => Buffer.from(x).toString("hex")),
+        [pool.topic, pool.id, word(0), word(args[1])]);
+      assert.equal(Buffer.from(payload).toString("hex"), [fee, spacing, 0, price, tick].map(word).join(""));
+    }
+  }
+  for (const [price, tick] of pool.prices) {
+    await engine.stateManager.checkpoint();
+    await initialize(price, tick);
+    await engine.stateManager.revert();
+  }
+  const one = 1n << 96n;
+  await initialize(one, 0);
+  await initialize(one, null);
+  await initialize(one, 0, 500);
+  await initialize(one, 0, pool.fee, 61);
+  console.log("PoolManager initialization, events, bounds, replay and distinct keys passed");
+}
+await checkPoolManager();
+
+// Every row starts with the same empty storage as a read-only Neo invocation.
+const poolSignatures = {
+  flip: "int24,int24,int16", nested: "int24,int24,int16", twice: "int24,int24,int16",
+  update: "int24,int128,int128", next: "int24,int24,bool", misaligned: "int24,int24",
+  init: "uint160", rejected: "uint160", afterCall: "int256", beforeCall: "int256",
+};
+for (const [name, file] of [["TickWords", "tick_cases.json"], ["HookWords", "hook_cases.json"]]) {
+  const rows = JSON.parse(fixture(file));
+  for (const [method, args, expected] of rows) {
+    const contract = await deploy(name);
+    await contract.check(method + "(" + poolSignatures[method] + ")", args, BigInt(expected));
+  }
+  console.log(rows.length, name, "cases passed");
 }
 
 const field = await deploy("FieldWords");

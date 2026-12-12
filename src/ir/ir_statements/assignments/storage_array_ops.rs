@@ -298,7 +298,7 @@ pub(crate) fn try_copy_storage_array(
 /// ABI-decode and the destructure PICKITEM chain indexed the raw
 /// encoded bytes — producing zero-valued per-byte reads.
 pub(crate) fn is_this_external_tuple_call(rhs: &Expression, ctx: &mut LoweringContext) -> bool {
-    let Expression::FunctionCall(_, func, _) = rhs else {
+    let Expression::FunctionCall(_, func, args) = rhs else {
         return false;
     };
     let Expression::MemberAccess(_, inner, member) = func.as_ref() else {
@@ -334,6 +334,12 @@ pub(crate) fn is_this_external_tuple_call(rhs: &Expression, ctx: &mut LoweringCo
     // Shape 1 — `this.method()`.
     if matches!(inner.as_ref(), Expression::Variable(id) if id.name == "this") {
         return true;
+    }
+
+    if is_interface_extension(inner, &member.name, args.len(), ctx)
+        || is_chained_extension(inner, &member.name, args.len(), ctx)
+    {
+        return false;
     }
 
     // Shape 2 — `IContract(addr).method()` / `IContract(other).method()`.

@@ -20,7 +20,7 @@ Use a new directory for the first run. Omit `--prepare` to reuse it offline.
 
 ```sh
 cargo build --release --locked --bin neo-solc
-python scripts/check_famous_dependencies.py target/release/neo-solc target/famous-cache --prepare --min-passed 91 --min-nef-fit 91 --min-tx-fit 89 --min-script-fit 88 --max-skipped-assembly 23 --max-skipped-functions 40 --fail-on-runtime-trap > target/famous-check.json
+python scripts/check_famous_dependencies.py target/release/neo-solc target/famous-cache --prepare --min-passed 91 --min-nef-fit 91 --min-tx-fit 89 --min-script-fit 88 --max-skipped-assembly 22 --max-skipped-functions 38 --fail-on-runtime-trap > target/famous-check.json
 ```
 
 The script checks the SHA-256 digests of the package tarballs listed in
@@ -54,13 +54,14 @@ warnings. These report unsupported call paths or assembly in the compilation
 including imported sources, even when the path is never executed.
 Keep its results separate from the vendored-only smoke test.
 
-The two compilation modes currently report skipped assembly in 23 entries and low-level call traps in 24 entries. Eight entries appear in both groups. The check covers imported code too. Use `--max-skipped-assembly 23` to enforce the entry count. The `--max-skipped-functions 40` limit counts each distinct function name once per entry, so adding another skipped function to an already affected contract also counts. Use `--baseline PATH --fail-on-new-skipped-assembly` to detect new skipped functions in entries that both compilers produced.
+The two compilation modes currently report skipped assembly in 22 entries and low-level call traps in 24 entries. Eight entries appear in both groups. The check covers imported code too. Use `--max-skipped-assembly 22` to enforce the entry count. The `--max-skipped-functions 38` limit counts each distinct function name once per entry, so adding another skipped function to an already affected contract also counts. Use `--baseline PATH --fail-on-new-skipped-assembly` to detect new skipped functions in entries that both compilers produced.
 
 ## Reference checks for library behavior
 
 With the same cache and the solc and EthereumJS packages used by the differential CI job, run these commands from the repository root.
 
 ```sh
+npm install --prefix target/evm --no-save --ignore-scripts solc@0.8.30 solc826@npm:solc@0.8.26 @ethereumjs/evm@10.1.3 @ethereumjs/util@10.1.3 @ethereumjs/common@10.1.3
 node scripts/check_famous_math.mjs target/evm target/famous-cache target/routes.json
 NEO_SOLC="$PWD/target/release/neo-solc" NEO_SOL_FAMOUS_INSTALL_DIR="$PWD/target/famous-cache/node_modules" \
   cargo test --locked --features neoxp-diff --test neoxp_differential pinned_library_semantics_on_neoxp -- --ignored
@@ -74,6 +75,22 @@ To repeat the transfer, NFT callback and StdLib checks at all four optimization 
 
 ```sh
 python scripts/check_famous_deployments.py target/release/neo-solc target/famous-cache --transfer-matrix
+```
+
+The upstream PoolManager pins solc 0.8.26. The reference job uses the `solc826` npm alias for this source and keeps solc 0.8.30 for the other probes. The default deployment check and EthereumJS both exercise [nine price inputs](../../tests/fixtures/solidity_compat/pool_init.json), including both excluded bounds and the tick immediately below one. They initialize a pool with no hook, compare the pool ID, topics and data in the Initialize event, reject a duplicate, and retry with changed fee and spacing. Neo Express checks the committed event and the VM state for the duplicate. It does not compare the raw revert payload for this transaction.
+
+Use `-O2` or `-O3` for this pinned PoolManager. At `-O0` and `-O1` its NEF exceeds the VM item limit in both CALLT modes. The following check creates four independent Neo Express chains and repeats the initialization tests with the two higher optimization levels, with CALLT disabled and enabled.
+
+```sh
+python scripts/check_famous_deployments.py target/release/neo-solc target/famous-cache --manager-matrix
+```
+
+The [tick probe](../../tests/fixtures/solidity_compat/TickWords.sol) imports the original V4 bitmap and pool libraries. Its 26 cases cover signed tick indexes, adjacent words, nested storage, fee growth, liquidity changes and misalignment errors. The [hook probe](../../tests/fixtures/solidity_compat/HookWords.sol) exercises the original hook dispatch with three callbacks on the test contract. The 10 cases check selectors, signed and boolean fields, empty and nonempty data, 32/64/96-byte results and rejection paths. For the wrapped error containing a chain-specific address, the probe compares the length only.
+
+Use a fresh state for every row of `tick_cases.json` and `hook_cases.json`. Each row contains a method, arguments and a decimal result. The matrix runs 288 read-only invocations across all four optimization levels with CALLT off and on. The pinned PoolManager compiles without skipped assembly. These probes do not exercise the complete swap and settlement flow.
+
+```sh
+python scripts/check_famous_deployments.py target/release/neo-solc target/famous-cache --pool-matrix
 ```
 
 The [field probe](../../tests/fixtures/solidity_compat/FieldWords.sol) inherits the pinned Chainlink VRF implementation. Its 24 cases exercise modular exponentiation, field square roots, candidate points and hash-to-curve with the secp256k1 generator. Seed zero takes three candidates, while seed one succeeds on the first. Each expected decimal value is checked with solc and EthereumJS. Run the following command for 192 calls on Neo Express covering `-O0` through `-O3`, with and without CALLT.

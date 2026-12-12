@@ -18,14 +18,17 @@ def text_arg(s):
 
 
 def library_probes(compiler, includes, work, run, xp, config):
-    level, callt, fields = config
+    level, callt, mode = config
     fixtures = Path(__file__).resolve().parents[1] / "tests/fixtures/solidity_compat"
-    source = "field_cases.json" if fields else "token_cases.json"
-    cases = json.loads((fixtures / source).read_text(encoding="utf-8"))
+    sources = {"FieldWords": "field_cases.json", "TickWords": "tick_cases.json", "HookWords": "hook_cases.json"}
     invoke = work / "read.neo-invoke.json"
     results = []
     receivers = {"ReceiverEchoString": b"xyz", "ReceiverEchoByteArray": bytes.fromhex("ff0080")}
-    contracts = ("FieldWords",) if fields else ("CurrencyWords", "SafeWords", "NativeWords", *receivers)
+    contracts = {
+        "field": ("FieldWords",),
+        "pool": ("TickWords", "HookWords"),
+        "transfer": ("CurrencyWords", "SafeWords", "NativeWords", *receivers),
+    }[mode]
     for name in contracts:
         prefix = work / name
         run(compiler, fixtures / f"{name}.sol", *(v for inc in includes for v in ("-I", inc)),
@@ -38,7 +41,8 @@ def library_probes(compiler, includes, work, run, xp, config):
             xp("execute", "-j", "-a", "node1", prefix.with_suffix(".deploy.hex"))
         else:
             xp("contract", "deploy", image, "node1")
-        if fields:
+        if name in sources:
+            cases = json.loads((fixtures / sources[name]).read_text(encoding="utf-8"))
             probes = [(method, args, int(value)) for method, args, value in cases]
         elif name in receivers:
             manifest = json.loads(prefix.with_suffix(".manifest.json").read_text(encoding="utf-8"))
@@ -52,7 +56,7 @@ def library_probes(compiler, includes, work, run, xp, config):
             probes = [("two", [], 12345), ("three", [], 5), ("four", [], 5)]
         else:
             probes = []
-            for amount, safe, error in cases:
+            for amount, safe, error in json.loads((fixtures / "token_cases.json").read_text(encoding="utf-8")):
                 if name == "SafeWords":
                     probes.append(("run", [amount], safe))
                 elif error:
@@ -68,13 +72,56 @@ def library_probes(compiler, includes, work, run, xp, config):
             types = {"Integer"} if isinstance(expected, int) else {"ByteString", "Buffer"}
             stack = reply.get("stack", [])
             value = stack[0].get("value") if len(stack) == 1 else None
-            if fields and value is not None and int(value) < 0:
+            if name in sources and value is not None and int(value) < 0 <= expected:
                 value = str(int(value) + (1 << 256))
             if (reply["state"] != "HALT" or len(stack) != 1 or stack[0]["type"] not in types
                     or value != str(expected)):
                 raise ValueError(f"{name}.{method}{args} at {config} expected {expected}, got {reply}")
         results.append(dict(contract=name, optimization=level, callt=callt, checks=len(probes)))
     return results
+
+
+def check_pool_manager(address, invoke, xp):
+    """Verify the upstream contract's event and committed state on a disposable chain."""
+    path = Path(__file__).resolve().parents[1] / "tests/fixtures/solidity_compat/pool_init.json"
+    pool = json.loads(path.read_text(encoding="utf-8"))
+    zero = "0x" + "00" * 20
+    key = [zero, "0x" + pool["currency1"], pool["fee"], pool["spacing"], zero]
+    one = 1 << 96
+
+    def initialize(price, expected, *, commit=False):
+        invoke.write_text(json.dumps(dict(contract=address, operation="initialize", args=[key, price])),
+                          encoding="utf-8")
+        if commit:
+            tx = json.loads(xp("contract", "invoke", "-j", invoke, "node1"))
+            log = json.loads(xp("show", "transaction", tx))["application-log"]["executions"][0]
+            state = log["vmstate"]
+        else:
+            log = json.loads(xp("contract", "invoke", "-r", "-j", invoke, "node1"))
+            state = log["state"]
+        if expected is None:
+            if state != "FAULT" or "unhandled exception" not in log.get("exception", "").lower():
+                raise ValueError(f"Expected a contract revert for {key}, {price}, got {log}")
+        elif state != "HALT" or log["stack"] != [{"type": "Integer", "value": str(expected)}]:
+            raise ValueError(f"Expected tick {expected} for {key}, {price}, got {log}")
+        return log
+
+    for price, tick in pool["prices"]:
+        initialize(int(price), tick)
+    committed = initialize(one, 0, commit=True)
+    events = [e for e in committed["notifications"] if e["contract"] == address and e["eventname"] == "Initialize"]
+    if len(events) != 1:
+        raise ValueError(f"Expected one Initialize event, got {events}")
+    fields = [base64.b64decode(x["value"]).hex() for x in events[0]["state"]["value"]]
+    data = "".join(f"{value:064x}" for value in (pool["fee"], pool["spacing"], 0, one, 0))
+    if fields != [pool["topic"], pool["id"], "00" * 32, pool["currency1"].zfill(64), data]:
+        raise ValueError(f"Unexpected Initialize event {fields}")
+    initialize(one, None)
+    key[2] = 500
+    initialize(one, 0)
+    key[2:4] = [pool["fee"], 61]
+    initialize(one, 0)
+    return dict(prices=len(pool["prices"]), poolId=fields[1], tick=0, duplicateRejected=True, distinctKeys=2)
 
 
 def verify(compiler, modules, work, config=None):
@@ -95,13 +142,15 @@ def verify(compiler, modules, work, config=None):
     def xp(*args):
         return run("neoxp", *args, "-i", chain)
 
+    level, callt, mode = config or (2, True, None)
+
     def deploy(source, args, method, expected, *, fixture=False):
         path = Path(source)
         name = path.stem
         prefix = work / str(len(results)) / name
         prefix.parent.mkdir()
         run(compiler, modules / path, *(v for inc in includes for v in ("-I", inc)),
-            "--callt", "--contract", name, "--nef-source", path.name, "-O2",
+            *(["--callt"] if callt else []), "--contract", name, "--nef-source", path.name, f"-O{level}",
             "--format", "deploy", "--deploy-args", json.dumps(args), "-o", prefix)
         image = prefix.with_suffix(".nef")
         nef = image.read_bytes()
@@ -129,15 +178,20 @@ def verify(compiler, modules, work, config=None):
 
     run("neoxp", "create", "-o", chain)
     xp("transfer", "50000", "GAS", "genesis", "node1")
-    if config is not None:
+    if mode and mode != "manager":
         return library_probes(compiler, includes, work, run, xp, config)
     aave = "@aave/core-v3/contracts/protocol/pool/"
     chainlink = "@chainlink/contracts/src/v0.8/"
     address = {"hash160": "0x" + bytes(range(1, 21)).hex()}
     owner = base64.b64encode(bytes(range(20, 0, -1))).decode()
-    deploy(aave + "Pool.sol", [address], "POOL_REVISION", "1")
-    deploy(aave + "L2Pool.sol", [address], "POOL_REVISION", "1")
-    deploy("@uniswap/v4-core/src/PoolManager.sol", [address], "owner", owner)
+    if mode != "manager":
+        deploy(aave + "Pool.sol", [address], "POOL_REVISION", "1")
+        deploy(aave + "L2Pool.sol", [address], "POOL_REVISION", "1")
+    manager = deploy("@uniswap/v4-core/src/PoolManager.sol", [address], "owner", owner)
+    results[-1]["initialization"] = check_pool_manager(manager["hash160"], invoke, xp)
+    if mode == "manager":
+        results[-1].update(optimization=level, callt=callt)
+        return results
     deploy(chainlink + "vrf/dev/VRFCoordinatorV2_5.sol", [address], "MAX_NUM_WORDS", "500")
     for version in ("1.0.0", "1.3.0"):
         folder = "v" + version.replace(".", "_")
@@ -171,9 +225,13 @@ def main():
     parser.add_argument("compiler", type=Path)
     parser.add_argument("cache", type=Path)
     modes = parser.add_mutually_exclusive_group()
-    modes.add_argument("--field-matrix", action="store_true",
+    modes.add_argument("--manager-matrix", dest="mode", action="store_const", const="manager",
+                       help="initialize the original V4 PoolManager at -O2 and -O3 with CALLT off and on")
+    modes.add_argument("--pool-matrix", dest="mode", action="store_const", const="pool",
+                       help="check Uniswap V4 ticks and hooks across optimization and CALLT modes")
+    modes.add_argument("--field-matrix", dest="mode", action="store_const", const="field",
                        help="check Chainlink field operations across optimization and CALLT modes")
-    modes.add_argument("--transfer-matrix", action="store_true",
+    modes.add_argument("--transfer-matrix", dest="mode", action="store_const", const="transfer",
                         help="check Safe, Uniswap V4, NFT callback and StdLib probes across optimization and CALLT modes")
     args = parser.parse_args()
     compiler = args.compiler.resolve(strict=True)
@@ -183,8 +241,9 @@ def main():
         with tempfile.TemporaryDirectory(prefix="neo-solc-deploy-") as work:
             return verify(compiler, modules, Path(work), config)
 
-    if args.transfer_matrix or args.field_matrix:
-        configs = [(level, callt, args.field_matrix) for callt in (False, True) for level in range(4)]
+    if args.mode:
+        levels = (2, 3) if args.mode == "manager" else range(4)
+        configs = [(level, callt, args.mode) for callt in (False, True) for level in levels]
         with ThreadPoolExecutor(max_workers=4) as pool:
             results = [row for group in pool.map(check, configs) for row in group]
     else:

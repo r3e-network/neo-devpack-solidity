@@ -1,5 +1,5 @@
 //! Zero-value Yul CALL frames with known interface methods. The input
-//! consists of a selector followed by address and uint256 ABI words.
+//! consists of a selector followed by ABI-encoded arguments.
 //! Preserve the distinction between an empty response and a false word.
 use super::arrays::{args, number, offset, store, variable};
 use super::*;
@@ -254,7 +254,8 @@ pub(super) fn encoded(
     ctx: &mut LoweringContext,
     out: &mut Vec<Instruction>,
 ) -> Option<()> {
-    let receiver = target(call, 32, state, ctx)?;
+    let capacity = if number(call.last()?, 0) { 0 } else { 32 };
+    let receiver = target(call, capacity, state, ctx)?;
     let data = variable(offset(&call[3], 32)?)?;
     let [object] = args(&call[4], "mload")? else {
         return None;
@@ -276,7 +277,15 @@ pub(super) fn encoded(
         .iter()
         .filter_map(|((name, key), decl)| {
             let decl = decl.as_ref()?;
-            (name == owner && word_method(decl)).then(|| (*key, decl.clone()))
+            if name != owner {
+                return None;
+            }
+            let supported = if capacity == 0 {
+                super::forwarded::supported(decl)
+            } else {
+                word_method(decl)
+            };
+            supported.then(|| (*key, decl.clone()))
         })
         .collect();
     if methods.is_empty() {
@@ -286,7 +295,7 @@ pub(super) fn encoded(
     super::forwarded::dispatch(
         super::forwarded::Frame {
             receiver,
-            capacity: 32,
+            capacity: capacity as usize,
             read_only: false,
             amount: None,
         },

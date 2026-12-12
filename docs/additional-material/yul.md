@@ -65,6 +65,18 @@ For the recognized scratch layout, the compiler performs the right-hand CALL onc
 
 The pattern `call(gas(), to, amount, 0, 0, 0, 0)` with address and uint256 parameters sends native GAS in its smallest units. It can trigger Neo payment callbacks. The compiler warns about this change of units and about Safe's gas reserve, since subtracting a constant from EVM gas has no equivalent in a Neo contract call. Test the funding and callback behavior on a local chain before using this path.
 
+## Mapping words and packed liquidity
+
+For integer-keyed mappings to 256-bit integers the compiler recognizes a terminal sequence that writes the key at scratch offset 0 and the mapping slot at 32, computes `keccak256(0, 64)` into a local and immediately reads or updates that slot. It derives the same Neo storage key as typed Solidity access, including the enclosing mapping and struct path. The computed key must stay opaque. This does not implement arbitrary EVM slot arithmetic.
+
+A first struct slot occupied exactly by multiple integer fields can be read or written as one word with `sload(item.slot)` and `sstore(item.slot, word)`. Reads combine the fields from low to high. Writes evaluate the word once, truncate each field and sign-extend signed fields. Later fields retain their own Neo storage keys. Partial slots and arbitrary offsets are outside this translation.
+
+A whole flat memory struct of scalar fields can be hashed with `keccak256(key, size)` when the literal size equals 32 times its field count. Each field contributes its ABI word, including address padding and sign extension. The upstream V4 pool ID uses five words. Bitwise assignments to `bytes32` preserve the full big-endian word across storage writes, and shifts interpret these bytes in Solidity order.
+
+## Typed callbacks
+
+For a declared interface receiver, a zero-value call with input `add(data, 32), mload(data)` and output `0, 0` can dispatch by selector and keep full return data. The decoder accepts flat static tuples alongside scalar arguments, bytes and strings. It checks signed padding, bool values, dynamic offsets and lengths before building the Neo argument arrays. Nested tuples, dynamic tuple fields and arrays are outside this path. The V4 hook probe also exercises the padded free-memory update and the subsequent copy of all return bytes.
+
 ## Checking a port
 
 Use `--json-warnings` to inspect compiler diagnostics. A warning containing `inline assembly block compiled as no-op` means the entire block was skipped, including any supported operations it contained. An unsupported operation inside a reachable helper also triggers this fallback. Uncalled helper bodies are omitted.

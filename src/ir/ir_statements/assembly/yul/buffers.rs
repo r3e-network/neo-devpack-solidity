@@ -274,6 +274,16 @@ pub(super) fn read_word(
     else {
         return None;
     };
+    // Arithmetic on a packed bytes32 yields a Neo Integer. If it escapes
+    // as a Solidity value, keep all 32 big-endian bytes across storage
+    // writes and subsequent calls (including leading zeroes).
+    if width == 32
+        && matches!(expr, Expr::FunctionCall(call) if matches!(call.id.name.as_str(),
+        "and" | "or" | "xor" | "not" | "shl" | "shr" | "sar" | "signextend"
+        | "add" | "sub" | "mul" | "div" | "mod"))
+    {
+        return Some(encode_word(expr, state, ctx, out));
+    }
     let ok = if let Some([index]) = args(expr, "blockhash") {
         if !lower_yul_expression(index, state, ctx, out) {
             return Some(false);

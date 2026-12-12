@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Verify unmodified PoolManager initialization on Neo Express and EthereumJS, including the committed event and duplicate pool rejection. Resolve library extensions on interface fields by arity, hash flat memory structs and preserve the width and byte order of packed bytes32 values.
+- Lower Uniswap V4 tick bitmap updates, packed liquidity fields and typed hook calls. The pinned PoolManager build now has no skipped assembly. The scan reports 22 affected entries and 38 skipped entry/function pairs.
+- Preserve signed tuple fields, false booleans, dynamic offsets and full hook return buffers. Check 36 tick and hook cases with EthereumJS and eight Neo Express configurations.
+
 - Support fixed-array EIP-198 calls in Chainlink VRF and initialize named fixed-array returns with independent rows. Verify 24 field and hash-to-curve cases on EthereumJS and across eight Neo Express compiler configurations.
 - Reduce full-width `mulmod` products in four radix-2^85 steps. Share unsigned word exponentiation between typed and raw precompile calls, preserving output width and return data.
 - Enforce a separate CI limit on the number of entry and function name pairs with skipped assembly.

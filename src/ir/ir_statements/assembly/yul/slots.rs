@@ -96,6 +96,9 @@ pub(super) fn load(
     let [slot] = args else {
         return false;
     };
+    if let Some(ok) = storage_words::load_word(slot, state, ctx, out) {
+        return ok;
+    }
     if !lower_yul_expression(slot, state, ctx, out) {
         return false;
     }
@@ -135,6 +138,9 @@ pub(super) fn store(
     let [slot, value] = args else {
         return false;
     };
+    if let Some(ok) = storage_words::store_word(slot, value, state, ctx, out) {
+        return ok;
+    }
     if !lower_yul_expression(slot, state, ctx, out) {
         return false;
     }

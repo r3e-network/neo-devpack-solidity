@@ -1520,6 +1520,8 @@ fn pinned_library_semantics_on_neoxp() {
         "CheckedEmptyTransfer",
         "LibraryScopes",
         "FieldWords",
+        "TickWords",
+        "HookWords",
         "NativeWords",
         "CurrencyWords",
         "SafeWords",
@@ -1549,14 +1551,18 @@ fn pinned_library_semantics_on_neoxp() {
         );
         let nef = prefix.with_extension("nef");
         let node = NeoxpEnv::deploy(&nef);
-        if name == "FieldWords" {
-            let cases: Vec<(String, Vec<i64>, String)> =
-                serde_json::from_str(include_str!("fixtures/solidity_compat/field_cases.json"))
-                    .unwrap();
+        let vectors = match name {
+            "FieldWords" => Some(include_str!("fixtures/solidity_compat/field_cases.json")),
+            "TickWords" => Some(include_str!("fixtures/solidity_compat/tick_cases.json")),
+            "HookWords" => Some(include_str!("fixtures/solidity_compat/hook_cases.json")),
+            _ => None,
+        };
+        if let Some(vectors) = vectors {
+            let cases: Vec<(String, Value, String)> = serde_json::from_str(vectors).unwrap();
             for (method, args, expected) in cases {
-                let raw = node.invoke_value(&method, &args);
+                let raw = node.invoke_json(&method, args.clone());
                 let mut word: num_bigint::BigInt = raw.parse().unwrap();
-                if word.sign() == num_bigint::Sign::Minus {
+                if !expected.starts_with('-') && word.sign() == num_bigint::Sign::Minus {
                     word += num_bigint::BigInt::from(1u8) << 256usize;
                 }
                 assert_eq!(word.to_string(), expected, "{method}({args:?})");

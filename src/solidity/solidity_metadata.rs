@@ -172,6 +172,10 @@ pub struct ExternalMethod {
 
 #[derive(Debug, Clone, Default)]
 pub struct SelectorRegistry {
+    /// Preserve the declared type of struct fields after ABI lowering
+    /// erases interfaces and address-backed user-defined types. Conflicting
+    /// declarations across namespaces have no unambiguous owner.
+    pub field_types: std::collections::HashMap<(String, String), Option<String>>,
     /// Disjoint library ranges keyed by (source file, start), with end and owner.
     /// A copied helper or initializer still belongs to its original declaration.
     pub library_scopes: std::collections::BTreeMap<(usize, usize), (usize, String)>,

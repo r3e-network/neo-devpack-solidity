@@ -166,28 +166,8 @@ pub(crate) fn try_lower_member_call(
         // Fallback: treat unresolved member calls on address-like values as external
         // contract calls. Lower to System.Contract.Call with default flags.
         //
-        // Task #87 — `using L1 for uint; using L2 for uint; x.f1().f2();` arrives
-        // here with `inner = x.f1()` (an `Expression::FunctionCall`). The generic
-        // heuristic below treats *any* FunctionCall receiver as an external
-        // contract handle, which miscompiles the method chain into a
-        // `System.Contract.Call` using the intermediate value as a target hash
-        // (runtime returns empty). When the outer member binds to a resolved
-        // using-for library function whose first parameter can accept the
-        // inner call's concrete return type, prefer the library-dispatch
-        // branch below instead of the external-call fallback. We restrict
-        // this carve-out to FunctionCall receivers so unrelated shadow cases
-        // (e.g. a parameter named identically to an in-scope contract type)
-        // still fall through to the existing address-receiver checks.
-        let inner_is_function_call = matches!(inner.as_ref(), Expression::FunctionCall(_, _, _));
-        let chained_call_binds_to_using_library = inner_is_function_call
-            && ctx.has_using_directives()
-            && ctx.function_names.contains(&member.name)
-            && infer_type_from_expression(inner, ctx).is_none_or(|ty| {
-                ctx.receiver_matches_function_overload(&member.name, args.len() + 1, &ty)
-            })
-            && ctx
-                .neo_function_name(&member.name, args.len() + 1)
-                .is_some();
+        let chained_call_binds_to_using_library =
+            is_chained_extension(inner, &member.name, args.len(), ctx);
         // Task #93 — `Lib.val()` where `Lib` names a non-builtin library
         // whose body was merged into this contract must lower as an internal
         // call. Without this carve-out, `Variable("Lib")` infers to
@@ -222,36 +202,7 @@ pub(crate) fn try_lower_member_call(
             })
             && ctx.function_names.contains(&member.name)
             && ctx.neo_function_name(&member.name, args.len()).is_some();
-        // Interfaces and address-backed values can have using-for extensions. Only
-        // prefer a merged extension when the interface has no such member.
-        let interface_extension = ctx.address_owner(inner).is_some_and(|owner| {
-            ctx.type_method_selectors(owner, &member.name).is_none()
-                && ctx.using_target_types.iter().any(|t| {
-                    t.as_deref().is_none_or(|ty| {
-                        using_target_matches_signature(ty, &owner.to_ascii_lowercase())
-                            || ty == "address"
-                    })
-                })
-                && ctx.receiver_matches_function_overload(
-                    &member.name,
-                    args.len() + 1,
-                    &ValueType::Address,
-                )
-                && ctx
-                    .neo_function_name(&member.name, args.len() + 1)
-                    .is_some()
-                && ctx.using_libraries.iter().any(|lib| {
-                    let library = lib.rsplit('.').next().unwrap_or(lib);
-                    let key = (library.to_owned(), member.name.clone(), args.len() + 1);
-                    ctx.selector_registry
-                        .library_signatures
-                        .get(&key)
-                        .and_then(Option::as_ref)
-                        .and_then(|sig| sig.split_once('('))
-                        .and_then(|(_, params)| params.split([',', ')']).next())
-                        .is_some_and(|first| using_target_matches_signature(first, owner))
-                })
-        });
+        let interface_extension = is_interface_extension(inner, &member.name, args.len(), ctx);
         let is_external_target = !interface_extension
             && !chained_call_binds_to_using_library
             && !merged_static_library_call

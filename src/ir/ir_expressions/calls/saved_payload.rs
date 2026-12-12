@@ -108,10 +108,33 @@ pub(crate) fn forwarded_type(input: &str) -> Option<ValueType> {
         "bytes" => Some(ValueType::ByteArray { fixed_len: None }),
         "string" => Some(ValueType::String),
         "bool" => Some(ValueType::Boolean),
-        "int256" => Some(ValueType::Integer {
-            signed: true,
-            bits: 256,
-        }),
+        // Only flat, static tuples have the simple in-place word layout
+        // used here. Arrays and nested/dynamic tuple members need offsets.
+        _ if input.starts_with('(') && input.ends_with(')') => {
+            let tuple = &input[1..input.len() - 1];
+            if tuple.contains(['(', ')']) {
+                return None;
+            }
+            let fields = tuple
+                .split(',')
+                .enumerate()
+                .map(|(i, component)| {
+                    let ty = forwarded_type(component)?;
+                    if abi_value_type_is_dynamic(&ty) {
+                        return None;
+                    }
+                    Some(crate::ir::StructField {
+                        name: i.to_string(),
+                        ty,
+                        key: [0; 32],
+                    })
+                })
+                .collect::<Option<Vec<_>>>()?;
+            Some(ValueType::Struct {
+                name: input.into(),
+                fields,
+            })
+        }
         _ if input.starts_with("bytes") => {
             let n = input.strip_prefix("bytes")?.parse::<u16>().ok()?;
             (1..=32)
@@ -119,13 +142,26 @@ pub(crate) fn forwarded_type(input: &str) -> Option<ValueType> {
                 .then_some(ValueType::ByteArray { fixed_len: Some(n) })
         }
         _ => {
-            let bits = input.strip_prefix("uint")?.parse::<u16>().ok()?;
-            (bits > 0 && bits <= 256 && bits % 8 == 0).then_some(ValueType::Integer {
-                signed: false,
-                bits,
-            })
+            let signed = input.starts_with("int");
+            let bits = input
+                .strip_prefix(if signed { "int" } else { "uint" })?
+                .parse::<u16>()
+                .ok()?;
+            (bits > 0 && bits <= 256 && bits % 8 == 0)
+                .then_some(ValueType::Integer { signed, bits })
         }
     }
+}
+
+fn needs_tuple_encoder(ty: &ValueType) -> bool {
+    matches!(ty, ValueType::Struct { .. }) || abi_value_type_is_dynamic(ty)
+}
+
+fn head_slots(types: &[ValueType]) -> usize {
+    types
+        .iter()
+        .map(|ty| abi_static_slot_count(ty).unwrap_or(1))
+        .sum()
 }
 
 /// Use the declared ABI types for dynamic arguments. A hex literal in
@@ -137,7 +173,7 @@ pub(crate) fn encode_dynamic_payload(
     out: &mut Vec<Instruction>,
 ) -> Option<bool> {
     let (_, types) = registered?;
-    if types.len() != inputs.len() || !types.iter().any(abi_value_type_is_dynamic) {
+    if types.len() != inputs.len() || !types.iter().any(needs_tuple_encoder) {
         return None;
     }
     let mut locals = Vec::with_capacity(types.len());
@@ -152,7 +188,7 @@ pub(crate) fn encode_dynamic_payload(
         out.push(Instruction::StoreLocal(slot));
         locals.push(slot);
     }
-    if emit_abi_tuple_locals(&locals, &types, types.len(), ctx, out) != Some(true) {
+    if emit_abi_tuple_locals(&locals, &types, head_slots(&types), ctx, out) != Some(true) {
         ctx.record_error("cannot encode dynamic ABI tuple");
         return Some(false);
     }
@@ -215,8 +251,8 @@ pub(crate) fn bind_call_data(
             StoreLocal(args),
             PushLiteral(LiteralValue::ByteArray(key.to_vec())),
         ]);
-        if types.iter().any(abi_value_type_is_dynamic) {
-            if emit_abi_tuple_locals(&saved, &types, types.len(), ctx, out) != Some(true) {
+        if types.iter().any(needs_tuple_encoder) {
+            if emit_abi_tuple_locals(&saved, &types, head_slots(&types), ctx, out) != Some(true) {
                 ctx.record_error("cannot encode saved ABI tuple");
                 return;
             }

@@ -95,7 +95,9 @@ fn lower_block(
     } else if let Some(rest) = static_call::prefix(body, &mut state, ctx, instructions) {
         body = rest;
     }
-    if !lower_yul_block_stmts(body, &mut state, ctx, instructions) {
+    if !storage_words::mapping_tail(body, &mut state, ctx, instructions)
+        .unwrap_or_else(|| lower_yul_block_stmts(body, &mut state, ctx, instructions))
+    {
         return false;
     }
 
@@ -263,6 +265,7 @@ mod pointers;
 mod selector_call;
 mod slots;
 mod static_call;
+mod storage_words;
 mod views;
 pub(crate) use views::*;
 mod transfer;

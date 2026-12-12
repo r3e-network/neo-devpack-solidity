@@ -200,12 +200,21 @@ pub(super) fn finish(
     ctx: &mut LoweringContext,
     out: &mut Vec<Instruction>,
 ) {
+    let non_null = ctx.next_label();
     out.extend([
         Instruction::StoreReturnData,
         PushLiteral(LiteralValue::Boolean(true)),
         StoreLocal(ok),
         EndTry { target: end },
         Label(caught),
+        // A bare revert can throw Null. Its EVM return buffer is empty.
+        Instruction::Dup,
+        PushLiteral(LiteralValue::Null),
+        BinaryOp(BinaryOperator::Eq),
+        JumpIf { target: non_null },
+        Instruction::Drop(ValueType::Any),
+        PushLiteral(LiteralValue::ByteArray(Vec::new())),
+        Label(non_null),
         Instruction::Convert {
             target: ConvertTarget::ByteArray,
         },

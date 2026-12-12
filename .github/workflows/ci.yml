@@ -257,8 +257,8 @@ jobs:
       - name: Check vendored entries with their pinned import trees
         if: matrix.oz == '5.6.1'
         run: |
-          python3 scripts/check_famous_dependencies.py "$NEO_SOLC" "$RUNNER_TEMP/famous" --prepare --min-passed 91 --min-nef-fit 91 --min-tx-fit 89 --min-script-fit 88 --max-skipped-assembly 23 --max-skipped-functions 40 --fail-on-runtime-trap
-          python3 scripts/check_famous_dependencies.py "$NEO_SOLC" "$RUNNER_TEMP/famous" --callt --min-passed 91 --min-nef-fit 91 --min-script-fit 88 --max-skipped-assembly 23 --max-skipped-functions 40 --fail-on-runtime-trap
+          python3 scripts/check_famous_dependencies.py "$NEO_SOLC" "$RUNNER_TEMP/famous" --prepare --min-passed 91 --min-nef-fit 91 --min-tx-fit 89 --min-script-fit 88 --max-skipped-assembly 22 --max-skipped-functions 38 --fail-on-runtime-trap
+          python3 scripts/check_famous_dependencies.py "$NEO_SOLC" "$RUNNER_TEMP/famous" --callt --min-passed 91 --min-nef-fit 91 --min-script-fit 88 --max-skipped-assembly 22 --max-skipped-functions 38 --fail-on-runtime-trap
           echo "NEO_SOL_FAMOUS_INSTALL_DIR=$RUNNER_TEMP/famous/node_modules" >> "$GITHUB_ENV"
       - name: Deploy unmodified upstream contracts on an isolated Neo Express chain
         if: matrix.oz == '5.6.1'
@@ -266,12 +266,18 @@ jobs:
       - name: Check transfers and callbacks across all optimization and CALLT modes
         if: matrix.oz == '5.6.1'
         run: python3 scripts/check_famous_deployments.py "$NEO_SOLC" "$RUNNER_TEMP/famous" --transfer-matrix
+      - name: Initialize the original PoolManager at O2 and O3 with and without CALLT
+        if: matrix.oz == '5.6.1'
+        run: python3 scripts/check_famous_deployments.py "$NEO_SOLC" "$RUNNER_TEMP/famous" --manager-matrix
+      - name: Check Uniswap V4 ticks and hooks across optimization and CALLT modes
+        if: matrix.oz == '5.6.1'
+        run: python3 scripts/check_famous_deployments.py "$NEO_SOLC" "$RUNNER_TEMP/famous" --pool-matrix
       - name: Check Chainlink VRF arithmetic across optimization and CALLT modes
         if: matrix.oz == '5.6.1'
         run: python3 scripts/check_famous_deployments.py "$NEO_SOLC" "$RUNNER_TEMP/famous" --field-matrix
       - name: Verify reference results with solc and EthereumJS
         run: |
-          npm install --prefix "$RUNNER_TEMP/evm" --no-save --ignore-scripts solc@0.8.30 @ethereumjs/evm@10.1.3 @ethereumjs/util@10.1.3 @ethereumjs/common@10.1.3
+          npm install --prefix "$RUNNER_TEMP/evm" --no-save --ignore-scripts solc@0.8.30 solc826@npm:solc@0.8.26 @ethereumjs/evm@10.1.3 @ethereumjs/util@10.1.3 @ethereumjs/common@10.1.3
           node scripts/check_openzeppelin_evm.mjs "$RUNNER_TEMP/evm" "$NEO_SOL_OZ_INSTALL_DIR"
       - name: Compare Solidity library behavior and router decoding with EthereumJS
         if: matrix.oz == '5.6.1'
