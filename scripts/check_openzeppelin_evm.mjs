@@ -17,6 +17,8 @@ const { Account, createAddressFromString } = requireTool("@ethereumjs/util");
 const fixtures = fileURLToPath(new URL("../tests/fixtures/solidity_compat/", import.meta.url));
 const read = (path) => readFileSync(path, "utf8");
 const cases = JSON.parse(read(join(fixtures, "evm_cases.json")));
+const views = JSON.parse(read(join(fixtures, "view_cases.json")));
+const word = (n) => n.toString(16).padStart(64, "0");
 const address = createAddressFromString("0x1111111111111111111111111111111111111111");
 
 console.log("solc", solc.version());
@@ -32,9 +34,11 @@ for (const root of roots) {
     (name !== "DecodedText" || decode) && (name !== "ForwardCalls" || forwarding) &&
     (name !== "WideHistory" || wide) && (name !== "SignatureCalldata" || calldata));
   assert(names.length > 0);
+  const viewNames = Object.keys(views).filter((name) =>
+    name !== "AuthView" || existsSync(join(pkg, "utils/cryptography/WebAuthn.sol")));
   const sources = {};
   const assets = [["DecimalsAsset", 6n], ["FallbackAsset", 18n]];
-  for (const name of [...names, "SignatureClient", "TokenClient", "VaultCheck", ...assets.map(([name]) => name)]) {
+  for (const name of [...names, ...viewNames, "SignatureClient", "TokenClient", "VaultCheck", ...assets.map(([name]) => name)]) {
     const file = name + ".sol";
     sources[file] = { content: read(join(fixtures, file)) };
   }
@@ -54,6 +58,26 @@ for (const root of roots) {
   }));
   for (const msg of output.errors ?? []) {
     if (msg.severity === "error") throw new Error(msg.formattedMessage);
+  }
+
+  for (const name of viewNames) {
+    const artifact = output.contracts[name + ".sol"][name].evm;
+    const evm = await createEVM();
+    const code = Buffer.from(artifact.deployedBytecode.object, "hex");
+    for (const [method, hex, expected] of views[name]) {
+      const selector = artifact.methodIdentifiers[method + "(bytes)"];
+      const encoded = selector + word(32) + word(hex.length / 2) + hex.padEnd(Math.ceil(hex.length / 64) * 64, "0");
+      const result = await evm.runCode({ to: address, code, data: Buffer.from(encoded, "hex"), gasLimit: 100_000_000n });
+      const label = version + " " + name + "." + method;
+      if (expected === null) {
+        assert.equal(result.exceptionError?.error, "revert", label);
+      } else {
+        assert.equal(result.exceptionError, undefined, label);
+        assert.equal(result.returnValue.length, 32, label);
+        assert.equal(BigInt("0x" + Buffer.from(result.returnValue).toString("hex")), BigInt(expected), label);
+      }
+    }
+    console.log(version, name, views[name].length, "calldata cases");
   }
 
   for (const name of names) {

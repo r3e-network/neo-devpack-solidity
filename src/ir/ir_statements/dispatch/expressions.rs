@@ -166,6 +166,11 @@ pub(crate) fn lower_variable_definition_statement(
                                     }
                                 }
                                 if !handled && lower_expression(initializer, ctx, instructions) {
+                                    if matches!(decl.storage, Some(PtStorageLocation::Memory(_))) {
+                                        if let Some(ty) = inferred_type.as_ref() {
+                                            materialize_calldata(ty, ctx, instructions);
+                                        }
+                                    }
                                     handled = true;
                                 }
                             }

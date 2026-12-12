@@ -61,7 +61,8 @@ pub(crate) fn try_flatten_struct_arg_for_abi_encode(
     while let Expression::Parenthesis(_, inner) = current {
         current = inner.as_ref();
     }
-    let ValueType::Struct { fields, .. } = infer_type_from_expression(current, ctx)? else {
+    let ty = infer_type_from_expression(current, ctx)?;
+    let ValueType::Struct { fields, .. } = &ty else {
         return None;
     };
     // Only flatten when EVERY field is a STATIC EVM type. Dynamic fields
@@ -81,10 +82,7 @@ pub(crate) fn try_flatten_struct_arg_for_abi_encode(
             *success = false;
             return Some(field_count);
         }
-        instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
-            BigInt::from(i as u64),
-        )));
-        instructions.push(Instruction::ArrayGet);
+        calldata_field(&ty, i, ctx, instructions);
     }
     Some(field_count)
 }
@@ -188,6 +186,7 @@ pub(crate) fn lower_abi_encode_head_tail_direct(
             instructions.truncate(pre_len);
             return Some(false);
         }
+        materialize_calldata(value_type, ctx, instructions);
         let tmp_id = ctx.next_label();
         let local = ctx.allocate_local(
             format!("__abi_arg_{index}_{tmp_id}"),

@@ -194,7 +194,8 @@ pub(crate) fn apply_instruction(
         crate::ir::Instruction::StoreReturnData => {
             pop_value(&mut state.stack)?;
         }
-        LoadTransientMap
+        crate::ir::Instruction::NewMap
+        | LoadTransientMap
         | crate::ir::Instruction::LoadYulArrays
         | crate::ir::Instruction::LoadReturnData => {
             state.stack.push(AbstractValue::Unknown);

@@ -24,7 +24,7 @@ pub(crate) fn lower_static_abi_slots_for_expr(
 ) -> Option<usize> {
     let value_type = infer_type_from_expression(expr, ctx)?;
     match value_type {
-        ValueType::Struct { fields, .. } => {
+        ValueType::Struct { ref fields, .. } => {
             if fields.is_empty()
                 || !fields
                     .iter()
@@ -43,10 +43,7 @@ pub(crate) fn lower_static_abi_slots_for_expr(
                     // slot); read field `index` by indexing into it (PICKITEM).
                     for (index, field) in fields.iter().enumerate() {
                         instructions.push(Instruction::LoadParameter(param_slot));
-                        instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
-                            BigInt::from(index),
-                        )));
-                        instructions.push(Instruction::ArrayGet);
+                        calldata_field(&value_type, index, ctx, instructions);
                         emit_expr_static_abi_slot_for_value_type(&field.ty, ctx, instructions)?;
                     }
                     return Some(fields.len());
@@ -58,6 +55,7 @@ pub(crate) fn lower_static_abi_slots_for_expr(
             if !lower_expression(expr, ctx, instructions) {
                 return Some(0);
             }
+            materialize_calldata(&value_type, ctx, instructions);
             instructions.push(Instruction::StoreLocal(struct_local));
 
             for (index, field) in fields.iter().enumerate() {

@@ -470,6 +470,9 @@ pub(crate) fn wrap_external_single_array_return_value(
 ) -> bool {
     if ctx.is_externally_callable() {
         let return_types = ctx.return_types().to_vec();
+        if let [ty] = return_types.as_slice() {
+            materialize_calldata(ty, ctx, instructions);
+        }
         if return_types.len() == 1 && matches!(return_types.first(), Some(ValueType::Array(_))) {
             // `return_types.len() == 1` (this guard) makes indexing `[0]` safe;
             // bind the single element once instead of re-`.unwrap()`ing it at

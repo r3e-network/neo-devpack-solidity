@@ -1173,3 +1173,66 @@ fn yul_functions_on_neoxp() {
         );
     }
 }
+
+#[test]
+#[ignore = "requires Neo Express and NEO_SOL_OZ_INSTALL_DIR"]
+fn calldata_views_on_neoxp() {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    let Some(modules) = std::env::var_os("NEO_SOL_OZ_INSTALL_DIR") else {
+        eprintln!("skip OpenZeppelin calldata fixtures: missing install");
+        return;
+    };
+    let cases: std::collections::BTreeMap<String, Vec<(String, String, Option<u64>)>> =
+        serde_json::from_str(include_str!("fixtures/solidity_compat/view_cases.json")).unwrap();
+    let work = tempfile::tempdir().unwrap();
+    let mut failures = Vec::new();
+    for (name, methods) in cases {
+        if name == "AuthView"
+            && !Path::new(&modules)
+                .join("@openzeppelin/contracts/utils/cryptography/WebAuthn.sol")
+                .exists()
+        {
+            continue;
+        }
+        let prefix = work.path().join(&name);
+        let src = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/solidity_compat")
+            .join(format!("{name}.sol"));
+        let output = Command::new(resolve_neo_solc())
+            .arg(src)
+            .arg("-I")
+            .arg(&modules)
+            .args(["-O2", "-o"])
+            .arg(&prefix)
+            .output()
+            .unwrap();
+        let messages = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            output.status.success() && !messages.contains("compiled as no-op"),
+            "{name}: {messages}"
+        );
+        let node = NeoxpEnv::deploy(&prefix.with_extension("nef"));
+        for (i, (method, raw, expected)) in methods.iter().enumerate() {
+            let data = STANDARD.encode(hex::decode(raw).unwrap());
+            let v = node.invoke_result(method, &json!([{"type":"ByteArray","value":data}]));
+            let ok = match expected {
+                Some(n) => {
+                    v["state"] == "HALT"
+                        && v["stack"][0]["value"]
+                            .as_str()
+                            .and_then(|s| s.parse::<u64>().ok())
+                            == Some(*n)
+                }
+                None => v["state"] == "FAULT",
+            };
+            eprintln!(
+                "{name} {method} {i} {} {}",
+                v["state"], v["stack"][0]["value"]
+            );
+            if !ok {
+                failures.push(format!("{name} {method} {i} expected {expected:?}: {v}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

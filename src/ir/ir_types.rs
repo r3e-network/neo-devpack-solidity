@@ -300,6 +300,7 @@ pub enum Instruction {
     /// Allocate a new mutable buffer (NeoVM `NEWBUFFER`) whose length is taken from the stack.
     /// Used to implement Solidity `new bytes(n)` / `new string(n)` allocations.
     NewBuffer,
+    NewMap,
     NewArray {
         element_type: ValueType,
     },

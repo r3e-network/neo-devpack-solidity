@@ -404,72 +404,24 @@ pub(crate) fn lower_compound_assignment(
         return true;
     }
 
-    if let Expression::MemberAccess(_, inner, member) = lhs {
-        // Memory struct field compound assignment: `tmp.field op= rhs`.
-        // The base may be either a local or a function parameter — both hold
-        // the struct as an NeoVM Array slot (Rc<RefCell<Vec<StackItem>>>), so
-        // LoadLocal/LoadParameter yields a reference whose ArraySet mutates in
-        // place. Task #191 widened this branch from local-only to also accept
-        // parameter bases so that free-function-attach chains (`using {inc}
-        // for Counter; c.inc().inc()...`) where `inc(Counter memory c)` does
-        // `c.value++` actually mutate the passed-in copy.
-        if let Expression::Variable(base) = inner.as_ref() {
-            let load_base = ctx
-                .resolve_local(&base.name)
-                .map(Instruction::LoadLocal)
-                .or_else(|| {
-                    ctx.param_index_map
-                        .get(&base.name)
-                        .copied()
-                        .map(Instruction::LoadParameter)
-                });
-
-            if let Some(load_base) = load_base {
-                if let Some(ValueType::Struct { fields, .. }) =
-                    infer_type_from_expression(inner, ctx)
-                {
-                    if let Some((field_index, _field)) = fields
-                        .iter()
-                        .enumerate()
-                        .find(|(_, field)| field.name == member.name)
-                    {
-                        let tmp_id = ctx.next_label();
-                        let result_local =
-                            ctx.allocate_local(format!("__compound_value_{tmp_id}"), None);
-
-                        // Load current field value.
-                        instructions.push(load_base.clone());
-                        instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
-                            BigInt::from(field_index as u64),
-                        )));
-                        instructions.push(Instruction::ArrayGet);
-
-                        // Evaluate RHS and apply operation.
-                        if !lower_compound_rhs(rhs, ctx, instructions) {
-                            return false;
-                        }
-                        if try_lower_bytesn_compound_assignment(lhs, rhs, ctx, instructions, op) {
-                            // bytesN compound handled by the face-value path.
-                        } else {
-                            emit_compound_binary_op_for_lhs(lhs, ctx, instructions, op);
-                        }
-                        instructions.push(Instruction::StoreLocal(result_local));
-
-                        // Store updated field value back into the struct ref.
-                        instructions.push(load_base);
-                        instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
-                            BigInt::from(field_index as u64),
-                        )));
-                        instructions.push(Instruction::LoadLocal(result_local));
-                        instructions.push(Instruction::ArraySet);
-
-                        // Compound assignment expression result is the stored value.
-                        instructions.push(Instruction::LoadLocal(result_local));
-                        return true;
-                    }
-                }
-            }
+    if let Some((field_index, _)) = memory_field_target(lhs, ctx, instructions) {
+        let slot = ctx.allocate_local("__compound_field_value".into(), None);
+        let index = Instruction::PushLiteral(LiteralValue::int(field_index));
+        instructions.extend([Instruction::Dup, index.clone(), Instruction::ArrayGet]);
+        if !lower_compound_rhs(rhs, ctx, instructions) {
+            return false;
         }
+        if !try_lower_bytesn_compound_assignment(lhs, rhs, ctx, instructions, op) {
+            emit_compound_binary_op_for_lhs(lhs, ctx, instructions, op);
+        }
+        instructions.extend([
+            Instruction::StoreLocal(slot),
+            index,
+            Instruction::LoadLocal(slot),
+            Instruction::ArraySet,
+            Instruction::LoadLocal(slot),
+        ]);
+        return true;
     }
 
     if let Expression::Variable(identifier) = lhs {

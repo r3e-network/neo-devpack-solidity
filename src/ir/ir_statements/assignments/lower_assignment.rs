@@ -572,77 +572,20 @@ pub(crate) fn lower_assignment(
         return;
     }
 
-    // Task #191 — memory struct field assignment: `s.field = rhs` where `s` is a
-    // local or function parameter whose type is a struct represented as an
-    // array of fields. The compound-assignment path (`s.field += v`,
-    // `s.field++`) already handles the local-base case via ArrayGet/ArraySet,
-    // but plain assignment had no MemberAccess-LHS branch and fell through to
-    // the silent-drop fallback below. This made every `s.field = v` a no-op,
-    // which in turn made free-function-attach chains like
-    // `c.inc().inc().inc()` (where `inc(Counter memory c)` writes `c.value`)
-    // appear to flatten to identity — the returned copy was always the
-    // untouched initial struct.
-    //
-    // NeoVM Array slots hold an Rc<RefCell<Vec<StackItem>>>, so loading the
-    // parameter/local and then ArraySet-ing a field mutates the underlying
-    // storage in place. No write-back to the parameter/local slot is needed
-    // because the slot still holds the same reference.
-    if let Expression::MemberAccess(_, inner, member) = lhs {
-        if let Expression::Variable(base) = inner.as_ref() {
-            if let Some(ValueType::Struct { fields, .. }) = infer_type_from_expression(inner, ctx) {
-                if let Some((field_index, field)) = fields
-                    .iter()
-                    .enumerate()
-                    .find(|(_, field)| field.name == member.name)
-                {
-                    let field_ty = field.ty.clone();
-                    let load_base = ctx
-                        .resolve_local(&base.name)
-                        .map(Instruction::LoadLocal)
-                        .or_else(|| {
-                            ctx.param_index_map
-                                .get(&base.name)
-                                .copied()
-                                .map(Instruction::LoadParameter)
-                        });
-
-                    if let Some(load_base) = load_base {
-                        // Emit: load base → push field_index → load rhs → ArraySet.
-                        // ArraySet pops (array, index, value) and mutates the
-                        // array in place.
-                        instructions.push(load_base);
-                        instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
-                            BigInt::from(field_index as u64),
-                        )));
-                        // Canonicalize an integer-backed `bytesN` literal RHS to
-                        // its big-endian ByteString for a `bytesN` struct field
-                        // (otherwise the hex literal is stored little-endian and
-                        // reads back byte-reversed) — same class as the scalar
-                        // state-var, call-arg, and mapping-key fixes.
-                        let lowered =
-                            if matches!(&field_ty, ValueType::ByteArray { fixed_len: Some(_) }) {
-                                try_lower_bytesn_literal_canonical(
-                                    rhs,
-                                    &field_ty,
-                                    ctx,
-                                    instructions,
-                                ) || lower_expression(rhs, ctx, instructions)
-                            } else {
-                                lower_expression(rhs, ctx, instructions)
-                            };
-                        if !lowered {
-                            // Leave the half-built frame balanced: we've pushed
-                            // base + index; drop them to keep the stack clean.
-                            instructions.push(Instruction::Drop(ValueType::Any));
-                            instructions.push(Instruction::Drop(ValueType::Any));
-                            return;
-                        }
-                        instructions.push(Instruction::ArraySet);
-                        return;
-                    }
-                }
-            }
+    if let Some((field_index, field_ty)) = memory_field_target(lhs, ctx, instructions) {
+        instructions.push(Instruction::PushLiteral(LiteralValue::int(field_index)));
+        let literal = matches!(field_ty, ValueType::ByteArray { fixed_len: Some(_) })
+            && try_lower_bytesn_literal_canonical(rhs, &field_ty, ctx, instructions);
+        if literal || lower_expression(rhs, ctx, instructions) {
+            materialize_calldata(&field_ty, ctx, instructions);
+            instructions.push(Instruction::ArraySet);
+        } else {
+            instructions.extend([
+                Instruction::Drop(ValueType::Any),
+                Instruction::Drop(ValueType::Any),
+            ]);
         }
+        return;
     }
 
     // Fallback: evaluate RHS (if possible) and drop to allow compilation to continue.

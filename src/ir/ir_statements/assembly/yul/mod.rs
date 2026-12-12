@@ -227,5 +227,7 @@ mod opcodes;
 mod selector_call;
 mod slots;
 mod static_call;
+mod views;
+pub(crate) use views::*;
 mod word_call;
 pub(crate) use opcodes::*;

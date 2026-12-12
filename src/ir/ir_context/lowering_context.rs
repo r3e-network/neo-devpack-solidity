@@ -31,6 +31,9 @@ impl IrDiagnostic {
 pub(crate) struct ForwardingPlan {
     pub(crate) methods:
         std::collections::BTreeMap<[u8; 4], Option<crate::solidity::ExternalMethod>>,
+    /// Aggregate types which may arrive as lazy calldata views. Collected
+    /// before lowering readers so source order never changes their meaning.
+    pub(crate) calldata_views: Vec<ValueType>,
     pub(crate) deferred: bool,
     pub(crate) ready: bool,
 }

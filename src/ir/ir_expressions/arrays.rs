@@ -130,16 +130,13 @@ pub(crate) fn lower_array_subscript_expression(
         let ok_label = ctx.next_label();
         instructions.push(Instruction::LoadLocal(idx_local));
         instructions.push(Instruction::LoadLocal(arr_local));
-        instructions.push(Instruction::GetSize);
+        calldata_size(array, ctx, instructions);
         instructions.push(Instruction::BinaryOp(BinaryOperator::Ge));
         instructions.push(Instruction::JumpIf { target: ok_label });
         emit_panic(0x32, instructions);
         instructions.push(Instruction::Label(ok_label));
 
-        // Re-push [array, index] for ArrayGet.
-        instructions.push(Instruction::LoadLocal(arr_local));
-        instructions.push(Instruction::LoadLocal(idx_local));
-        instructions.push(Instruction::ArrayGet);
+        calldata_index(array, arr_local, idx_local, ctx, instructions);
         true
     } else {
         false

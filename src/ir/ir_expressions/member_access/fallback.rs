@@ -133,15 +133,14 @@ pub(crate) fn lower_generic_member_access(
     }
 
     // Memory struct field access: `tmp.field`
-    if let Some(ValueType::Struct { fields, .. }) = infer_type_from_expression(inner, ctx) {
+    if let Some(ty @ ValueType::Struct { fields, .. }) =
+        infer_type_from_expression(inner, ctx).as_ref()
+    {
         if let Some(field_index) = fields.iter().position(|field| field.name == member.name) {
             if !lower_expression(inner, ctx, instructions) {
                 return false;
             }
-            instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
-                BigInt::from(field_index as u64),
-            )));
-            instructions.push(Instruction::ArrayGet);
+            calldata_field(ty, field_index, ctx, instructions);
             return true;
         }
     }

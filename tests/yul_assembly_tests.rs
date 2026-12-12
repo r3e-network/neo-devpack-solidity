@@ -394,3 +394,52 @@ fn helper_variables_and_loop_targets_stay_in_their_own_frames() {
         );
     }
 }
+
+#[test]
+fn calldata_views_keep_offsets_and_copy_to_independent_memory() {
+    let source = include_str!("fixtures/solidity_compat/WordView.sol");
+    let cases: std::collections::BTreeMap<String, Vec<(String, String, Option<u64>)>> =
+        serde_json::from_str(include_str!("fixtures/solidity_compat/view_cases.json")).unwrap();
+    for level in [0, 2] {
+        let art = &compile_contracts(source, false, level).unwrap()[0];
+        assert!(!art
+            .warnings
+            .iter()
+            .any(|w| w.message.contains("compiled as no-op")));
+        for (method, hex, expected) in &cases["WordView"] {
+            let data = StackItem::byte_array(hex::decode(hex).unwrap());
+            let mut runtime = NeoRuntime::new(RuntimeConfig::default()).unwrap();
+            let r = runtime
+                .call_method(&art.bytecode, &art.tokens, &art.manifest, method, &[data])
+                .unwrap();
+            assert!(r.success, "{method}: {:?}", r.exception);
+            assert_eq!(
+                num_bigint::BigUint::from_bytes_le(&r.return_data),
+                expected.unwrap().into(),
+                "{method}"
+            );
+        }
+    }
+}
+
+#[test]
+fn indexed_struct_field_writes_evaluate_the_index_once() {
+    let src = r#"pragma solidity ^0.8.24;
+        contract C {
+            struct Row { uint value; bytes4 tag; }
+            function run() external pure returns (uint) {
+                Row[] memory rows = new Row[](2);
+                rows[0] = Row(8, 0x00000000);
+                rows[1] = Row(9, 0x00000000);
+                uint i;
+                rows[i++].value = 21;
+                rows[i++].value += 3;
+                rows[0].tag = 0x11223344;
+                require(rows[0].tag[0] == 0x11);
+                return i * 10000 + rows[0].value * 100 + rows[1].value;
+            }
+        }"#;
+    let (ok, data, exc) = compile_and_run(src, "run", &[]);
+    assert!(ok, "{exc:?}");
+    assert_eq!(num_bigint::BigUint::from_bytes_le(&data), 22112u32.into());
+}

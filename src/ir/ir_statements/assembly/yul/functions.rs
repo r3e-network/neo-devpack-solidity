@@ -58,10 +58,21 @@ pub(super) fn scope(
     if !scope.bindings.is_empty() {
         state.function_scopes.push(scope.clone());
     }
-    let mut ok = stmts
-        .iter()
-        .all(|s| lower_yul_statement(s, state, ctx, out))
-        && tail(state, ctx, out);
+    let mut rest = stmts;
+    let mut ok = true;
+    while let Some((stmt, next)) = rest.split_first() {
+        if let Some((success, consumed)) = views::lower(rest, state, ctx, out) {
+            ok = success;
+            rest = &rest[consumed..];
+        } else {
+            ok = lower_yul_statement(stmt, state, ctx, out);
+            rest = next;
+        }
+        if !ok {
+            break;
+        }
+    }
+    ok = ok && tail(state, ctx, out);
     while ok {
         let next = scope.pending.borrow_mut().pop_front();
         let Some(name) = next else { break };

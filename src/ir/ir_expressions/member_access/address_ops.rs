@@ -161,7 +161,7 @@ pub(crate) fn try_lower_length_property(
     }
 
     if lower_expression(inner, ctx, instructions) {
-        instructions.push(Instruction::GetSize);
+        calldata_size(inner, ctx, instructions);
         return Some(true);
     }
 

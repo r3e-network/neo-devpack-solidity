@@ -304,6 +304,7 @@ pub(crate) fn emit_ir_function(
                 }
                 ir::Instruction::Convert { target } => emit_convert(&mut local, *target),
                 ir::Instruction::IsType { target } => emit_is_type(&mut local, *target),
+                ir::Instruction::NewMap => local.push(OpCode::NEWMAP.byte()),
                 ir::Instruction::NewBuffer => emit_new_buffer(&mut local),
                 ir::Instruction::NewArray { .. } => emit_new_array(&mut local),
                 ir::Instruction::LoadReturnData => local.push(OpCode::LDSFLD3.byte()),

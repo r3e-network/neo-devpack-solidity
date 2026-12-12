@@ -492,7 +492,12 @@ impl Module {
         }
         plan.ready = true;
         for (method, first_pass) in pending {
-            match first_pass.unwrap_or_else(|| lower(method, &mut plan)) {
+            // Calldata views can flow through any internal call. Revisit
+            // readers once all producers in this contract are known.
+            let result = first_pass
+                .filter(|_| plan.calldata_views.is_empty())
+                .unwrap_or_else(|| lower(method, &mut plan));
+            match result {
                 Ok((function, mut helpers, mut function_warnings)) => {
                     yul_helpers.append(&mut helpers);
                     if matches!(function.kind, FunctionKind::Constructor) {
