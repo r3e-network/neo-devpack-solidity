@@ -37,6 +37,9 @@ pub(crate) fn lower_yul_block(
 ) -> bool {
     // Snapshot the instruction stream length so we can roll back on failure.
     let snapshot = instructions.len();
+    if selector_call::lower(block, ctx, instructions).is_some() {
+        return true;
+    }
 
     let mut state = YulLoweringState::new();
     if modexp::lower_words(block, ctx, instructions).is_some()
@@ -61,7 +64,11 @@ pub(crate) fn lower_yul_block(
         return true;
     }
 
-    for stmt in &block.statements {
+    let mut body = block.statements.as_slice();
+    if let Some(rest) = static_call::prefix(body, &mut state, ctx, instructions) {
+        body = rest;
+    }
+    for stmt in body {
         if !lower_yul_statement(stmt, &mut state, ctx, instructions) {
             // Roll back any partial IR so the enclosing caller can emit the
             // legacy no-op warning without leaving orphan instructions.
@@ -72,42 +79,16 @@ pub(crate) fn lower_yul_block(
 
     // Memory is block-local. Transient storage lives in the invocation's
     // static slots, so branches and internal calls need no map prelude.
-    let needs_memory_init = state.memory_local.is_some();
-    let needs_returndata_init = state.returndata_allocated_here;
-
-    if needs_memory_init || needs_returndata_init {
-        let mut init: Vec<Instruction> = Vec::new();
-        if let Some(mem_local) = state.memory_local {
-            init.push(Instruction::PushLiteral(LiteralValue::Integer(
-                BigInt::from(YUL_MEMORY_BYTES),
-            )));
-            init.push(Instruction::NewBuffer);
-            init.push(Instruction::StoreLocal(mem_local));
-        }
-        if needs_returndata_init {
-            let Some(rd_local) = state.returndata_local else {
-                ctx.record_error(
-                    "internal: returndata_allocated_here set but returndata_local was not populated",
-                );
-                instructions.truncate(snapshot);
-                return false;
-            };
-            // Task #184 — seed with an empty ByteString so `GetSize` returns 0
-            // and `returndatacopy(_, _, 0)` is a no-op. `NewBuffer(0)` would
-            // emit a zero-length Buffer which also reports Size 0, but the
-            // empty-ByteString literal matches the shape of a real callee's
-            // ByteString return value so the follow-up "stash after call"
-            // plumbing drops into the same slot without a type change.
-            init.push(Instruction::PushLiteral(
-                LiteralValue::ByteArray(Vec::new()),
-            ));
-            init.push(Instruction::StoreLocal(rd_local));
-        }
-        let tail = instructions.split_off(snapshot);
-        instructions.extend(init);
-        instructions.extend(tail);
+    if let Some(mem_local) = state.memory_local {
+        instructions.splice(
+            snapshot..snapshot,
+            [
+                Instruction::PushLiteral(LiteralValue::Integer(BigInt::from(YUL_MEMORY_BYTES))),
+                Instruction::NewBuffer,
+                Instruction::StoreLocal(mem_local),
+            ],
+        );
     }
-
     true
 }
 
@@ -122,23 +103,6 @@ pub(crate) const YUL_MEMORY_BYTES: u64 = 256;
 /// variable names to NeoVM local slots.
 pub(crate) struct YulLoweringState {
     memory_local: Option<usize>,
-    /// Task #184 — the yul-visible returndata buffer. EVM exposes the result
-    /// of the most-recent external call through `returndatasize` / `returndatacopy`.
-    /// NeoVM has no native returndata concept, so we model it as a per-function
-    /// ByteArray local `__yul_returndata` that is initialised to the empty
-    /// buffer (returndatasize = 0). Because Task #184 covers the degenerate
-    /// "no preceding external call" surface only, the buffer starts empty and
-    /// `returndatacopy` panics (Panic 0x32 / "returndata out of bounds") on
-    /// any non-zero-length read. A follow-up task can extend this to stash
-    /// the callee's return bytes after `Target(t).f()` / CALLT / DYNCALL so
-    /// `returndatacopy` recovers the real payload.
-    returndata_local: Option<usize>,
-    /// True iff this block is the one that first introduced the returndata
-    /// buffer. The block prelude will emit `PUSH0 ; NEWBUFFER ; StoreLocal`
-    /// so the buffer is initialised (to zero length) before any
-    /// returndatacopy. Subsequent yul blocks in the same function find the
-    /// slot via `ctx.resolve_local("__yul_returndata")` and skip the init.
-    returndata_allocated_here: bool,
     yul_locals: std::collections::HashMap<String, usize>,
 }
 
@@ -146,8 +110,6 @@ impl YulLoweringState {
     pub(crate) fn new() -> Self {
         Self {
             memory_local: None,
-            returndata_local: None,
-            returndata_allocated_here: false,
             yul_locals: std::collections::HashMap::new(),
         }
     }
@@ -162,28 +124,6 @@ impl YulLoweringState {
         }
         let slot = ctx.allocate_local("__yul_memory".to_string(), None);
         self.memory_local = Some(slot);
-        slot
-    }
-
-    /// Task #184 — lazily allocate the yul returndata buffer local. Mirrors
-    /// other function-scoped scratch slots (so a hypothetical
-    /// future "stash return value after Target(t).f()" shim can write to the
-    /// same buffer that `returndatacopy` reads from across yul blocks). The
-    /// block that first introduces the slot sets `returndata_allocated_here`
-    /// so `lower_yul_block` emits a `PUSH 0 ; NEWBUFFER ; StoreLocal` prelude
-    /// — an empty buffer models `returndatasize() == 0`, which is what the
-    /// minimal Task #184 surface needs (no preceding external call).
-    pub(crate) fn ensure_returndata(&mut self, ctx: &mut LoweringContext) -> usize {
-        if let Some(slot) = self.returndata_local {
-            return slot;
-        }
-        if let Some(existing) = ctx.resolve_local("__yul_returndata") {
-            self.returndata_local = Some(existing);
-            return existing;
-        }
-        let slot = ctx.allocate_local("__yul_returndata".to_string(), None);
-        self.returndata_local = Some(slot);
-        self.returndata_allocated_here = true;
         slot
     }
 }
@@ -240,4 +180,6 @@ mod dispatch;
 pub(crate) use dispatch::*;
 mod modexp;
 mod opcodes;
+mod selector_call;
+mod static_call;
 pub(crate) use opcodes::*;

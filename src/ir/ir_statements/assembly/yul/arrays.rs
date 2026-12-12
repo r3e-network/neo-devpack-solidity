@@ -285,7 +285,7 @@ pub(super) fn array_index<'a>(
     number(width, 32).then_some((array, index))
 }
 
-fn store(stmt: &Stmt) -> Option<(&Expr, &Expr)> {
+pub(super) fn store(stmt: &Stmt) -> Option<(&Expr, &Expr)> {
     let Stmt::FunctionCall(call) = stmt else {
         return None;
     };

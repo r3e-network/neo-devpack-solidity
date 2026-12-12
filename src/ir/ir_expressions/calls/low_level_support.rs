@@ -259,10 +259,86 @@ pub(crate) fn parse_low_level_call_data<'a>(
     }
 }
 
+pub(crate) fn selector_owner(expr: &Expression, ctx: &LoweringContext) -> Option<String> {
+    let Expression::MemberAccess(_, reference, member) = expr else {
+        return None;
+    };
+    if member.name != "selector" {
+        return None;
+    }
+    let Expression::MemberAccess(_, owner, _) = reference.as_ref() else {
+        return None;
+    };
+    if !is_contract_type_reference(owner, ctx) {
+        return None;
+    }
+    match owner.as_ref() {
+        Expression::Variable(id) | Expression::MemberAccess(_, _, id) => Some(id.name.clone()),
+        _ => None,
+    }
+}
+
+/// An explicit interface reference determines the return ABI, even when
+/// a caller has its own unrelated method with the same name and arity.
+pub(crate) fn low_level_output(
+    payload: &Expression,
+    method: &str,
+    arity: usize,
+    ctx: &LoweringContext,
+) -> Option<ValueType> {
+    let payload = match payload {
+        Expression::Parenthesis(_, inner) => return low_level_output(inner, method, arity, ctx),
+        Expression::FunctionCall(_, func, args)
+            if is_single_argument_bytes_or_type_wrapper(func, args) =>
+        {
+            return low_level_output(&args[0], method, arity, ctx)
+        }
+        Expression::FunctionCall(_, func, args) => {
+            let Expression::MemberAccess(_, _, encoder) = func.as_ref() else {
+                return None;
+            };
+            match (encoder.name.as_str(), args.first()) {
+                ("encodeCall", Some(reference)) => Some(reference),
+                ("encodeWithSelector", Some(Expression::MemberAccess(_, base, id)))
+                    if id.name == "selector" =>
+                {
+                    Some(base.as_ref())
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    };
+    if let Some(Expression::MemberAccess(_, owner, _)) = payload {
+        if is_contract_type_reference(owner, ctx) {
+            let name = match owner.as_ref() {
+                Expression::Variable(id) | Expression::MemberAccess(_, _, id) => &id.name,
+                _ => return None,
+            };
+            let mut outputs = ctx
+                .type_method_selectors(name, method)?
+                .iter()
+                .filter_map(|selector| {
+                    ctx.selector_registry
+                        .external_methods
+                        .get(&(name.clone(), *selector))?
+                        .as_ref()
+                })
+                .filter(|decl| decl.inputs.len() == arity);
+            let output = outputs.next()?.output.as_ref()?;
+            if outputs.all(|decl| decl.output.as_ref() == Some(output)) {
+                return Some(ValueType::from_neotype(output));
+            }
+            return None;
+        }
+    }
+    ctx.get_function_return_type(method, arity).cloned()
+}
+
 pub(crate) fn resolve_call_data_local(
     expr: &Expression,
     ctx: &LoweringContext,
-) -> Option<(usize, String)> {
+) -> Option<(usize, String, Option<ValueType>)> {
     match expr {
         Expression::Parenthesis(_, inner) => resolve_call_data_local(inner, ctx),
         Expression::FunctionCall(_, func, args)
@@ -272,8 +348,8 @@ pub(crate) fn resolve_call_data_local(
         }
         Expression::Variable(identifier) => {
             let slot = ctx.resolve_local(&identifier.name)?;
-            let method = ctx.call_data_method_for_local(slot)?.to_string();
-            Some((slot, method))
+            let (method, output) = ctx.call_data_locals.get(&slot)?.clone();
+            Some((slot, method, output))
         }
         _ => None,
     }

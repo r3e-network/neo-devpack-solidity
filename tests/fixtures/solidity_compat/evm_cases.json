@@ -1,11 +1,17 @@
 {
+  "AuthorityProbe": 159,
   "Bounds": 416,
   "BytePowers": 3324,
+  "CalldataWords": 25435,
+  "CallResults": 3286,
   "History": 2631,
+  "InterfaceProbe": 165,
   "MaxBytePowers": 1024,
   "MemoryWords": 4865,
   "PersistentSlots": 4252,
   "Powers": 505,
   "ShortText": 3206,
+  "SignatureCalldata": 100,
+  "SignatureProbe": 100,
   "WideHistory": 1752
 }

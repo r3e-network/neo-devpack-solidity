@@ -153,7 +153,7 @@ pub(super) fn packed_string(
     Some(())
 }
 
-fn memory_bytes(name: &str, state: &YulLoweringState, ctx: &LoweringContext) -> bool {
+pub(super) fn memory_bytes(name: &str, state: &YulLoweringState, ctx: &LoweringContext) -> bool {
     if state.yul_locals.contains_key(name) || ctx.storage_alias(name).is_some() {
         return false;
     }
@@ -275,6 +275,9 @@ pub(super) fn read_word(
     {
         return None;
     }
+    if let Some([addr]) = args(expr, "calldataload") {
+        return read_calldata(addr, state, ctx, out, false);
+    }
     let [addr] = args(expr, "mload")? else {
         return None;
     };
@@ -298,6 +301,57 @@ pub(super) fn read_payload(
         return Some(true);
     }
     let (base, index) = payload(addr, state, ctx)?;
+    read_at(base, index, state, ctx, out, numeric)
+}
+
+fn calldata_position<'a>(
+    addr: &'a Expr,
+    state: &YulLoweringState,
+    ctx: &LoweringContext,
+) -> Option<(&'a Expr, Position<'a>)> {
+    fn source<'a>(
+        expr: &'a Expr,
+        state: &YulLoweringState,
+        ctx: &LoweringContext,
+    ) -> Option<&'a Expr> {
+        let Expr::SuffixAccess(_, base, id) = expr else {
+            return None;
+        };
+        (id.name == "offset" && memory_bytes(variable(base)?, state, ctx)).then_some(base.as_ref())
+    }
+    if let Some(base) = source(addr, state, ctx) {
+        return Some((base, Position::Constant(0)));
+    }
+    let [a, b] = args(addr, "add")? else {
+        return None;
+    };
+    for (base, index) in [(a, b), (b, a)] {
+        if let Some(src) = source(base, state, ctx) {
+            return Some((src, Position::Index(index)));
+        }
+    }
+    None
+}
+
+pub(super) fn read_calldata(
+    addr: &Expr,
+    state: &mut YulLoweringState,
+    ctx: &mut LoweringContext,
+    out: &mut Vec<Instruction>,
+    numeric: bool,
+) -> Option<bool> {
+    let (base, index) = calldata_position(addr, state, ctx)?;
+    read_at(base, index, state, ctx, out, numeric)
+}
+
+fn read_at(
+    base: &Expr,
+    index: Position<'_>,
+    state: &mut YulLoweringState,
+    ctx: &mut LoweringContext,
+    out: &mut Vec<Instruction>,
+    numeric: bool,
+) -> Option<bool> {
     let id = ctx.next_label();
     let src = ctx.allocate_local(format!("__word_src_{id}"), None);
     let pos = ctx.allocate_local(format!("__word_pos_{id}"), None);
@@ -308,11 +362,36 @@ pub(super) fn read_payload(
     if !index.emit(state, ctx, out) {
         return Some(false);
     }
+    out.push(Instruction::StoreLocal(pos));
+    padded_slice(src, pos, int(32), ctx, out);
+    if numeric {
+        out.extend([
+            Instruction::Dup,
+            Instruction::ReverseItems,
+            Instruction::Convert {
+                target: ConvertTarget::Integer,
+            },
+        ]);
+    } else {
+        out.push(Instruction::Convert {
+            target: ConvertTarget::ByteArray,
+        });
+    }
+    Some(true)
+}
+
+/// Copy the visible prefix and zero-fill any bytes past the end.
+fn padded_slice(
+    src: usize,
+    pos: usize,
+    width: Instruction,
+    ctx: &mut LoweringContext,
+    out: &mut Vec<Instruction>,
+) {
     let copy = ctx.next_label();
     let done = ctx.next_label();
     out.extend([
-        Instruction::StoreLocal(pos),
-        int(32),
+        width.clone(),
         Instruction::NewBuffer,
         Instruction::LoadLocal(pos),
         Instruction::LoadLocal(src),
@@ -328,29 +407,102 @@ pub(super) fn read_payload(
         Instruction::LoadLocal(pos),
         Instruction::BinaryOp(BinaryOperator::Sub),
         Instruction::Dup,
-        int(32),
+        width.clone(),
         Instruction::BinaryOp(BinaryOperator::Gt),
         Instruction::JumpIf { target: copy },
         Instruction::Drop(ValueType::Any),
-        int(32),
+        width,
         Instruction::Label(copy),
         Instruction::MemCpy,
         Instruction::Label(done),
     ]);
-    if numeric {
+}
+
+/// Push a NeoVM buffer and its byte offset. Keep literal scratch-space
+/// addresses separate from Solidity references on both sides of a copy.
+pub(super) fn location(
+    addr: &Expr,
+    write: bool,
+    state: &mut YulLoweringState,
+    ctx: &mut LoweringContext,
+    out: &mut Vec<Instruction>,
+) -> bool {
+    if let Some((base, index)) = payload(addr, state, ctx) {
+        let ok = if write {
+            writable(base, state, ctx, out)
+        } else {
+            lower_yul_expression(base, state, ctx, out)
+        };
+        ok && index.emit(state, ctx, out)
+    } else {
+        out.push(Instruction::LoadLocal(state.ensure_memory(ctx)));
+        lower_yul_expression(addr, state, ctx, out)
+    }
+}
+
+pub(super) fn copy_calldata(
+    args: &[Expr],
+    state: &mut YulLoweringState,
+    ctx: &mut LoweringContext,
+    out: &mut Vec<Instruction>,
+) -> bool {
+    let [dest, source, count] = args else {
+        return false;
+    };
+    if super::arrays::number(count, 0) {
+        // Even with an empty range, evaluate non-trivial arguments.
+        for value in [source, dest] {
+            if calldata_position(value, state, ctx).is_none()
+                && payload(value, state, ctx).is_none()
+            {
+                if !lower_yul_expression(value, state, ctx, out) {
+                    return false;
+                }
+                out.push(Instruction::Drop(ValueType::Any));
+            }
+        }
+        return true;
+    }
+    // Starting at the end of calldata reads zeros of exactly count
+    // bytes. Base58 uses this to clear a prefix in a reused buffer.
+    if super::arrays::args(source, "calldatasize").is_some_and(<[_]>::is_empty) {
+        if !location(dest, true, state, ctx, out) || !lower_yul_expression(count, state, ctx, out) {
+            return false;
+        }
+        let id = ctx.next_label();
+        let len = ctx.allocate_local(format!("__zero_len_{id}"), None);
         out.extend([
             Instruction::Dup,
-            Instruction::ReverseItems,
-            Instruction::Convert {
-                target: ConvertTarget::Integer,
-            },
+            Instruction::StoreLocal(len),
+            Instruction::NewBuffer,
+            int(0),
+            Instruction::LoadLocal(len),
+            Instruction::MemCpy,
         ]);
-    } else {
-        out.push(Instruction::Convert {
-            target: ConvertTarget::ByteArray,
-        });
+        return true;
     }
-    Some(true)
+    let Some((base, index)) = calldata_position(source, state, ctx) else {
+        return false;
+    };
+    let id = ctx.next_label();
+    let src = ctx.allocate_local(format!("__calldata_src_{id}"), None);
+    let pos = ctx.allocate_local(format!("__calldata_pos_{id}"), None);
+    let len = ctx.allocate_local(format!("__calldata_len_{id}"), None);
+    if !location(dest, true, state, ctx, out) || !lower_yul_expression(base, state, ctx, out) {
+        return false;
+    }
+    out.push(Instruction::StoreLocal(src));
+    if !index.emit(state, ctx, out) {
+        return false;
+    }
+    out.push(Instruction::StoreLocal(pos));
+    if !lower_yul_expression(count, state, ctx, out) {
+        return false;
+    }
+    out.push(Instruction::StoreLocal(len));
+    padded_slice(src, pos, Instruction::LoadLocal(len), ctx, out);
+    out.extend([int(0), Instruction::LoadLocal(len), Instruction::MemCpy]);
+    true
 }
 
 /// Recognize a single cursor assignment. Save the object itself so that

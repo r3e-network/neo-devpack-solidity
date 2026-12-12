@@ -141,262 +141,103 @@ pub(crate) fn try_lower_low_level_address_call(
                 }
             }
 
-            match parse_low_level_call_data(&args[0], ctx) {
-                Ok(Some((method_name, encode_args))) => {
-                    let data_local = ctx.allocate_local("__call_data".to_string(), None);
-
-                    // Build tuple `(success, data)` as an array.
-                    let tuple_local = ctx.allocate_local("__call_tuple".to_string(), None);
-                    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
-                        BigInt::from(2u8),
-                    )));
-                    instructions.push(Instruction::NewArray {
-                        element_type: ValueType::Any,
-                    });
-                    instructions.push(Instruction::StoreLocal(tuple_local));
-
-                    if !lower_expression(inner.as_ref(), ctx, instructions) {
-                        return Some(false);
-                    }
-
-                    instructions.push(Instruction::PushLiteral(LiteralValue::String(
-                        method_name.as_bytes().to_vec(),
-                    )));
-
-                    let mut lowered = true;
-                    for call_arg in &encode_args {
-                        if !lower_expression(call_arg, ctx, instructions) {
-                            lowered = false;
-                        }
-                    }
-
-                    if !lowered {
-                        return Some(false);
-                    }
-
-                    if encode_args.is_empty() {
-                        instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
-                            BigInt::zero(),
-                        )));
-                        instructions.push(Instruction::NewArray {
-                            element_type: ValueType::Any,
-                        });
-                        instructions.push(Instruction::CallBuiltin {
-                            builtin: BuiltinCall::NativeCall {
-                                contract: NativeContract::StdLib,
-                                method: "serialize".to_string(),
-                            },
-                            arg_count: 1,
-                        });
-                    } else {
-                        instructions.push(Instruction::CallBuiltin {
-                            builtin: BuiltinCall::AbiEncode,
-                            arg_count: encode_args.len(),
-                        });
-                    }
-
-                    let catch_label = ctx.next_label();
-                    let end_label = ctx.next_label();
-                    instructions.push(Instruction::Try {
-                        catch_target: catch_label,
-                    });
-
-                    if is_staticcall {
-                        // CallFlags.ReadOnly (ReadStates | AllowCall).
-                        instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
-                            BigInt::from(0x05u8),
-                        )));
-                        instructions.push(Instruction::CallBuiltin {
-                            builtin: BuiltinCall::ContractCallWithFlags,
-                            arg_count: 4,
-                        });
-                    } else {
-                        instructions.push(Instruction::CallBuiltin {
-                            builtin: BuiltinCall::ContractCall,
-                            arg_count: 3,
-                        });
-                    }
-
-                    instructions.push(Instruction::StoreLocal(data_local));
-                    // Task #203 — stash the callee's return bytes into the
-                    // yul returndata buffer so `returndatacopy` /
-                    // `returndatasize` inside an `assembly { }` block recovers
-                    // the real payload. No-op when no yul block in this
-                    // function references `__yul_returndata`.
-                    if let Some(rd_local) = ctx.resolve_local("__yul_returndata") {
-                        instructions.push(Instruction::LoadLocal(data_local));
-                        instructions.push(Instruction::Dup);
-                        instructions.push(Instruction::StoreLocal(rd_local));
-                    }
-                    if let Some(return_type) = ctx
-                        .get_function_return_type(&method_name, encode_args.len())
-                        .cloned()
-                    {
-                        emit_reencoded_low_level_return_data(
-                            data_local,
-                            &return_type,
-                            ctx,
-                            instructions,
-                        );
-                    }
-
-                    // success at index 0
-                    instructions.push(Instruction::LoadLocal(tuple_local));
-                    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
-                        BigInt::zero(),
-                    )));
-                    instructions.push(Instruction::PushLiteral(LiteralValue::Boolean(true)));
-                    instructions.push(Instruction::ArraySet);
-
-                    // data at index 1
-                    instructions.push(Instruction::LoadLocal(tuple_local));
-                    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
-                        BigInt::one(),
-                    )));
-                    instructions.push(Instruction::LoadLocal(data_local));
-                    instructions.push(Instruction::ArraySet);
-
-                    instructions.push(Instruction::EndTry { target: end_label });
-
-                    instructions.push(Instruction::Label(catch_label));
-                    // The catch stack top is ALREADY the raw revert payload — the
-                    // EVM-canonical ABI envelope (`Error(string)` / `Panic(uint)` /
-                    // custom-error selector||abi.encode) pushed by the runtime
-                    // (try_frames.rs). Store it directly as the `bytes returndata`.
-                    // The old `StdLib.serialize` wrapped it in Neo binary framing
-                    // (`[0x28, varint(len), …]`) so `(bool ok, bytes data)` saw a
-                    // corrupted, prefixed blob (bug #28) and a no-reason revert came
-                    // back non-empty (bug #29). Coerce to ByteArray to pin the type
-                    // (matches the normal `catch (bytes)` binding in try_catch.rs).
-                    instructions.push(Instruction::Convert {
-                        target: ConvertTarget::ByteArray,
-                    });
-                    instructions.push(Instruction::StoreLocal(data_local));
-
-                    // success=false
-                    instructions.push(Instruction::LoadLocal(tuple_local));
-                    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
-                        BigInt::zero(),
-                    )));
-                    instructions.push(Instruction::PushLiteral(LiteralValue::Boolean(false)));
-                    instructions.push(Instruction::ArraySet);
-
-                    // data=serialized exception
-                    instructions.push(Instruction::LoadLocal(tuple_local));
-                    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
-                        BigInt::one(),
-                    )));
-                    instructions.push(Instruction::LoadLocal(data_local));
-                    instructions.push(Instruction::ArraySet);
-
-                    instructions.push(Instruction::EndTry { target: end_label });
-                    instructions.push(Instruction::Label(end_label));
-                    instructions.push(Instruction::LoadLocal(tuple_local));
-                    return Some(true);
+            let resolved = match parse_low_level_call_data(&args[0], ctx) {
+                Ok(Some((method, inputs))) => {
+                    let output = low_level_output(&args[0], &method, inputs.len(), ctx);
+                    Some((method, output, None, inputs))
                 }
-                Ok(None) => {}
+                Ok(None) => resolve_call_data_local(&args[0], ctx)
+                    .map(|(slot, method, output)| (method, output, Some(slot), Vec::new())),
                 Err(message) => {
                     ctx.record_error(message);
                     return Some(false);
                 }
-            }
-
-            if let Some((call_data_slot, method_name)) = resolve_call_data_local(&args[0], ctx) {
-                let data_local = ctx.allocate_local("__call_data".to_string(), None);
-
-                let tuple_local = ctx.allocate_local("__call_tuple".to_string(), None);
-                instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
-                    BigInt::from(2u8),
-                )));
-                instructions.push(Instruction::NewArray {
-                    element_type: ValueType::Any,
-                });
-                instructions.push(Instruction::StoreLocal(tuple_local));
-
-                if !lower_expression(inner.as_ref(), ctx, instructions) {
+            };
+            if let Some((method, output, saved, inputs)) = resolved {
+                use Instruction::{
+                    CallBuiltin, Convert, EndTry, GetSize, JumpIf, Label, LoadLocal, NewArray,
+                    Pack, PushLiteral, StoreLocal, Try,
+                };
+                let int = |n: usize| PushLiteral(LiteralValue::int(n));
+                if !lower_expression(inner, ctx, instructions) {
                     return Some(false);
                 }
-
-                instructions.push(Instruction::PushLiteral(LiteralValue::String(
-                    method_name.as_bytes().to_vec(),
-                )));
-                instructions.push(Instruction::LoadLocal(call_data_slot));
-
-                let catch_label = ctx.next_label();
-                let end_label = ctx.next_label();
-                instructions.push(Instruction::Try {
-                    catch_target: catch_label,
-                });
-
-                if is_staticcall {
-                    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
-                        BigInt::from(0x05u8),
-                    )));
-                    instructions.push(Instruction::CallBuiltin {
-                        builtin: BuiltinCall::ContractCallWithFlags,
-                        arg_count: 4,
-                    });
+                instructions.push(PushLiteral(LiteralValue::String(method.into_bytes())));
+                if let Some(slot) = saved {
+                    instructions.push(LoadLocal(slot));
+                } else if inputs.is_empty() {
+                    instructions.extend([
+                        int(0),
+                        NewArray {
+                            element_type: ValueType::Any,
+                        },
+                        CallBuiltin {
+                            builtin: BuiltinCall::NativeCall {
+                                contract: NativeContract::StdLib,
+                                method: "serialize".into(),
+                            },
+                            arg_count: 1,
+                        },
+                    ]);
                 } else {
-                    instructions.push(Instruction::CallBuiltin {
+                    for input in &inputs {
+                        if !lower_expression(input, ctx, instructions) {
+                            return Some(false);
+                        }
+                    }
+                    instructions.push(CallBuiltin {
+                        builtin: BuiltinCall::AbiEncode,
+                        arg_count: inputs.len(),
+                    });
+                }
+                let data = ctx.returndata_slot();
+                let catch = ctx.next_label();
+                let done = ctx.next_label();
+                let ok = ctx.allocate_local(format!("#call_ok_{done}"), None);
+                instructions.push(Try {
+                    catch_target: catch,
+                });
+                if is_staticcall {
+                    instructions.extend([
+                        int(5),
+                        CallBuiltin {
+                            builtin: BuiltinCall::ContractCallWithFlags,
+                            arg_count: 4,
+                        },
+                    ]);
+                } else {
+                    instructions.push(CallBuiltin {
                         builtin: BuiltinCall::ContractCall,
                         arg_count: 3,
                     });
                 }
-
-                instructions.push(Instruction::StoreLocal(data_local));
-                // Task #203 — stash the callee's return bytes into the yul
-                // returndata buffer so `returndatacopy` / `returndatasize`
-                // inside an `assembly { }` block recovers the real payload.
-                // No-op when no yul block in this function references
-                // `__yul_returndata`.
-                if let Some(rd_local) = ctx.resolve_local("__yul_returndata") {
-                    instructions.push(Instruction::LoadLocal(data_local));
-                    instructions.push(Instruction::Dup);
-                    instructions.push(Instruction::StoreLocal(rd_local));
+                instructions.push(StoreLocal(data));
+                if let Some(ty) = output {
+                    let empty = ctx.next_label();
+                    instructions.extend([LoadLocal(data), GetSize, JumpIf { target: empty }]);
+                    emit_reencoded_low_level_return_data(data, &ty, ctx, instructions);
+                    instructions.push(Label(empty));
                 }
-
-                instructions.push(Instruction::LoadLocal(tuple_local));
-                instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
-                    BigInt::zero(),
-                )));
-                instructions.push(Instruction::PushLiteral(LiteralValue::Boolean(true)));
-                instructions.push(Instruction::ArraySet);
-
-                instructions.push(Instruction::LoadLocal(tuple_local));
-                instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
-                    BigInt::one(),
-                )));
-                instructions.push(Instruction::LoadLocal(data_local));
-                instructions.push(Instruction::ArraySet);
-
-                instructions.push(Instruction::EndTry { target: end_label });
-
-                instructions.push(Instruction::Label(catch_label));
-                // Store the raw revert payload directly (see the mirror handler
-                // above): the runtime already pushes the EVM ABI envelope, so
-                // `StdLib.serialize` only added spurious Neo framing (bug #28/#29).
-                instructions.push(Instruction::Convert {
-                    target: ConvertTarget::ByteArray,
-                });
-                instructions.push(Instruction::StoreLocal(data_local));
-
-                instructions.push(Instruction::LoadLocal(tuple_local));
-                instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
-                    BigInt::zero(),
-                )));
-                instructions.push(Instruction::PushLiteral(LiteralValue::Boolean(false)));
-                instructions.push(Instruction::ArraySet);
-
-                instructions.push(Instruction::LoadLocal(tuple_local));
-                instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
-                    BigInt::one(),
-                )));
-                instructions.push(Instruction::LoadLocal(data_local));
-                instructions.push(Instruction::ArraySet);
-
-                instructions.push(Instruction::EndTry { target: end_label });
-                instructions.push(Instruction::Label(end_label));
-                instructions.push(Instruction::LoadLocal(tuple_local));
+                // Reverts already carry their own bytes. Keep them intact for
+                // both the Solidity tuple and later Yul returndata reads.
+                instructions.extend([
+                    PushLiteral(LiteralValue::Boolean(true)),
+                    StoreLocal(ok),
+                    EndTry { target: done },
+                    Label(catch),
+                    Convert {
+                        target: ConvertTarget::ByteArray,
+                    },
+                    StoreLocal(data),
+                    PushLiteral(LiteralValue::Boolean(false)),
+                    StoreLocal(ok),
+                    EndTry { target: done },
+                    Label(done),
+                    LoadLocal(data),
+                    LoadLocal(ok),
+                    int(2),
+                    Pack,
+                ]);
                 return Some(true);
             }
 

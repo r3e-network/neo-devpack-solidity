@@ -401,6 +401,24 @@ impl NeoxpEnv {
         }
     }
 
+    /// Deploy a second contract to the same private chain and direct the
+    /// next invocations to it. Keep the existing contract accessible as a peer.
+    fn deploy_peer(&mut self, nef: &Path) {
+        let chain = chain_str(&self.chain);
+        self.contract_hash = Self::run(
+            &self.neoxp,
+            &self.home,
+            &["contract", "hash", "-i", chain, nef_str(nef), "node1"],
+        )
+        .trim()
+        .to_owned();
+        Self::run(
+            &self.neoxp,
+            &self.home,
+            &["contract", "deploy", "-i", chain, nef_str(nef), "node1"],
+        );
+    }
+
     /// Invoke `method(args)` on the deployed contract via
     /// `neoxp contract invoke -r -j` and return the integer result.
     /// Mirrors the smoke script's invoke JSON + result parsing
@@ -592,14 +610,28 @@ contract Items is ERC1155 {
     let has_wide = fs::read_to_string(checkpoints)
         .unwrap()
         .contains("struct Trace256");
+    let has_calldata = fs::read_to_string(
+        Path::new(&modules).join("@openzeppelin/contracts/utils/cryptography/SignatureChecker.sol"),
+    )
+    .unwrap()
+    .contains("function isValidERC1271SignatureNowCalldata(");
     for (name, expected) in cases {
-        if name == "WideHistory" && !has_wide {
+        if (name == "WideHistory" && !has_wide) || (name == "SignatureCalldata" && !has_calldata) {
             continue;
         }
         let source = fs::read_to_string(fixtures.join(format!("{name}.sol"))).unwrap();
         compile(&name, &source);
-        let chain = NeoxpEnv::deploy(&work.path().join(format!("{name}.nef")));
+        let mut chain = NeoxpEnv::deploy(&work.path().join(format!("{name}.nef")));
         assert_eq!(chain.invoke("run", &[]), BigUint::from(expected), "{name}");
+        if name == "SignatureProbe" {
+            let caller = include_str!("fixtures/solidity_compat/SignatureClient.sol").replace(
+                "0x1111111111111111111111111111111111111111",
+                &chain.contract_hash,
+            );
+            compile("SignatureClient", &caller);
+            chain.deploy_peer(&work.path().join("SignatureClient.nef"));
+            assert_eq!(chain.invoke("run", &[]), BigUint::from(1271u32));
+        }
     }
     for (name, source, artifact, expected) in [
         (

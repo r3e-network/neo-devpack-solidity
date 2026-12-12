@@ -24,9 +24,14 @@ for (const root of roots) {
   const pkg = join(root, "@openzeppelin/contracts");
   const version = JSON.parse(read(join(pkg, "package.json"))).version;
   const wide = read(join(pkg, "utils/structs/Checkpoints.sol")).includes("struct Trace256");
-  const names = Object.keys(cases).filter((name) => name !== "WideHistory" || wide);
+  const calldata = read(join(pkg, "utils/cryptography/SignatureChecker.sol"))
+    .includes("function isValidERC1271SignatureNowCalldata(");
+  const names = Object.keys(cases).filter((name) =>
+    (name !== "WideHistory" || wide) && (name !== "SignatureCalldata" || calldata));
   assert(names.length > 0);
-  const sources = {};
+  const sources = {
+    "SignatureClient.sol": { content: read(join(fixtures, "SignatureClient.sol")) },
+  };
   for (const name of names) {
     const file = name + ".sol";
     sources[file] = { content: read(join(fixtures, file)) };
@@ -50,6 +55,8 @@ for (const root of roots) {
     const artifact = output.contracts[name + ".sol"][name].evm;
     const evm = await createEVM();
     await evm.stateManager.putAccount(address, new Account());
+    // Self-calls must resolve the same runtime code as the entry point.
+    await evm.stateManager.putCode(address, Buffer.from(artifact.deployedBytecode.object, "hex"));
     const result = await evm.runCode({
       to: address,
       code: Buffer.from(artifact.deployedBytecode.object, "hex"),
@@ -62,5 +69,19 @@ for (const root of roots) {
     const value = BigInt("0x" + Buffer.from(result.returnValue).toString("hex"));
     assert.equal(value, BigInt(cases[name]), label);
     console.log(label, value.toString());
+    if (name === "SignatureProbe") {
+      const client = output.contracts["SignatureClient.sol"].SignatureClient.evm;
+      const from = createAddressFromString("0x2222222222222222222222222222222222222222");
+      const peer = await evm.runCode({
+        to: from,
+        code: Buffer.from(client.deployedBytecode.object, "hex"),
+        data: Buffer.from(client.methodIdentifiers["run()"], "hex"),
+        gasLimit: 100_000_000n,
+      });
+      assert.ifError(peer.exceptionError);
+      assert.equal(peer.returnValue.length, 32);
+      assert.equal(BigInt("0x" + Buffer.from(peer.returnValue).toString("hex")), 1271n);
+      console.log(version, "SignatureClient", "1271");
+    }
   }
 }

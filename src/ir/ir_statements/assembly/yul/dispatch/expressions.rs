@@ -62,6 +62,15 @@ pub(crate) fn lower_yul_expression(
             }
             false
         }
+        YulExpression::SuffixAccess(_, base, id) if id.name == "length" => {
+            if !arrays::variable(base).is_some_and(|name| buffers::memory_bytes(name, state, ctx))
+                || !lower_yul_expression(base, state, ctx, instructions)
+            {
+                return false;
+            }
+            instructions.push(Instruction::GetSize);
+            true
+        }
         YulExpression::FunctionCall(call) => {
             if call.id.name == "add" && arrays::begin(expr, state, ctx, instructions).is_some() {
                 return true;
@@ -80,6 +89,13 @@ pub(crate) fn lower_yul_function_call_as_expression(
 ) -> bool {
     let name = call.id.name.as_str();
     match name {
+        "staticcall" => static_call::encoded(&call.arguments, state, ctx, instructions).is_some(),
+        "calldataload" => {
+            let [addr] = call.arguments.as_slice() else {
+                return false;
+            };
+            buffers::read_calldata(addr, state, ctx, instructions, true).unwrap_or(false)
+        }
         "byte" => buffers::byte(&call.arguments, state, ctx, instructions),
         "mload" => {
             if call.arguments.len() != 1 {
@@ -120,17 +136,10 @@ pub(crate) fn lower_yul_function_call_as_expression(
             lower_yul_tload(&call.arguments[0], state, ctx, instructions)
         }
         "returndatasize" => {
-            // Task #184 — `returndatasize()` returns the byte length of the
-            // last-call returndata buffer. Because the Task #184 minimal
-            // surface leaves `__yul_returndata` at its empty-byte seed, this
-            // evaluates to 0 on any top-level call. Added here so yul bodies
-            // that guard `returndatacopy` with a `returndatasize()` check
-            // (idiomatic EVM pattern: `if lt(returndatasize(), len) { revert }`)
-            // compile without dropping to the legacy no-op warning path.
             if !call.arguments.is_empty() {
                 return false;
             }
-            let rd_local = state.ensure_returndata(ctx);
+            let rd_local = ctx.returndata_slot();
             instructions.push(Instruction::LoadLocal(rd_local));
             instructions.push(Instruction::GetSize);
             true
@@ -404,52 +413,12 @@ pub(crate) fn lower_yul_function_call_as_expression(
             )));
             true
         }
-        "calldatacopy" => {
-            // calldatacopy(dst, src, len): copy from calldata to memory. Neo has no
-            // calldata; for len==0 this is a no-op, otherwise we copy zeros.
-            if call.arguments.len() != 3 {
-                return false;
-            }
-            let mem_local = state.ensure_memory(ctx);
-            // Evaluate dst, src, len.
-            if !lower_yul_expression(&call.arguments[0], state, ctx, instructions) {
-                return false;
-            }
-            let dst_local = ctx.allocate_local("__yul_cdc_dst".to_string(), None);
-            instructions.push(Instruction::StoreLocal(dst_local));
-            if !lower_yul_expression(&call.arguments[1], state, ctx, instructions) {
-                return false;
-            }
-            let _src_local = ctx.allocate_local("__yul_cdc_src".to_string(), None);
-            instructions.push(Instruction::StoreLocal(_src_local));
-            if !lower_yul_expression(&call.arguments[2], state, ctx, instructions) {
-                return false;
-            }
-            let len_local = ctx.allocate_local("__yul_cdc_len".to_string(), None);
-            instructions.push(Instruction::StoreLocal(len_local));
-            // Allocate a zero buffer of length `len` and copy into memory at dst.
-            instructions.push(Instruction::LoadLocal(len_local));
-            instructions.push(Instruction::NewBuffer);
-            let zero_local = ctx.allocate_local("__yul_cdc_zero".to_string(), None);
-            instructions.push(Instruction::StoreLocal(zero_local));
-            instructions.push(Instruction::LoadLocal(mem_local));
-            instructions.push(Instruction::LoadLocal(dst_local));
-            instructions.push(Instruction::LoadLocal(zero_local));
-            instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
-                BigInt::zero(),
-            )));
-            instructions.push(Instruction::LoadLocal(len_local));
-            instructions.push(Instruction::MemCpy);
-            true
-        }
         "keccak256" => {
             // keccak256(ptr, size): hash the memory slice.
             if call.arguments.len() != 2 {
                 return false;
             }
-            let mem_local = state.ensure_memory(ctx);
-            instructions.push(Instruction::LoadLocal(mem_local));
-            if !lower_yul_expression(&call.arguments[0], state, ctx, instructions) {
+            if !buffers::location(&call.arguments[0], false, state, ctx, instructions) {
                 return false;
             }
             if !lower_yul_expression(&call.arguments[1], state, ctx, instructions) {

@@ -130,7 +130,12 @@ pub(crate) fn lower_variable_definition_statement(
                                     });
                                 }
                                 instructions.push(Instruction::StoreLocal(slot));
-                                ctx.set_call_data_local(slot, method_name);
+                                ctx.set_call_data_local(
+                                    slot,
+                                    method_name,
+                                    initializer,
+                                    encode_args.len(),
+                                );
                             }
                         }
                         Ok(None) => {
@@ -189,6 +194,9 @@ pub(crate) fn lower_variable_definition_statement(
                                 }
                             }
                             if handled {
+                                if let Some(owner) = selector_owner(initializer, ctx) {
+                                    ctx.selector_owners.insert(slot, owner);
+                                }
                                 instructions.push(Instruction::StoreLocal(slot));
                                 ctx.clear_call_data_local(slot);
                             }

@@ -442,25 +442,12 @@ pub(crate) fn lower_yul_function_call_as_statement(
             instructions.push(Instruction::Drop(ValueType::Any));
             true
         }
-        "calldatacopy" => {
-            if call.arguments.len() != 3 {
-                return false;
-            }
-            for arg in &call.arguments {
-                if !lower_yul_expression(arg, state, ctx, instructions) {
-                    return false;
-                }
-                instructions.push(Instruction::Drop(ValueType::Any));
-            }
-            true
-        }
+        "calldatacopy" => buffers::copy_calldata(&call.arguments, state, ctx, instructions),
         "keccak256" => {
             if call.arguments.len() != 2 {
                 return false;
             }
-            let mem_local = state.ensure_memory(ctx);
-            instructions.push(Instruction::LoadLocal(mem_local));
-            if !lower_yul_expression(&call.arguments[0], state, ctx, instructions) {
+            if !buffers::location(&call.arguments[0], false, state, ctx, instructions) {
                 return false;
             }
             if !lower_yul_expression(&call.arguments[1], state, ctx, instructions) {
@@ -643,16 +630,6 @@ pub(crate) fn lower_yul_function_call_as_statement(
             )
         }
         "returndatacopy" => {
-            // Task #184 — `returndatacopy(dst, src, len)` copies `len` bytes
-            // from the last-call returndata buffer into yul memory at `dst`,
-            // reading from returndata offset `src`. Currently modeled against
-            // a lazily-initialised empty `__yul_returndata` buffer (see
-            // `ensure_returndata` comments): any non-zero-length read panics
-            // with `"returndata: read past returndatasize"` because no prior
-            // external call has populated the buffer. A follow-up task can
-            // extend `Target(t).f()` / CALLT / DYNCALL sites to stash the
-            // callee's return bytes into the same slot so this opcode
-            // recovers the real payload.
             if call.arguments.len() != 3 {
                 return false;
             }

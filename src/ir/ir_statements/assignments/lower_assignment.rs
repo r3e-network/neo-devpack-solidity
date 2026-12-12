@@ -507,7 +507,7 @@ pub(crate) fn lower_assignment(
                             });
                         }
                         instructions.push(Instruction::StoreLocal(index));
-                        ctx.set_call_data_local(index, method_name);
+                        ctx.set_call_data_local(index, method_name, rhs, encode_args.len());
                     }
                 }
                 Ok(None) => {
@@ -615,7 +615,7 @@ pub(crate) fn lower_assignment(
                         });
                     }
                     instructions.push(Instruction::StoreLocal(index));
-                    ctx.set_call_data_local(index, method_name);
+                    ctx.set_call_data_local(index, method_name, rhs, encode_args.len());
                 }
             }
             Ok(None) => {

@@ -10,6 +10,98 @@ fn check_run(source: &str, expected: u64) {
 }
 
 #[test]
+fn yul_selector_calls_require_matching_offsets_and_declared_abi() {
+    let source = r#"
+        pragma solidity ^0.8.24;
+        interface ICheck {
+            function check(bytes32 digest, bytes calldata data) external view returns (bytes4);
+        }
+        contract C {
+            function verify(address recipient, bytes32 hash, bytes memory input) external view returns (bool result) {
+                bytes4 id = ICheck.check.selector;
+                uint n = input.length;
+                assembly {
+                    let p := mload(64)
+                    mstore(p,id)
+                    mstore(add(p,4),hash)
+                    mstore(add(p,36),64)
+                    mcopy(add(p,68),input,add(n,32))
+                    let ok := staticcall(gas(), recipient, p, add(n,100), 0, 32)
+                    result := and(ok, and(gt(returndatasize(),31), eq(mload(0),id)))
+                }
+            }
+        }"#;
+    let compile = |s: &str| {
+        let contracts = compile_contracts(s, false, 2).unwrap();
+        let c = contracts
+            .iter()
+            .find(|art| art.metadata.name == "C")
+            .unwrap();
+        let skipped = c
+            .warnings
+            .iter()
+            .any(|w| w.message.contains("compiled as no-op"));
+        let call = c.manifest["permissions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["methods"] == serde_json::json!(["check"]));
+        (skipped, call)
+    };
+    assert_eq!(compile(source), (false, true));
+    for (from, to) in [
+        ("returns (bytes4)", "returns (uint)"),
+        ("add(p,68)", "add(p,67)"),
+        ("add(n,100)", "add(n,96)"),
+        ("gt(returndatasize(),31)", "gt(returndatasize(),30)"),
+        ("input.length", "input.length + 1"),
+    ] {
+        assert_eq!(compile(&source.replace(from, to)), (true, false), "{from}");
+    }
+}
+
+#[test]
+fn last_call_bytes_are_available_before_the_first_assembly_block() {
+    check_contract(
+        include_str!("fixtures/solidity_compat/CallResults.sol"),
+        "CallResults",
+        3286,
+    );
+}
+
+#[test]
+fn calldata_word_reads_and_overlapping_copies() {
+    use neo_devpack_solidity::runtime::types::StackItem;
+    let src = include_str!("fixtures/solidity_compat/CalldataWords.sol");
+    let mut bytes: Vec<u8> = (0..32).collect();
+    bytes[0] = 128;
+    bytes.extend([254, 171, 255]);
+    for level in [0, 2] {
+        let contracts = compile_contracts(src, false, level).unwrap();
+        let art = &contracts[0];
+        assert!(!art
+            .warnings
+            .iter()
+            .any(|w| w.message.contains("compiled as no-op")));
+        let mut rt = NeoRuntime::new(RuntimeConfig::default()).unwrap();
+        let result = rt
+            .call_method(
+                &art.bytecode,
+                &art.tokens,
+                &art.manifest,
+                "inspect",
+                &[StackItem::byte_array(bytes.clone()), StackItem::Integer(32)],
+            )
+            .unwrap();
+        assert!(result.success, "fault at -O{level}: {:?}", result.exception);
+        assert_eq!(
+            BigUint::from_bytes_le(&result.return_data),
+            BigUint::from(25435u32)
+        );
+    }
+}
+
+#[test]
 fn assembly_writes_are_visible_to_solidity_aliases_and_later_blocks() {
     check_contract(
         include_str!("fixtures/solidity_compat/MemoryWords.sol"),

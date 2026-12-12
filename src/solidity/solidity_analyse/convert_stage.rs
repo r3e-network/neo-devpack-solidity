@@ -45,6 +45,7 @@ pub(crate) fn build_selector_registry(
         String,
         std::collections::HashMap<String, Vec<[u8; 4]>>,
     > = std::collections::HashMap::new();
+    let mut external_methods = std::collections::HashMap::new();
     let mut interface_types: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut internal_library_functions = std::collections::HashMap::new();
     let mut library_signatures = std::collections::HashMap::new();
@@ -171,6 +172,30 @@ pub(crate) fn build_selector_registry(
                 })
                 .collect();
             let selector = compute_function_selector(&function.name, &param_signatures);
+            let output = match function.returns.as_slice() {
+                [ret] => NeoType::from_solidity_with_aliases(
+                    &ret.ty,
+                    &sel_struct_types,
+                    &sel_enum_types,
+                    &registry_contract_types,
+                    &selector_contract.type_aliases,
+                )
+                .ok(),
+                _ => None,
+            };
+            let method = ExternalMethod {
+                name: function.name.clone(),
+                inputs: param_signatures,
+                output,
+            };
+            external_methods
+                .entry((contract.name.clone(), selector))
+                .and_modify(|entry: &mut Option<ExternalMethod>| {
+                    if entry.as_ref() != Some(&method) {
+                        *entry = None;
+                    }
+                })
+                .or_insert(Some(method));
             per_type
                 .entry(function.name.clone())
                 .or_default()
@@ -180,6 +205,7 @@ pub(crate) fn build_selector_registry(
         type_method_selectors.insert(contract.name.clone(), per_type);
     }
     std::sync::Arc::new(SelectorRegistry {
+        external_methods,
         internal_library_functions,
         library_signatures,
         library_value_types,

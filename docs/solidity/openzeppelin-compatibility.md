@@ -9,8 +9,8 @@ must have an ABI method list with offsets inside the script.
 
 | OpenZeppelin | v0.32.1 | v0.33.0 | Current | Skipped assembly in v0.33.0 | Skipped assembly now | Runtime trap now |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 5.4.0 | 240 / 291 | 291 / 291 | 291 / 291 | 101 | 35 | 0 |
-| 5.6.1 | 244 / 312 | 312 / 312 | 312 / 312 | 141 | 97 | 0 |
+| 5.4.0 | 240 / 291 | 291 / 291 | 291 / 291 | 101 | 29 | 0 |
+| 5.6.1 | 244 / 312 | 312 / 312 | 312 / 312 | 141 | 49 | 0 |
 
 Counts include libraries, interfaces, and abstract contracts. Each warning
 column counts entry files with at least one matching diagnostic anywhere in
@@ -40,6 +40,21 @@ Check the actual execution paths of a port before relying on its behavior.
   of its payload, padding partial reads on the right. Typed `mstore` writes
   update the visible bytes of a memory buffer. NeoVM does not retain any
   bytes written past the declared length in the EVM padding area.
+- For `abi.encodeCall` and `abi.encodeWithSelector` with a qualified
+  interface reference, low-level calls use that declaration's return type.
+  A local method with the same name and arity can have a different return
+  type. The compiler preserves this information for a saved payload too.
+- The compiler recognizes the typed read-only call frames used by
+  `SignatureChecker` for ERC-1271, `ERC165Checker` and `AuthorityUtils`.
+  It emits `System.Contract.Call` with read-only flags and the resolved
+  Neo method name. This requires a deployed Neo contract implementing the
+  corresponding method. Dynamic addresses can require wildcard contract
+  permissions in the manifest. Inspect the allowed methods before deployment.
+- Yul can read words at a typed byte slice's `.offset`, copy the slice
+  to memory with zero padding, and use overlapping `mcopy` within a
+  buffer. The return bytes from a supported low-level call remain visible
+  to `returndatasize` and `returndatacopy` across Solidity block boundaries.
+  Copying a nonempty range past the result length throws.
 - Both `Math.tryModExp` overloads and direct calls to `address(5).staticcall`
   are supported. The variable-width path uses the
   [EIP-198](https://eips.ethereum.org/EIPS/eip-198) input layout and the
@@ -161,8 +176,11 @@ node scripts/check_openzeppelin_evm.mjs target/evm target/compat/node_modules ta
 This compiles the cases listed in `tests/fixtures/solidity_compat/evm_cases.json`
 with solc and runs each `run()` method in a fresh EthereumJS EVM. These cases
 have no constructor and start with empty storage. The Neo Express tests
-read the same expected return values. The Trace256 case runs only when
-the installed Checkpoints library declares that type.
+read the same expected return values. The EVM runner installs each
+contract's runtime code at its address to support self-calls, then runs
+a separate client against the signature probe. Trace256 and the calldata
+variant of ERC-1271 run only when their declarations are present in the
+installed package.
 
 ## Modular exponentiation benchmark
 
@@ -213,6 +231,12 @@ operations within individual invocations on temporary Neo Express chains.
 | Powers | Integer modular exponentiation, zero modulus, zero exponent and high-bit operands |
 | BytePowers | Raw precompile calls, leading zeroes, empty inputs and a 257-bit modulus |
 | MaxBytePowers | 1,024-byte base and modulus with exponent 65,537 and a full output digest check |
+| AuthorityProbe | Two-word canCall result, oversized delay and reverted call |
+| InterfaceProbe | ERC-165 detection, supported and unknown IDs, reverted call |
+| SignatureProbe and SignatureCalldata | Matching, mismatched and reverted contract responses for memory and calldata signatures |
+| SignatureClient | Independent deployment calling the signature probe, with a conflicting local return type |
+| CallResults | Stored and inline ABI payloads, repeated calls, return data length and partial copies |
+| CalldataWords | Full and partial words, zero extension, overlapping memory copies and hashing |
 | MemoryWords | Shared buffers, numeric and fixed-byte writes, partial words and string literals |
 | ShortText | Short and empty strings, a 32-byte fallback, and preserving the saved value |
 | Set snapshots | Copy, clear, reinsert and retain independent values under two mapping keys |
@@ -244,8 +268,15 @@ The compiler reports `W_TRANSIENT_INVOCATION` for typed transient state.
 
 Raw Yul scratch memory is block-local and bounded to 256 bytes. The
 recognized array and byte operations use separate NeoVM objects. Arbitrary
-pointer casts, overlapping writes and cross-block scratch data are outside
-the tested subset. The sorting checks use uint256 elements.
+pointer casts and cross-block scratch data are outside the tested subset.
+The sorting checks use uint256 elements.
+
+These call adapters do not provide general EVM call emulation. The
+selector, payload layout and result type must be identifiable. The
+30,000-gas ERC-165 stipend has no separate enforcement on Neo. Execution
+uses the Neo invocation budget. The signature fixtures check contract
+responses, not the EOA recovery path. Raw calldata addresses unrelated to
+a typed byte slice and unrestricted delegate calls remain unsupported.
 
 The tests do not cover ERC1155 receiver callbacks, upgrade transactions,
 or every imported method. ERC1155 has no direct Neo token standard equivalent.

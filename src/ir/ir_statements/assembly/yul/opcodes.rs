@@ -276,33 +276,13 @@ pub(crate) fn lower_yul_mcopy(
     ctx: &mut LoweringContext,
     instructions: &mut Vec<Instruction>,
 ) -> bool {
-    let mem_local = state.ensure_memory(ctx);
-    let tmp = ctx.next_label();
-    let dst_local = ctx.allocate_local(format!("__yul_mcopy_dst_{tmp}"), None);
-    let src_local = ctx.allocate_local(format!("__yul_mcopy_src_{tmp}"), None);
-    let len_local = ctx.allocate_local(format!("__yul_mcopy_len_{tmp}"), None);
-
-    if !lower_yul_expression(dst_expr, state, ctx, instructions) {
+    if !buffers::location(dst_expr, true, state, ctx, instructions)
+        || !buffers::location(src_expr, false, state, ctx, instructions)
+        || !lower_yul_expression(len_expr, state, ctx, instructions)
+    {
         return false;
     }
-    instructions.push(Instruction::StoreLocal(dst_local));
-    if !lower_yul_expression(src_expr, state, ctx, instructions) {
-        return false;
-    }
-    instructions.push(Instruction::StoreLocal(src_local));
-    if !lower_yul_expression(len_expr, state, ctx, instructions) {
-        return false;
-    }
-    instructions.push(Instruction::StoreLocal(len_local));
-
-    // MEMCPY(mem, dst, mem, src, len) — src is the same Buffer.
-    instructions.push(Instruction::LoadLocal(mem_local));
-    instructions.push(Instruction::LoadLocal(dst_local));
-    instructions.push(Instruction::LoadLocal(mem_local));
-    instructions.push(Instruction::LoadLocal(src_local));
-    instructions.push(Instruction::LoadLocal(len_local));
     instructions.push(Instruction::MemCpy);
-    let _ = state;
     true
 }
 
@@ -569,12 +549,6 @@ pub(crate) fn lower_yul_tload(
 /// `Panic(0x32)` (read past returndatasize). When `len == 0`, the opcode
 /// is a strict no-op regardless of `src`/`dst`.
 ///
-/// Task #184 surface: the minimal harness (`batch76_zz4`) exercises the
-/// "no preceding external call" case where `returndatasize() == 0`, so the
-/// bounds check always fires on any non-zero-length read. We still
-/// implement the full `MemCpy` path so a follow-up task can populate
-/// `__yul_returndata` after external calls without revisiting this lower.
-///
 /// Generated shape (pseudocode):
 /// ```text
 ///   // 1. Evaluate & stash args.
@@ -606,95 +580,49 @@ pub(crate) fn lower_yul_returndatacopy(
     ctx: &mut LoweringContext,
     instructions: &mut Vec<Instruction>,
 ) -> bool {
-    let mem_local = state.ensure_memory(ctx);
-    let rd_local = state.ensure_returndata(ctx);
-
-    // Evaluate dst, src, len in that order (yul's left-to-right semantic) and
-    // stash each in its own local so the bounds check and MEMCPY can reference
-    // them multiple times without re-evaluating (which would double any side
-    // effects in the source expressions).
-    let tmp_id = ctx.next_label();
-
-    if !lower_yul_expression(dst_expr, state, ctx, instructions) {
+    use Instruction::{BinaryOp, JumpIf, Label, LoadLocal, StoreLocal};
+    let rd = ctx.returndata_slot();
+    let skip = ctx.next_label();
+    let ok = ctx.next_label();
+    let dst = ctx.allocate_local(format!("__rd_dst_{skip}"), None);
+    let pos = ctx.allocate_local(format!("__rd_pos_{skip}"), None);
+    let src = ctx.allocate_local(format!("__rd_src_{skip}"), None);
+    let len = ctx.allocate_local(format!("__rd_len_{skip}"), None);
+    if !buffers::location(dst_expr, true, state, ctx, instructions) {
         return false;
     }
-    let dst_local = ctx.allocate_local(format!("__yul_rdc_dst_{tmp_id}"), None);
-    instructions.push(Instruction::StoreLocal(dst_local));
-
+    instructions.extend([StoreLocal(pos), StoreLocal(dst)]);
     if !lower_yul_expression(src_expr, state, ctx, instructions) {
         return false;
     }
-    let src_local = ctx.allocate_local(format!("__yul_rdc_src_{tmp_id}"), None);
-    instructions.push(Instruction::StoreLocal(src_local));
-
+    instructions.push(StoreLocal(src));
     if !lower_yul_expression(len_expr, state, ctx, instructions) {
         return false;
     }
-    let len_local = ctx.allocate_local(format!("__yul_rdc_len_{tmp_id}"), None);
-    instructions.push(Instruction::StoreLocal(len_local));
-
-    let skip_label = ctx.next_label(); // target for len == 0 fast path
-    let ok_label = ctx.next_label(); // target for (src+len) <= rdsize branch
-
-    // Fast path: if `len == 0`, skip the whole copy (including the bounds
-    // check — EVM spec treats zero-length returndatacopy as a no-op even
-    // when returndatasize() is 0).
-    //
-    //   LoadLocal(len); Push(0); BinaryOp(Ne) → Boolean(len != 0)
-    //   JumpIf(skip_label)   — IR JumpIf = JMPIFNOT: branches when falsy,
-    //                          i.e. when (len != 0) is false, i.e. len == 0.
-    instructions.push(Instruction::LoadLocal(len_local));
-    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
-        BigInt::zero(),
-    )));
-    instructions.push(Instruction::BinaryOp(BinaryOperator::Ne));
-    instructions.push(Instruction::JumpIf { target: skip_label });
-
-    // Bounds check: compute (src + len) and compare with returndatasize.
-    //
-    //   Push (src + len)
-    //   Push rdsize
-    //   Compute (src + len) <= rdsize  ⇒  push Boolean
-    //   JumpIf(ok_label) — branches when falsy, so we fall through to the
-    //   "throw" arm when (src + len) > rdsize.
-    instructions.push(Instruction::LoadLocal(src_local));
-    instructions.push(Instruction::LoadLocal(len_local));
-    instructions.push(Instruction::BinaryOp(BinaryOperator::Add));
-
-    instructions.push(Instruction::LoadLocal(rd_local));
-    instructions.push(Instruction::GetSize);
-
-    instructions.push(Instruction::BinaryOp(BinaryOperator::Le));
-    instructions.push(Instruction::JumpIf { target: ok_label });
-
-    // Fault arm: push a descriptive error message and THROW. The runtime's
-    // `execute_flow_exceptions` UTF-8-lossies the payload into the exception
-    // message with a `THROW: ` prefix, producing `THROW: returndata: read
-    // past returndatasize`. The `"returndata"` substring matches the
-    // `batch76_zz4` harness's `clean_underflow` acceptance set.
-    instructions.push(Instruction::PushLiteral(LiteralValue::String(
-        b"returndata: read past returndatasize".to_vec(),
-    )));
-    instructions.push(Instruction::Throw);
-
-    // OK arm: execute the copy.
-    //
-    //   MemCpy stack order (bottom → top): [dst, dst_offset, src, src_offset, count]
-    //   → copy src[src_offset .. src_offset+count] into dst[dst_offset .. dst_offset+count]
-    //   → leaves dst on the stack; we `Drop` it because the buffer was
-    //     already stored via the `__yul_memory` local.
-    instructions.push(Instruction::Label(ok_label));
-    instructions.push(Instruction::LoadLocal(mem_local));
-    instructions.push(Instruction::LoadLocal(dst_local));
-    instructions.push(Instruction::LoadLocal(rd_local));
-    instructions.push(Instruction::LoadLocal(src_local));
-    instructions.push(Instruction::LoadLocal(len_local));
-    instructions.push(Instruction::MemCpy);
-    // Real NeoVM MEMCPY: Pop 5, Push 0. Nothing to discard.
-
-    // Skip target: zero-length fast path and end of the non-fault path meet
-    // here. The `ok_label` arm falls through to `skip_label`; both paths
-    // continue with the next yul statement.
-    instructions.push(Instruction::Label(skip_label));
+    // JumpIf branches on false. Only the out-of-range case throws.
+    instructions.extend([
+        StoreLocal(len),
+        LoadLocal(len),
+        JumpIf { target: skip },
+        LoadLocal(src),
+        LoadLocal(len),
+        BinaryOp(BinaryOperator::Add),
+        LoadLocal(rd),
+        Instruction::GetSize,
+        BinaryOp(BinaryOperator::Gt),
+        JumpIf { target: ok },
+        Instruction::PushLiteral(LiteralValue::String(
+            b"returndata: read past returndatasize".to_vec(),
+        )),
+        Instruction::Throw,
+        Label(ok),
+        LoadLocal(dst),
+        LoadLocal(pos),
+        LoadLocal(rd),
+        LoadLocal(src),
+        LoadLocal(len),
+        Instruction::MemCpy,
+        Label(skip),
+    ]);
     true
 }

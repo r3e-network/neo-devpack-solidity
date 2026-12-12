@@ -157,8 +157,20 @@ impl FunctionMetadata {
     }
 }
 
+/// A typed external call can reconstruct an ABI return word even when
+/// the caller declares no local method of the same name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ExternalMethod {
+    pub name: String,
+    pub inputs: Vec<String>,
+    pub output: Option<crate::type_system::NeoType>,
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct SelectorRegistry {
+    /// Owner and selector identify the declaration. A collision within
+    /// one owner has no unambiguous ABI.
+    pub external_methods: std::collections::HashMap<(String, [u8; 4]), Option<ExternalMethod>>,
     /// A unique signature within a library can become overloaded after
     /// merging peers (e.g. Math.min and SignedMath.min). None means there
     /// are multiple candidates even within the declaring library.

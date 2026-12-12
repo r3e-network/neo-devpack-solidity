@@ -339,6 +339,18 @@ impl Function {
             return Err(ctx.errors);
         }
 
+        // Initialize once at function entry, including when the first call
+        // executes conditionally or inside a loop. Assembly blocks must not
+        // clear results produced earlier in the same invocation.
+        if let Some(slot) = ctx.returndata {
+            instructions.splice(
+                0..0,
+                [
+                    Instruction::PushLiteral(LiteralValue::ByteArray(Vec::new())),
+                    Instruction::StoreLocal(slot),
+                ],
+            );
+        }
         let local_count = ctx.local_count;
         let warnings = std::mem::take(&mut ctx.warnings);
         drop(ctx);
