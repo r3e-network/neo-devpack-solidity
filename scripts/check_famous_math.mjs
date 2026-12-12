@@ -11,7 +11,7 @@ const solc = requireTool("solc");
 const { createEVM } = requireTool("@ethereumjs/evm");
 const fixture = name => readFileSync(new URL("../tests/fixtures/solidity_compat/" + name, import.meta.url), "utf8");
 const { Account, createAddressFromString } = requireTool("@ethereumjs/util");
-const names = ["CurrencyWords", "SafeWords", "LibraryScopes", "RouterWords", "SignedWords", "DeploymentProbe", "CheckedTransfer", "CheckedEmptyTransfer"];
+const names = ["FieldWords", "CurrencyWords", "SafeWords", "LibraryScopes", "RouterWords", "SignedWords", "DeploymentProbe", "CheckedTransfer", "CheckedEmptyTransfer"];
 const input = {
   language: "Solidity",
   sources: Object.fromEntries(names.map(name => [name + ".sol", { content: fixture(name + ".sol") }])),
@@ -72,6 +72,13 @@ async function deploy(name) {
   }
   return { check, size: runtime.length };
 }
+
+const field = await deploy("FieldWords");
+const fieldCases = JSON.parse(fixture("field_cases.json"));
+for (const [method, args, expected] of fieldCases) {
+  await field.check(method + "(" + args.map(() => "uint256").join(",") + ")", args, BigInt(expected));
+}
+console.log(fieldCases.length, "Chainlink VRF field and hash-to-curve cases passed");
 
 // The two libraries intentionally have different return-data rules.
 // Use fresh accounts for every row so token state cannot leak between calls.

@@ -59,6 +59,7 @@ fn lower_block(
 
     let mut state = YulLoweringState::new();
     if modexp::lower_words(block, ctx, instructions).is_some()
+        || modexp::lower_arrays(block, ctx, instructions).is_some()
         || modexp::lower_bytes(block, ctx, instructions).is_some()
     {
         return true;

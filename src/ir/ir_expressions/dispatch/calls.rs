@@ -290,13 +290,31 @@ pub(crate) fn lower_new_array_allocation(
         return true;
     };
 
-    let tmp_id = ctx.next_label();
-    let len_local = ctx.allocate_local(format!("__new_array_len_{tmp_id}"), None);
     if !lower_expression(length_expr, ctx, instructions) {
         instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
             BigInt::zero(),
         )));
     }
+    emit_initialized_array(&element_type, ctx, instructions, |ctx, instructions| {
+        if let Expression::ArraySubscript(_, inner, Some(length)) = array_type_expr {
+            lower_new_array_allocation(inner, length, ctx, instructions);
+        } else {
+            push_default_for_value_type(&element_type, ctx, instructions);
+        }
+    });
+    true
+}
+
+/// The length is already on the stack. Create a fresh element inside
+/// the loop so nested memory arrays do not share backing storage.
+fn emit_initialized_array(
+    element_type: &ValueType,
+    ctx: &mut LoweringContext,
+    instructions: &mut Vec<Instruction>,
+    element: impl FnOnce(&mut LoweringContext, &mut Vec<Instruction>),
+) {
+    let tmp_id = ctx.next_label();
+    let len_local = ctx.allocate_local(format!("__new_array_len_{tmp_id}"), None);
     instructions.push(Instruction::StoreLocal(len_local));
 
     let array_type = ValueType::Array(Box::new(element_type.clone()));
@@ -327,22 +345,7 @@ pub(crate) fn lower_new_array_allocation(
 
     instructions.push(Instruction::LoadLocal(array_local));
     instructions.push(Instruction::LoadLocal(idx_local));
-    // Task #185: Recurse for nested fixed-size array types (e.g. `uint[3][2]`).
-    // When the element type is itself a `T[N]` fixed-size array, emit a full
-    // `new T[N]` allocation so the sub-array is pre-sized with default-
-    // initialized slots; `push_default_for_value_type(Array, ..)` only
-    // produces an empty length-0 array, which would fault at the first
-    // nested `a[i][j] = ..` with "SETITEM: index out of bounds".
-    if let Expression::ArraySubscript(_, inner_ty_expr, Some(inner_len_expr)) = array_type_expr {
-        lower_new_array_allocation(
-            inner_ty_expr.as_ref(),
-            inner_len_expr.as_ref(),
-            ctx,
-            instructions,
-        );
-    } else {
-        push_default_for_value_type(&element_type, ctx, instructions);
-    }
+    element(ctx, instructions);
     instructions.push(Instruction::ArraySet);
 
     instructions.push(Instruction::LoadLocal(idx_local));
@@ -356,6 +359,22 @@ pub(crate) fn lower_new_array_allocation(
     instructions.push(Instruction::Label(end_label));
 
     instructions.push(Instruction::LoadLocal(array_local));
+}
+
+/// Named returns have type metadata rather than an array declaration AST.
+pub(crate) fn push_return_default(
+    ty: &ValueType,
+    dimensions: &[usize],
+    ctx: &mut LoweringContext,
+    instructions: &mut Vec<Instruction>,
+) -> bool {
+    let (ValueType::Array(element), [length, rest @ ..]) = (ty, dimensions) else {
+        return push_default_for_value_type(ty, ctx, instructions);
+    };
+    instructions.push(Instruction::PushLiteral(LiteralValue::int(*length)));
+    emit_initialized_array(element, ctx, instructions, |ctx, instructions| {
+        push_return_default(element, rest, ctx, instructions);
+    });
     true
 }
 

@@ -10,6 +10,7 @@ use Instruction::{
 
 mod limbs;
 
+pub(crate) const WORD_MODEXP: &str = "#word_modexp";
 pub(crate) const MODEXP: &str = "#modexp";
 const SPLIT: &str = "#modexp_split";
 const REDUCE: &str = "#modexp_reduce";
@@ -85,6 +86,70 @@ fn pad(code: &mut Vec<Instruction>, size: usize, dst: usize, label: usize) {
     code.extend([Label(label + 1), MemCpy]);
 }
 
+/// EIP-198 on three unsigned words. NeoVM MODPOW needs nonnegative
+/// arguments. For high-bit words use a logical shift and full-width MULMOD.
+pub(crate) fn word_modexp_helper() -> Function {
+    let (base, exponent, result) = (0, 1, 2);
+    let (zero, wide, start, shift, done) = (1, 2, 3, 4, 5);
+    let mut code = vec![arg(2), JumpIf { target: zero }];
+    for n in 0..3 {
+        code.extend([arg(n), int(0), op(Ge), JumpIf { target: wide }]);
+    }
+    code.extend([
+        arg(0),
+        arg(1),
+        arg(2),
+        NativeModPow,
+        Return,
+        Label(zero),
+        int(0),
+        Return,
+        Label(wide),
+        arg(0),
+        save(base),
+        arg(1),
+        save(exponent),
+        int(1),
+        arg(2),
+        op(BinaryOperator::Ne),
+        Instruction::Convert {
+            target: ConvertTarget::Integer,
+        },
+        save(result),
+        Label(start),
+        load(exponent),
+        JumpIf { target: done },
+        load(exponent),
+        int(1),
+        op(BitAnd),
+        JumpIf { target: shift },
+        load(result),
+        load(base),
+        arg(2),
+        call(MULMOD_HELPER, 3),
+        save(result),
+        Label(shift),
+        load(exponent),
+        int(1),
+        op(Shr),
+        PushLiteral(LiteralValue::Integer((BigInt::one() << 255usize) - 1)),
+        op(BitAnd),
+        save(exponent),
+        load(exponent),
+        JumpIf { target: done },
+        load(base),
+        load(base),
+        arg(2),
+        call(MULMOD_HELPER, 3),
+        save(base),
+        Jump { target: start },
+        Label(done),
+        load(result),
+        Return,
+    ]);
+    helper(WORD_MODEXP, 3, 3, code)
+}
+
 /// Returns [success, bytes] for a raw address(5).staticcall. Check all 32
 /// bytes of each size before allocating any variable-length buffers.
 fn frame() -> Function {
@@ -121,8 +186,7 @@ fn frame() -> Function {
     ]);
     pad(&mut code, size, input, 6);
     code.extend([int(96), save(cursor)]);
-    // A native MODPOW is cheaper when all three numbers fit in a positive
-    // signed NeoVM integer. Strip leading zeros without changing output size.
+    // Strip leading zeros to select the word path without changing output size.
     for (j, (len, dst)) in [(bl, base), (el, exp), (ml, modulus)]
         .into_iter()
         .enumerate()
@@ -156,24 +220,37 @@ fn frame() -> Function {
         code.extend([load(cursor), load(len), op(Add), save(cursor)]);
     }
     code.extend([load(ml), JumpIf { target: finish }]);
-    for (len, dst) in [(bl, base), (el, exp), (ml, modulus)] {
+    for len in [bl, el, ml] {
         code.extend([load(len), int(32), op(Le), JumpIf { target: large }]);
-        // A 32-byte value with a high bit set needs the unsigned path.
-        let next = 20 + dst;
-        code.extend([load(len), int(32), op(Eq), JumpIf { target: next }]);
+    }
+    for (j, dst) in [base, exp, modulus].into_iter().enumerate() {
+        let start = 40 + 2 * j;
+        let unsigned = 20 + j;
+        // Sign-extend the leading byte only for a full 256-bit word.
+        // All shifts then fit NeoVM's signed integer range.
         code.extend([
+            int(0),
+            save(value),
+            load(dst),
+            GetSize,
+            int(32),
+            op(Eq),
+            JumpIf { target: unsigned },
             load(dst),
             int(0),
             ArrayGet,
             int(128),
-            op(Lt),
-            JumpIf { target: large },
-            Label(next),
+            op(Ge),
+            JumpIf { target: unsigned },
+            int(0),
+            int(1),
+            op(Sub),
+            save(value),
+            Label(unsigned),
+            int(0),
+            save(i),
+            Label(start),
         ]);
-    }
-    for (j, dst) in [base, exp, modulus].into_iter().enumerate() {
-        let start = 40 + 2 * j;
-        code.extend([int(0), save(value), int(0), save(i), Label(start)]);
         code.extend([
             load(i),
             load(dst),
@@ -201,7 +278,13 @@ fn frame() -> Function {
             load(value),
         ]);
     }
-    code.extend([NativeModPow, save(value), load(output), GetSize, save(i)]);
+    code.extend([
+        call(WORD_MODEXP, 3),
+        save(value),
+        load(output),
+        GetSize,
+        save(i),
+    ]);
     code.extend([Label(50), load(value), JumpIf { target: finish }]);
     code.extend([load(i), int(1), op(Sub), save(i)]);
     code.extend([
@@ -216,6 +299,9 @@ fn frame() -> Function {
         load(value),
         int(8),
         op(Shr),
+        // Logical shift, including when the output buffer has leading padding.
+        PushLiteral(LiteralValue::Integer((BigInt::one() << 248usize) - 1)),
+        op(BitAnd),
         save(value),
         Jump { target: 50 },
     ]);

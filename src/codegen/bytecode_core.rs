@@ -298,9 +298,11 @@ pub(crate) fn generate_contract_bytecode(
     // These private arithmetic routines use ordinary CALL_L fixups but
     // have no manifest entries. Emit each referenced routine exactly once.
     let needed = |name: &str| call_fixups.iter().any(|patch| patch.target == name);
-    let helpers = needed(ir::MULMOD_HELPER)
+    let word_modexp = needed(ir::WORD_MODEXP) || needed(ir::MODEXP);
+    let helpers = (needed(ir::MULMOD_HELPER) || word_modexp)
         .then(ir::mulmod_helper)
         .into_iter()
+        .chain(word_modexp.then(ir::word_modexp_helper))
         .chain(needed(ir::ADDMOD_HELPER).then(ir::addmod_helper))
         .chain(
             ir::U256_ARITHMETIC

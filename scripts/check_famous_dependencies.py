@@ -101,6 +101,8 @@ def main():
     parser.add_argument("--baseline", type=Path, help="Fail if any passing baseline entry stops compiling")
     parser.add_argument("--max-skipped-assembly", type=int,
                         help="Maximum entries with one or more assembly blocks compiled as a no-op")
+    parser.add_argument("--max-skipped-functions", type=int,
+                        help="Maximum distinct (entry, function name) pairs with skipped assembly")
     parser.add_argument("--fail-on-new-skipped-assembly", action="store_true",
                         help="Fail if a common entry starts skipping a previously supported function")
     opts = parser.parse_args()
@@ -148,6 +150,7 @@ def main():
                 "skippedAssemblyEntries": sum("skippedAssembly" in ws for ws in diagnostics.values()),
                 "lowLevelTrapEntries": sum("lowLevelTrap" in ws for ws in diagnostics.values()),
                 "artifacts": artifacts, "failed": failures, "warnings": diagnostics,
+                "skippedAssemblyFunctionCount": sum(map(len, skipped_functions.values())),
                 "skippedAssemblyFunctions": skipped_functions}
 
     result = scan(opts.compiler)
@@ -170,6 +173,8 @@ def main():
                or result["belowTransactionLimit"] < opts.min_tx_fit
                or (opts.max_skipped_assembly is not None
                    and result["skippedAssemblyEntries"] > opts.max_skipped_assembly)
+               or (opts.max_skipped_functions is not None
+                   and result["skippedAssemblyFunctionCount"] > opts.max_skipped_functions)
                or (opts.fail_on_new_skipped_assembly and bool(result["newSkippedAssemblyFunctions"]))
                or (opts.fail_on_runtime_trap and trap))
 

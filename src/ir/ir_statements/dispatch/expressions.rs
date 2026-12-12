@@ -63,6 +63,15 @@ pub(crate) fn lower_variable_definition_statement(
             }
 
             let slot = ctx.allocate_local(ident.name.clone(), inferred_type.clone());
+            if let (Some(PtStorageLocation::Memory(_)), Expression::ArraySubscript(_, _, Some(n))) =
+                (&decl.storage, &decl.ty)
+            {
+                if let Some(LiteralValue::Integer(length)) = literal_from_expression(n) {
+                    if let Some(size) = length.to_usize() {
+                        ctx.fixed_memory_lengths.insert(slot, size);
+                    }
+                }
+            }
 
             if let Expression::Variable(id) | Expression::MemberAccess(_, _, id) = &decl.ty {
                 if ctx.is_address_owner(&id.name) {

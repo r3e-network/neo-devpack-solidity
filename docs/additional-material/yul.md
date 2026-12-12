@@ -49,6 +49,14 @@ Assigning a calldata slice's `.offset` and `.length` together in either order le
 
 The compiler recognizes a free-memory pointer loaded from `0x40`, followed by a declared interface selector and up to three contiguous address or uint256 ABI words. For the zero-value CALL pattern used by GPv2SafeERC20, the output buffer is empty and the failure branch copies and reverts with the full return data. The next internal helper can inspect the actual result, including a false word or an empty response. The declared interface must match the receiver. Arbitrary payloads, memory layouts and partial error forwarding are outside this pattern.
 
+## Fixed memory arrays and modular exponentiation
+
+A named return such as `returns (uint256[2] memory point)` starts with two zeroes, so assembly helpers and Solidity assignments can write either coordinate. Nested fixed arrays of static primitive elements allocate a separate array for each row.
+
+The compiler recognizes a single assignment from `staticcall(not(0), 5, input, 192, output, 32)` or the equivalent form with `gas()` when the local memory arrays have types `uint256[6]` and `uint256[1]`. The first three input words declare the byte lengths of the base, exponent and modulus. When all three lengths equal 32, the compiler reads the last three words directly. Other headers use the EIP-198 byte implementation. A short response replaces only its prefix in `output[0]`. The return buffer retains the full response for `returndatasize()` and `returndatacopy`.
+
+NeoVM integers are signed. When a word has its top bit set, modular exponentiation uses unsigned square-and-multiply. For a modulus at least 2^255, the compiler computes the full product in 85-bit limbs and reduces it in four steps. See the [Chainlink field tests](../../third_party/famous-contracts/README.md) for examples and limits.
+
 ## Token transfers and return data
 
 The [Safe fixture](../../tests/fixtures/solidity_compat/SafeWords.sol) uses a literal four-byte selector in `abi.encodeWithSelector`. The [Uniswap V4 fixture](../../tests/fixtures/solidity_compat/CurrencyWords.sol) builds a selector and contiguous words at the free memory pointer. The compiler resolves compatible declarations and recognizes the ERC-20 selector `0xa9059cbb` for `transfer(address,uint256)`. This invokes the two-argument method on the target. A native NEP-17 token expects four arguments and needs a separate adapter.

@@ -20,7 +20,7 @@ Use a new directory for the first run. Omit `--prepare` to reuse it offline.
 
 ```sh
 cargo build --release --locked --bin neo-solc
-python scripts/check_famous_dependencies.py target/release/neo-solc target/famous-cache --prepare --min-passed 91 --min-nef-fit 91 --min-tx-fit 89 --min-script-fit 88 --max-skipped-assembly 23 --fail-on-runtime-trap > target/famous-check.json
+python scripts/check_famous_dependencies.py target/release/neo-solc target/famous-cache --prepare --min-passed 91 --min-nef-fit 91 --min-tx-fit 89 --min-script-fit 88 --max-skipped-assembly 23 --max-skipped-functions 40 --fail-on-runtime-trap > target/famous-check.json
 ```
 
 The script checks the SHA-256 digests of the package tarballs listed in
@@ -54,7 +54,7 @@ warnings. These report unsupported call paths or assembly in the compilation
 including imported sources, even when the path is never executed.
 Keep its results separate from the vendored-only smoke test.
 
-The two compilation modes currently report skipped assembly in 23 entries and low-level call traps in 24 entries. Eight entries appear in both groups. The check covers imported code too. Use `--max-skipped-assembly 23` to enforce the entry count and `--baseline PATH --fail-on-new-skipped-assembly` to detect new skipped functions in entries that both compilers produced.
+The two compilation modes currently report skipped assembly in 23 entries and low-level call traps in 24 entries. Eight entries appear in both groups. The check covers imported code too. Use `--max-skipped-assembly 23` to enforce the entry count. The `--max-skipped-functions 40` limit counts each distinct function name once per entry, so adding another skipped function to an already affected contract also counts. Use `--baseline PATH --fail-on-new-skipped-assembly` to detect new skipped functions in entries that both compilers produced.
 
 ## Reference checks for library behavior
 
@@ -75,6 +75,14 @@ To repeat the transfer, NFT callback and StdLib checks at all four optimization 
 ```sh
 python scripts/check_famous_deployments.py target/release/neo-solc target/famous-cache --transfer-matrix
 ```
+
+The [field probe](../../tests/fixtures/solidity_compat/FieldWords.sol) inherits the pinned Chainlink VRF implementation. Its 24 cases exercise modular exponentiation, field square roots, candidate points and hash-to-curve with the secp256k1 generator. Seed zero takes three candidates, while seed one succeeds on the first. Each expected decimal value is checked with solc and EthereumJS. Run the following command for 192 calls on Neo Express covering `-O0` through `-O3`, with and without CALLT.
+
+```sh
+python scripts/check_famous_deployments.py target/release/neo-solc target/famous-cache --field-matrix
+```
+
+`VRFCoordinatorV2_5` now lowers `_bigModExp`. Its `_callWithExactGas` assembly is still skipped. The field checks do not cover proof verification, request handling or callback execution.
 
 The 21 cases in `router_cases.json` cover action and parameter lengths, nested byte slices, cursor loops, padded copies and malformed encodings. Each row gives a method, hex input and expected integer. A null result expects a revert with selector `0x3b99b53d`. The Neo test catches the payload in Solidity to compare the raw bytes. `V4Router` now has no skipped assembly in the scan. `PositionManager` now lowers `transfer` but still has a low-level call trap elsewhere. These probes exercise the decoder independently of a full swap.
 

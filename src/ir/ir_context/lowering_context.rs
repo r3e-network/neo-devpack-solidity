@@ -200,6 +200,8 @@ pub(crate) struct LoweringContext<'a> {
     pub(crate) call_data_locals: HashMap<usize, (usize, String, Option<ValueType>)>,
     /// Literal selector and ABI layout of a local bytes initializer.
     pub(crate) literal_payloads: HashMap<usize, ([u8; 4], crate::solidity::ExternalMethod)>,
+    /// Fixed-size memory arrays have no leading length word in EVM memory.
+    pub(crate) fixed_memory_lengths: HashMap<usize, usize>,
     /// A selector alone does not identify the return type. Keep the
     /// declared interface for bytes4 locals initialized by T.f.selector.
     pub(crate) selector_owners: HashMap<usize, String>,
@@ -349,6 +351,7 @@ impl<'a> LoweringContext<'a> {
             storage_aliases: HashMap::new(),
             call_data_locals: HashMap::new(),
             literal_payloads: HashMap::new(),
+            fixed_memory_lengths: HashMap::new(),
             selector_owners: HashMap::new(),
             using_libraries: &[],
             forwarding: None,

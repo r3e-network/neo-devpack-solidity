@@ -24,7 +24,7 @@ mod ir_statements;
 mod ir_types;
 mod modexp;
 mod p256;
-pub(crate) use modexp::{modexp_helpers, MODEXP};
+pub(crate) use modexp::{modexp_helpers, word_modexp_helper, MODEXP, WORD_MODEXP};
 pub(crate) use p256::{p256_helpers, P256_VERIFY};
 
 pub(crate) use ir_build::*;

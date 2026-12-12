@@ -92,96 +92,211 @@ pub(super) fn lower_words(
         return None;
     }
 
-    use BinaryOperator::{BitAnd, Ge, Ne, Shr};
-    use Instruction::{
-        BinaryOp, CallFunction, Convert, Jump, JumpIf, Label, LoadLocal, LoadParameter,
-        NativeModPow, PushLiteral, StoreLocal,
-    };
-    let int = |v: i32| PushLiteral(LiteralValue::int(v));
-    let mulmod = || CallFunction {
-        name: MULMOD_HELPER.to_owned(),
-        arg_count: 3,
-    };
-    let done = ctx.next_label();
-    let wide = ctx.next_label();
-    let start = ctx.next_label();
-    let shift = ctx.next_label();
-    let base = ctx.allocate_local(format!("#modexp_base_{start}"), Some(WORD));
-    let power = ctx.allocate_local(format!("#modexp_power_{start}"), Some(WORD));
-
-    // The EVM precompile returns a zero word for modulus zero. Callers
-    // such as Math.tryModExp reject it before entering the assembly.
+    use Instruction::{CallFunction, Dup, LoadParameter, PushLiteral, StoreLocal};
     out.extend([
         PushLiteral(LiteralValue::Boolean(true)),
         StoreLocal(ok),
-        int(0),
-        StoreLocal(dst),
+        LoadParameter(b),
+        LoadParameter(e),
         LoadParameter(m),
-        JumpIf { target: done },
+        CallFunction {
+            name: WORD_MODEXP.into(),
+            arg_count: 3,
+        },
+        Dup,
+        StoreLocal(dst),
     ]);
-    for arg in [m, b, e] {
+    encode_uint256(ctx, out)?;
+    out.push(Instruction::StoreReturnData);
+    Some(())
+}
+
+// NeoVM represents unsigned words with bit 255 set as negative integers.
+// Sign-extend the minimal signed encoding to recover all 32 bytes.
+fn encode_uint256(ctx: &mut LoweringContext, out: &mut Vec<Instruction>) -> Option<()> {
+    emit_abi_encode_single_stack_value_for_type(
+        &ValueType::Integer {
+            signed: true,
+            bits: 256,
+        },
+        ctx,
+        out,
+    )
+}
+
+/// Match address 5 reading six words and writing one word. The header is
+/// supplied at runtime. A short response overwrites only its actual prefix.
+pub(super) fn lower_arrays(
+    block: &YulBlock,
+    ctx: &mut LoweringContext,
+    out: &mut Vec<Instruction>,
+) -> Option<()> {
+    let [stmt] = block.statements.as_slice() else {
+        return None;
+    };
+    let (name, invocation) = assignment(stmt)?;
+    let [gas, address, src, size, dst, cap] = args(invocation, "staticcall")? else {
+        return None;
+    };
+    if !(matches!(args(gas, "gas"), Some([]))
+        || matches!(args(gas, "not"), Some([n]) if number(n, 0)))
+        || !number(address, 5)
+        || !number(size, 192)
+        || !number(cap, 32)
+    {
+        return None;
+    }
+    let array = |expr: &Expr, count| {
+        let slot = ctx.resolve_local(variable(expr)?)?;
+        let ValueType::Array(elem) = ctx.local_type(slot)? else {
+            return None;
+        };
+        (elem.as_ref() == &WORD && ctx.fixed_memory_lengths.get(&slot) == Some(&count))
+            .then_some(slot)
+    };
+    let input = array(src, 6)?;
+    let output = array(dst, 1)?;
+    let ok = ctx.resolve_local(name)?;
+    let boolean = ctx.local_type(ok)? == &ValueType::Boolean;
+    if !boolean && ctx.local_type(ok)? != &WORD {
+        return None;
+    }
+
+    use BinaryOperator::{Add, Lt, Mul};
+    use Instruction::{
+        ArrayGet, ArraySet, BinaryOp as op, CallFunction, Convert, Dup, GetSize, Jump, JumpIf,
+        Label, LoadLocal as load, LoadReturnData, MemCpy, NewBuffer, PushLiteral,
+        StoreLocal as save, StoreReturnData,
+    };
+    let int = |n: usize| PushLiteral(LiteralValue::int(n));
+    let start = ctx.next_label();
+    let ready = ctx.next_label();
+    let write = ctx.next_label();
+    let frame = ctx.allocate_local(format!("#modexp_frame_{start}"), None);
+    let i = ctx.allocate_local(format!("#modexp_index_{start}"), None);
+    // The common case is a whole word for each operand. Skip the
+    // encode/decode round trip, but keep the return buffer observable.
+    let raw = ctx.next_label();
+    let done = ctx.next_label();
+    for n in 0..3 {
         out.extend([
-            LoadParameter(arg),
-            int(0),
-            BinaryOp(Ge),
-            JumpIf { target: wide },
+            load(input),
+            int(n),
+            ArrayGet,
+            int(32),
+            op(BinaryOperator::Eq),
+            JumpIf { target: raw },
         ]);
     }
+    out.extend([load(output), int(0)]);
+    for n in 3..6 {
+        out.extend([load(input), int(n), ArrayGet]);
+    }
     out.extend([
-        LoadParameter(b),
-        LoadParameter(e),
-        LoadParameter(m),
-        NativeModPow,
-        StoreLocal(dst),
-        Jump { target: done },
+        CallFunction {
+            name: WORD_MODEXP.into(),
+            arg_count: 3,
+        },
+        Dup,
+        save(frame),
+        ArraySet,
+        load(frame),
     ]);
-
-    // A high bit makes the word look negative on NeoVM. Keep all 256
-    // bits by using unsigned square-and-multiply with logical shifts.
+    encode_uint256(ctx, out)?;
     out.extend([
-        Label(wide),
-        LoadParameter(b),
-        StoreLocal(base),
-        LoadParameter(e),
-        StoreLocal(power),
+        StoreReturnData,
+        if boolean {
+            PushLiteral(LiteralValue::Boolean(true))
+        } else {
+            int(1)
+        },
+        save(ok),
+        Jump { target: done },
+        Label(raw),
+        int(192),
+        NewBuffer,
+        save(frame),
+        int(0),
+        save(i),
+        Label(start),
+        load(i),
+        int(6),
+        op(Lt),
+        JumpIf { target: ready },
+        load(frame),
+        load(i),
+        int(32),
+        op(Mul),
+        load(input),
+        load(i),
+        ArrayGet,
+    ]);
+    encode_uint256(ctx, out)?;
+    out.extend([
+        int(0),
+        int(32),
+        MemCpy,
+        load(i),
         int(1),
-        LoadParameter(m),
-        // 1 % m is zero only for m == 1. Signed MOD would also give
-        // zero for uint256.max, which NeoVM represents as -1.
-        BinaryOp(Ne),
+        op(Add),
+        save(i),
+        Jump { target: start },
+        Label(ready),
+        load(frame),
+        CallFunction {
+            name: MODEXP.into(),
+            arg_count: 1,
+        },
+        Dup,
+        int(0),
+        ArrayGet,
+        Convert {
+            target: if boolean {
+                ConvertTarget::Boolean
+            } else {
+                ConvertTarget::Integer
+            },
+        },
+        save(ok),
+        int(1),
+        ArrayGet,
+        StoreReturnData,
+        load(output),
+        int(0),
+        ArrayGet,
+    ]);
+    encode_uint256(ctx, out)?;
+    out.extend([
+        Convert {
+            target: ConvertTarget::Buffer,
+        },
+        save(frame),
+        int(32),
+        save(i),
+        LoadReturnData,
+        GetSize,
+        int(32),
+        op(Lt),
+        JumpIf { target: write },
+        LoadReturnData,
+        GetSize,
+        save(i),
+        Label(write),
+        load(frame),
+        int(0),
+        LoadReturnData,
+        int(0),
+        load(i),
+        MemCpy,
+        load(output),
+        int(0),
+        load(frame),
+        Dup,
+        Instruction::ReverseItems,
         Convert {
             target: ConvertTarget::Integer,
         },
-        StoreLocal(dst),
-        Label(start),
-        LoadLocal(power),
-        JumpIf { target: done },
-        LoadLocal(power),
-        int(1),
-        BinaryOp(BitAnd),
-        JumpIf { target: shift },
-        LoadLocal(dst),
-        LoadLocal(base),
-        LoadParameter(m),
-        mulmod(),
-        StoreLocal(dst),
-        Label(shift),
-        LoadLocal(power),
-        int(1),
-        BinaryOp(Shr),
-        PushLiteral(LiteralValue::int(
-            (BigInt::one() << 255usize) - BigInt::one(),
-        )),
-        BinaryOp(BitAnd),
-        StoreLocal(power),
-        LoadLocal(power),
-        JumpIf { target: done },
-        LoadLocal(base),
-        LoadLocal(base),
-        LoadParameter(m),
-        mulmod(),
-        StoreLocal(base),
-        Jump { target: start },
+        ArraySet,
         Label(done),
     ]);
     Some(())

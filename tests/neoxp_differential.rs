@@ -1519,6 +1519,7 @@ fn pinned_library_semantics_on_neoxp() {
         "CheckedTransfer",
         "CheckedEmptyTransfer",
         "LibraryScopes",
+        "FieldWords",
         "NativeWords",
         "CurrencyWords",
         "SafeWords",
@@ -1548,7 +1549,19 @@ fn pinned_library_semantics_on_neoxp() {
         );
         let nef = prefix.with_extension("nef");
         let node = NeoxpEnv::deploy(&nef);
-        if name == "NativeWords" {
+        if name == "FieldWords" {
+            let cases: Vec<(String, Vec<i64>, String)> =
+                serde_json::from_str(include_str!("fixtures/solidity_compat/field_cases.json"))
+                    .unwrap();
+            for (method, args, expected) in cases {
+                let raw = node.invoke_value(&method, &args);
+                let mut word: num_bigint::BigInt = raw.parse().unwrap();
+                if word.sign() == num_bigint::Sign::Minus {
+                    word += num_bigint::BigInt::from(1u8) << 256usize;
+                }
+                assert_eq!(word.to_string(), expected, "{method}({args:?})");
+            }
+        } else if name == "NativeWords" {
             for (method, expected) in [("two", "12345"), ("three", "5"), ("four", "5")] {
                 assert_eq!(node.invoke_value(method, &[]), expected, "{method}");
             }

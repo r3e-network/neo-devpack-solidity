@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Support fixed-array EIP-198 calls in Chainlink VRF and initialize named fixed-array returns with independent rows. Verify 24 field and hash-to-curve cases on EthereumJS and across eight Neo Express compiler configurations.
+- Reduce full-width `mulmod` products in four radix-2^85 steps. Share unsigned word exponentiation between typed and raw precompile calls, preserving output width and return data.
+- Enforce a separate CI limit on the number of entry and function name pairs with skipped assembly.
+
 - Lower the original Safe and Uniswap V4 transfer helpers, including literal ERC-20 selectors, typed address extensions, native GAS payments, and return data checks. Compare eight paired token cases with EthereumJS and Neo Express, including exact ERC-7751 errors.
 - Resolve library-qualified custom error signatures and preserve the length of non-word Yul returns. Include resolved method names in permissions for state-changing external calls to the same contract.
 - Fix native CALLT argument order in generated scripts and the local runtime. Hand-written scripts must place argument zero on top of the stack. Emit the NEP-26 and NEP-27 payload as Any for compatible Solidity receivers and skip automatic NEP-26/27 claims for malformed callbacks.

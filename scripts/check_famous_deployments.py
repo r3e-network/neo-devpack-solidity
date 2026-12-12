@@ -17,14 +17,16 @@ def text_arg(s):
     return base64.b64encode(s.encode()).decode()
 
 
-def transfer_probes(compiler, includes, work, run, xp, config):
-    level, callt = config
+def library_probes(compiler, includes, work, run, xp, config):
+    level, callt, fields = config
     fixtures = Path(__file__).resolve().parents[1] / "tests/fixtures/solidity_compat"
-    cases = json.loads((fixtures / "token_cases.json").read_text(encoding="utf-8"))
+    source = "field_cases.json" if fields else "token_cases.json"
+    cases = json.loads((fixtures / source).read_text(encoding="utf-8"))
     invoke = work / "read.neo-invoke.json"
     results = []
     receivers = {"ReceiverEchoString": b"xyz", "ReceiverEchoByteArray": bytes.fromhex("ff0080")}
-    for name in ("CurrencyWords", "SafeWords", "NativeWords", *receivers):
+    contracts = ("FieldWords",) if fields else ("CurrencyWords", "SafeWords", "NativeWords", *receivers)
+    for name in contracts:
         prefix = work / name
         run(compiler, fixtures / f"{name}.sol", *(v for inc in includes for v in ("-I", inc)),
             *(["--callt"] if callt else []), "--contract", name, f"-O{level}", "--format", "deploy", "-o", prefix)
@@ -36,7 +38,9 @@ def transfer_probes(compiler, includes, work, run, xp, config):
             xp("execute", "-j", "-a", "node1", prefix.with_suffix(".deploy.hex"))
         else:
             xp("contract", "deploy", image, "node1")
-        if name in receivers:
+        if fields:
+            probes = [(method, args, int(value)) for method, args, value in cases]
+        elif name in receivers:
             manifest = json.loads(prefix.with_suffix(".manifest.json").read_text(encoding="utf-8"))
             callback = next(m for m in manifest["abi"]["methods"] if m["name"] == "onNEP11Payment")
             types = [p["type"] for p in callback["parameters"]]
@@ -63,8 +67,11 @@ def transfer_probes(compiler, includes, work, run, xp, config):
             reply = json.loads(xp("contract", "invoke", "-r", "-j", invoke, "node1"))
             types = {"Integer"} if isinstance(expected, int) else {"ByteString", "Buffer"}
             stack = reply.get("stack", [])
+            value = stack[0].get("value") if len(stack) == 1 else None
+            if fields and value is not None and int(value) < 0:
+                value = str(int(value) + (1 << 256))
             if (reply["state"] != "HALT" or len(stack) != 1 or stack[0]["type"] not in types
-                    or stack[0]["value"] != str(expected)):
+                    or value != str(expected)):
                 raise ValueError(f"{name}.{method}{args} at {config} expected {expected}, got {reply}")
         results.append(dict(contract=name, optimization=level, callt=callt, checks=len(probes)))
     return results
@@ -123,7 +130,7 @@ def verify(compiler, modules, work, config=None):
     run("neoxp", "create", "-o", chain)
     xp("transfer", "50000", "GAS", "genesis", "node1")
     if config is not None:
-        return transfer_probes(compiler, includes, work, run, xp, config)
+        return library_probes(compiler, includes, work, run, xp, config)
     aave = "@aave/core-v3/contracts/protocol/pool/"
     chainlink = "@chainlink/contracts/src/v0.8/"
     address = {"hash160": "0x" + bytes(range(1, 21)).hex()}
@@ -163,7 +170,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("compiler", type=Path)
     parser.add_argument("cache", type=Path)
-    parser.add_argument("--transfer-matrix", action="store_true",
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--field-matrix", action="store_true",
+                       help="check Chainlink field operations across optimization and CALLT modes")
+    modes.add_argument("--transfer-matrix", action="store_true",
                         help="check Safe, Uniswap V4, NFT callback and StdLib probes across optimization and CALLT modes")
     args = parser.parse_args()
     compiler = args.compiler.resolve(strict=True)
@@ -173,8 +183,8 @@ def main():
         with tempfile.TemporaryDirectory(prefix="neo-solc-deploy-") as work:
             return verify(compiler, modules, Path(work), config)
 
-    if args.transfer_matrix:
-        configs = [(level, callt) for callt in (False, True) for level in range(4)]
+    if args.transfer_matrix or args.field_matrix:
+        configs = [(level, callt, args.field_matrix) for callt in (False, True) for level in range(4)]
         with ThreadPoolExecutor(max_workers=4) as pool:
             results = [row for group in pool.map(check, configs) for row in group]
     else:

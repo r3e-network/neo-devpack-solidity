@@ -165,22 +165,23 @@ impl Function {
             .zip(returns.iter())
             .enumerate()
         {
-            if let Some(name) = &ret_param.name {
-                let slot = ctx.allocate_local(name.clone(), Some(value_type.clone()));
-                if push_default_for_value_type(value_type, &mut ctx, &mut instructions) {
-                    instructions.push(Instruction::StoreLocal(slot));
-                }
-                return_slots.push(Some(slot));
-            } else if needs_synth_return_slots {
-                let synth_name = format!("__modret_{idx}");
-                let slot = ctx.allocate_local(synth_name, Some(value_type.clone()));
-                if push_default_for_value_type(value_type, &mut ctx, &mut instructions) {
-                    instructions.push(Instruction::StoreLocal(slot));
-                }
-                return_slots.push(Some(slot));
-            } else {
+            let name = ret_param
+                .name
+                .clone()
+                .or_else(|| needs_synth_return_slots.then(|| format!("__modret_{idx}")));
+            let Some(name) = name else {
                 return_slots.push(None);
+                continue;
+            };
+            let slot = ctx.allocate_local(name, Some(value_type.clone()));
+            let dimensions = parse_nested_fixed_array_shape(&ret_param.ty).unwrap_or_default();
+            if let Some(&length) = dimensions.first() {
+                ctx.fixed_memory_lengths.insert(slot, length);
             }
+            if push_return_default(value_type, &dimensions, &mut ctx, &mut instructions) {
+                instructions.push(Instruction::StoreLocal(slot));
+            }
+            return_slots.push(Some(slot));
         }
         ctx.set_return_info(return_slots.clone(), returns.clone());
         // Task #185 — plumb the raw Solidity type strings for return
