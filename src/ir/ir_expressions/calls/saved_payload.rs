@@ -2,10 +2,9 @@
 //! Neo argument array for a subsequent named low-level call.
 use super::*;
 
-fn static_payload(
+fn typed_payload(
     expr: &Expression,
-    method: &str,
-    ctx: &LoweringContext,
+    ctx: &mut LoweringContext,
 ) -> Option<([u8; 4], Vec<ValueType>)> {
     let Expression::FunctionCall(_, func, values) = expr else {
         return None;
@@ -15,6 +14,9 @@ fn static_payload(
     };
     let reference = match (encoder.name.as_str(), values.first()) {
         ("encodeCall", Some(reference)) => reference,
+        ("encodeWithSignature", Some(expr)) => {
+            return register_signature(&resolve_signature_string(expr, ctx)?, ctx)
+        }
         ("encodeWithSelector", Some(Expression::MemberAccess(_, base, id)))
             if id.name == "selector" =>
         {
@@ -22,7 +24,14 @@ fn static_payload(
         }
         _ => return None,
     };
-    let Expression::MemberAccess(_, owner, _) = reference else {
+    register_payload(reference, ctx)
+}
+
+pub(crate) fn register_payload(
+    reference: &Expression,
+    ctx: &mut LoweringContext,
+) -> Option<([u8; 4], Vec<ValueType>)> {
+    let Expression::MemberAccess(_, owner, member) = reference else {
         return None;
     };
     let name = match owner.as_ref() {
@@ -30,27 +39,128 @@ fn static_payload(
         Expression::Variable(id) if id.name == "this" => ctx.current_contract_name(),
         _ => ctx.contract_instance(owner)?,
     };
-    let [key] = ctx.type_method_selectors(name, method)?.as_slice() else {
+    let [key] = ctx.type_method_selectors(name, &member.name)?.as_slice() else {
         return None;
     };
+    let key = *key;
     let declaration = ctx
         .selector_registry
         .external_methods
-        .get(&(name.to_owned(), *key))?
+        .get(&(name.to_owned(), key))?
         .as_ref()?;
-    let mut types = Vec::new();
-    for input in &declaration.inputs {
-        types.push(match input.as_str() {
-            "address" => ValueType::Address,
-            "uint256" => ValueType::Integer {
-                signed: false,
-                bits: 256,
-            },
-            "bool" => ValueType::Boolean,
-            _ => return None,
-        });
+    register_method(key, declaration, ctx.forwarding.as_deref_mut())
+}
+
+/// A signature literal specifies inputs, but cannot tell us the return
+/// layout. Require all matching declarations to agree before forwarding.
+pub(crate) fn register_signature(
+    signature: &str,
+    ctx: &mut LoweringContext,
+) -> Option<([u8; 4], Vec<ValueType>)> {
+    let key: [u8; 4] = Keccak256::digest(signature.as_bytes())[..4]
+        .try_into()
+        .ok()?;
+    let mut declarations =
+        ctx.selector_registry
+            .external_methods
+            .iter()
+            .filter_map(|((_, selector), method)| {
+                if *selector != key {
+                    return None;
+                }
+                let method = method.as_ref()?;
+                (format!("{}({})", method.name, method.inputs.join(",")) == signature)
+                    .then_some(method)
+            });
+    let first = declarations.next()?;
+    if declarations.any(|m| m != first) {
+        return None;
     }
-    Some((*key, types))
+    register_method(key, first, ctx.forwarding.as_deref_mut())
+}
+
+fn register_method(
+    key: [u8; 4],
+    declaration: &crate::solidity::ExternalMethod,
+    plan: Option<&mut ForwardingPlan>,
+) -> Option<([u8; 4], Vec<ValueType>)> {
+    if let Some(plan) = plan.filter(|p| !p.ready) {
+        plan.methods
+            .entry(key)
+            .and_modify(|entry| {
+                if entry.as_ref() != Some(declaration) {
+                    *entry = None;
+                }
+            })
+            .or_insert_with(|| Some(declaration.clone()));
+    }
+    let types = declaration
+        .inputs
+        .iter()
+        .map(|input| forwarded_type(input))
+        .collect::<Option<Vec<_>>>()?;
+    Some((key, types))
+}
+
+pub(crate) fn forwarded_type(input: &str) -> Option<ValueType> {
+    match input {
+        "address" => Some(ValueType::Address),
+        "bytes" => Some(ValueType::ByteArray { fixed_len: None }),
+        "string" => Some(ValueType::String),
+        "bool" => Some(ValueType::Boolean),
+        "int256" => Some(ValueType::Integer {
+            signed: true,
+            bits: 256,
+        }),
+        _ if input.starts_with("bytes") => {
+            let n = input.strip_prefix("bytes")?.parse::<u16>().ok()?;
+            (1..=32)
+                .contains(&n)
+                .then_some(ValueType::ByteArray { fixed_len: Some(n) })
+        }
+        _ => {
+            let bits = input.strip_prefix("uint")?.parse::<u16>().ok()?;
+            (bits > 0 && bits <= 256 && bits % 8 == 0).then_some(ValueType::Integer {
+                signed: false,
+                bits,
+            })
+        }
+    }
+}
+
+/// Use the declared ABI types for dynamic arguments. A hex literal in
+/// a bytes parameter, for example, belongs in a tail even when it is short.
+pub(crate) fn encode_dynamic_payload(
+    registered: Option<([u8; 4], Vec<ValueType>)>,
+    inputs: &[&Expression],
+    ctx: &mut LoweringContext,
+    out: &mut Vec<Instruction>,
+) -> Option<bool> {
+    let (_, types) = registered?;
+    if types.len() != inputs.len() || !types.iter().any(abi_value_type_is_dynamic) {
+        return None;
+    }
+    let mut locals = Vec::with_capacity(types.len());
+    for (arg, ty) in inputs.iter().zip(&types) {
+        if !try_lower_bytesn_literal_canonical(arg, ty, ctx, out)
+            && !lower_expression(arg, ctx, out)
+        {
+            return Some(false);
+        }
+        let id = ctx.next_label();
+        let slot = ctx.allocate_local(format!("#dynamic_input_{id}"), Some(ty.clone()));
+        out.push(Instruction::StoreLocal(slot));
+        locals.push(slot);
+    }
+    if emit_abi_tuple_locals(&locals, &types, types.len(), ctx, out) != Some(true) {
+        ctx.record_error("cannot encode dynamic ABI tuple");
+        return Some(false);
+    }
+    out.push(Instruction::CallBuiltin {
+        builtin: BuiltinCall::BytesConcat,
+        arg_count: 2,
+    });
+    Some(true)
 }
 
 pub(crate) fn bind_call_data(
@@ -62,10 +172,13 @@ pub(crate) fn bind_call_data(
     out: &mut Vec<Instruction>,
 ) {
     use Instruction::{CallBuiltin, LoadLocal, PushLiteral, StoreLocal};
-    let abi = static_payload(expr, &method, ctx).filter(|(_, types)| types.len() == inputs.len());
+    let abi = typed_payload(expr, ctx).filter(|(_, types)| types.len() == inputs.len());
     let mut saved = Vec::new();
-    for arg in inputs {
-        if !lower_expression(arg, ctx, out) {
+    for (i, arg) in inputs.iter().enumerate() {
+        let literal = abi
+            .as_ref()
+            .is_some_and(|(_, types)| try_lower_bytesn_literal_canonical(arg, &types[i], ctx, out));
+        if !literal && !lower_expression(arg, ctx, out) {
             return;
         }
         if abi.is_some() {
@@ -102,15 +215,26 @@ pub(crate) fn bind_call_data(
             StoreLocal(args),
             PushLiteral(LiteralValue::ByteArray(key.to_vec())),
         ]);
-        for (local, ty) in saved.into_iter().zip(types) {
-            out.push(LoadLocal(local));
-            emit_abi_encode_single_stack_value_for_type(&ty, ctx, out);
-        }
-        if !inputs.is_empty() {
+        if types.iter().any(abi_value_type_is_dynamic) {
+            if emit_abi_tuple_locals(&saved, &types, types.len(), ctx, out) != Some(true) {
+                ctx.record_error("cannot encode saved ABI tuple");
+                return;
+            }
             out.push(CallBuiltin {
                 builtin: BuiltinCall::BytesConcat,
-                arg_count: inputs.len() + 1,
+                arg_count: 2,
             });
+        } else {
+            for (local, ty) in saved.into_iter().zip(types) {
+                out.push(LoadLocal(local));
+                emit_abi_encode_single_stack_value_for_type(&ty, ctx, out);
+            }
+            if !inputs.is_empty() {
+                out.push(CallBuiltin {
+                    builtin: BuiltinCall::BytesConcat,
+                    arg_count: inputs.len() + 1,
+                });
+            }
         }
         args
     } else {

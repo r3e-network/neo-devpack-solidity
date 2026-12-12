@@ -10,7 +10,7 @@ must have an ABI method list with offsets inside the script.
 | OpenZeppelin | v0.32.1 | v0.33.0 | Current | Skipped assembly in v0.33.0 | Skipped assembly now | Runtime trap now |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | 5.4.0 | 240 / 291 | 291 / 291 | 291 / 291 | 101 | 20 | 0 |
-| 5.6.1 | 244 / 312 | 312 / 312 | 312 / 312 | 141 | 44 | 0 |
+| 5.6.1 | 244 / 312 | 312 / 312 | 312 / 312 | 141 | 42 | 0 |
 
 Counts include libraries, interfaces, and abstract contracts. Each warning
 column counts entry files with at least one matching diagnostic anywhere in
@@ -44,11 +44,17 @@ Check the actual execution paths of a port before relying on its behavior.
   interface reference, low-level calls use that declaration's return type.
   A local method with the same name and arity can have a different return
   type. The compiler preserves this information for a saved payload too.
-- For unambiguous interface methods with static `address`, `uint256`
-  and `bool` arguments, saving an `abi.encodeCall` or qualified
-  `abi.encodeWithSelector` payload preserves the selector and ABI words.
-  The compiler evaluates arguments once, including when the payload is
-  also used for a named Neo call.
+- Saved ABI payloads retain the selector, static words and dynamic tails.
+  The compiler evaluates arguments once, including when the same payload
+  is also used for a named Neo call. Supported encoders include
+  `abi.encodeCall`, qualified `abi.encodeWithSelector` and a literal
+  `abi.encodeWithSignature` that matches a known declaration.
+- The Solidity and Yul helpers in `Address` and `LowLevelCall` can forward
+  these payloads through an address and a bytes parameter. The compiler
+  collects the referenced methods before generating selector comparisons,
+  so a helper may appear before its callers. A static call uses Neo
+  read-only flags. A writable call uses full flags. The Yul output area
+  can hold zero, one or two words regardless of the full response length.
 - Interface handles support `using SafeERC20 for IERC20`. The compiler
   recognizes the forwarded bytes used by 5.4.0 and the scratch memory
   layout used by 5.6.1. Both paths emit a zero-value call to the declared
@@ -63,7 +69,9 @@ Check the actual execution paths of a port before relying on its behavior.
 - Yul can read words at a typed byte slice's `.offset`, copy the slice
   to memory with zero padding, and use overlapping `mcopy` within a
   buffer. The return bytes from a supported low-level call remain visible
-  to `returndatasize` and `returndatacopy` across Solidity block boundaries.
+  to `returndatasize` and `returndatacopy` across internal calls and blocks.
+  The buffer starts empty at each manifest entry. The compiler omits
+  this static field when no function reads the buffer.
   Copying a nonempty range past the result length throws.
 - Both `Math.tryModExp` overloads and direct calls to `address(5).staticcall`
   are supported. The variable-width path uses the
@@ -73,6 +81,13 @@ Check the actual execution paths of a port before relying on its behavior.
   the modulus, including leading zeroes. Extra input is ignored and
   missing input is zero-filled. Oversized fields return `(false, "")`.
   OpenZeppelin checks for a zero modulus before calling the precompile.
+- Reading a constant scratch-memory position into a `bytes32` value
+  preserves the whole word, including leading zeroes. This lets the
+  OpenZeppelin ERC4626 constructor save and restore its memory pointer
+  while querying the asset metadata.
+- A conditional return with an explicit tuple on each branch uses the
+  declared ABI layout for the selected branch. The compiler checks
+  both tuple lengths and only evaluates the selected expressions.
 - The compiler uses NeoVM `MODPOW` for values that fit in positive signed
   integers. The wide bytes path multiplies and divides in 120-bit limbs.
   These private helpers are emitted once per script when referenced.
@@ -192,7 +207,14 @@ expected return values. The EVM runner installs each contract's runtime
 code at its address to support self-calls. It also runs separate clients
 against the signature probe and the ERC20 token. Trace256 and the
 calldata variant of ERC-1271 run only when their declarations are
-present in the installed package.
+present in the installed package. ForwardCalls requires LowLevelCall.sol.
+
+The separate VaultCheck tests run the ERC4626 constructor against two
+deployed asset implementations. The EVM test executes the creation
+bytecode first and queries the resulting runtime code. The Neo test
+deploys the asset and embeds its script hash into the vault constructor.
+The normal asset reports six decimals. The other asset reverts, which
+makes the constructor select its fallback of eighteen.
 
 ## Modular exponentiation benchmark
 
@@ -231,6 +253,7 @@ operations within individual invocations on temporary Neo Express chains.
 | ERC20 | Mint, transfer, burn, supply, balances and allowance spending |
 | TokenClient | Independently deployed ERC20, two transfers, force approval, increased and decreased allowance and balance read-back |
 | TokenProbe and VoidToken | Transfer, delegated transfer, false and reverted calls, reset before reapproval and a token with no return value |
+| VaultCheck | ERC4626 construction, asset precision from another contract and the metadata failure fallback |
 | ERC20TemporaryApproval | Independent spenders and spending temporary credit before ordinary credit |
 | ERC721EnumerableUpgradeable | Ownership, transfer, burn, per-owner and global indexes |
 | ERC1155 | Mint, transfer and burn to ordinary addresses |
@@ -249,6 +272,9 @@ operations within individual invocations on temporary Neo Express chains.
 | InterfaceProbe | ERC-165 detection, supported and unknown IDs, reverted call |
 | SignatureProbe and SignatureCalldata | Matching, mismatched and reverted contract responses for memory and calldata signatures |
 | SignatureClient | Independent deployment calling the signature probe, with a conflicting local return type |
+| ForwardWords | Address calls with mixed fixed types, two dynamic tails, empty values, short literals and a bytes result |
+| ForwardCalls | LowLevelCall success, failure, saved copies, tuple words, nonzero value rejection and void returns |
+| ReturnWindow | Internal calls, identity precompile, a 321-byte response, attempted payments and clearing previous data |
 | CallResults | Stored and inline ABI payloads, repeated calls, return data length and partial copies |
 | CalldataWords | Full and partial words, zero extension, overlapping memory copies and hashing |
 | MemoryWords | Shared buffers, numeric and fixed-byte writes, partial words and string literals |
@@ -292,7 +318,22 @@ uses the Neo invocation budget. The signature fixtures check contract
 responses, not the EOA recovery path. Raw calldata addresses unrelated to
 a typed byte slice and unrestricted delegate calls remain unsupported.
 
-The writable Yul adapters target deployed contracts with ERC20-style
+Address-based forwarding recognizes `address`, `bool`, unsigned integer
+widths, `int256`, fixed bytes, `bytes` and `string` arguments. Dynamic
+tails must be consecutive, word-aligned and zero-padded. Selectors are
+matched against supported payloads constructed in the compiling contract.
+Unknown selectors and malformed frames return false when a dispatch table
+exists. A completely opaque helper with no usable declaration still
+produces a diagnostic. A Neo implementation must expose the corresponding
+method by name and arity. Multiple return values require ABI-encoded bytes.
+NeoVM integer and item-size limits still apply.
+
+Nonzero value on a supported low-level `address.call` or forwarded Yul
+call returns false without calling the target. Use an explicit token
+transfer for payments. The empty, zero-value Solidity call keeps its
+compatibility result and does not emulate an EVM fallback.
+
+The typed token Yul adapters target deployed contracts with ERC20-style
 methods. They require a declared Boolean result and one to three
 `address` or `uint256` arguments. The forwarded bytes path rejects
 unknown selectors, wrong lengths and nonzero address padding. A

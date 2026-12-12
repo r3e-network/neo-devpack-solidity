@@ -435,21 +435,10 @@ impl Module {
         let mut warnings = Vec::new();
         let mut templates = std::collections::HashSet::new();
 
-        for method in metadata.methods.iter() {
-            if method.name == "_deploy" {
-                deploy_metadata = Some(method);
-                continue;
-            }
-            // An internal storage parameter denotes a caller's slot, not
-            // a by-value VM argument. Specialize the body at each call
-            // site once the actual storage root and key path are known.
-            if method.is_storage_template() {
-                templates.insert(method.neo_name.as_str());
-                continue;
-            }
-
-            match Function::from_metadata_with_warnings(
+        let lower = |method: &FunctionMetadata, plan: &mut ForwardingPlan| {
+            Function::from_metadata_with_warnings(
                 method,
+                plan,
                 &metadata.name,
                 &metadata.state_variables,
                 &state_index_map,
@@ -479,7 +468,30 @@ impl Module {
                 &library_storage_bodies,
                 &storage_pointer_returning_fns,
                 &using_operator_bindings,
-            ) {
+            )
+        };
+        let mut plan = ForwardingPlan::default();
+        let mut pending = Vec::new();
+        for method in metadata.methods.iter() {
+            if method.name == "_deploy" {
+                deploy_metadata = Some(method);
+                continue;
+            }
+            // An internal storage parameter denotes a caller's slot, not
+            // a by-value VM argument. Specialize the body at each call
+            // site once the actual storage root and key path are known.
+            if method.is_storage_template() {
+                templates.insert(method.neo_name.as_str());
+                continue;
+            }
+
+            plan.deferred = false;
+            let result = lower(method, &mut plan);
+            pending.push((method, (!plan.deferred).then_some(result)));
+        }
+        plan.ready = true;
+        for (method, first_pass) in pending {
+            match first_pass.unwrap_or_else(|| lower(method, &mut plan)) {
                 Ok((function, mut function_warnings)) => {
                     if matches!(function.kind, FunctionKind::Constructor) {
                         constructor_indices.push(functions.len());
@@ -561,6 +573,7 @@ impl Module {
             return Err(errors);
         }
 
+        discard_unused_return_data(&mut functions);
         for function in &mut functions {
             super::local_slots::compact(function);
         }

@@ -281,6 +281,23 @@ pub(super) fn read_word(
     let [addr] = args(expr, "mload")? else {
         return None;
     };
+    // A bytes32 destination needs the raw big-endian bytes, including
+    // all leading zeroes. Numeric mload would shrink an all-zero pointer
+    // to an empty byte string on the next mstore.
+    if matches!(addr, Expr::NumberLiteral(..) | Expr::HexNumberLiteral(..)) {
+        out.push(Instruction::LoadLocal(state.ensure_memory(ctx)));
+        if !lower_yul_expression(addr, state, ctx, out) {
+            return Some(false);
+        }
+        out.extend([
+            int(32),
+            Instruction::Substr,
+            Instruction::Convert {
+                target: ConvertTarget::ByteArray,
+            },
+        ]);
+        return Some(true);
+    }
     read_payload(addr, state, ctx, out, false)
 }
 

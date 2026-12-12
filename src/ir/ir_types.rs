@@ -296,6 +296,9 @@ pub enum Instruction {
     LoadTransientMap,
     /// Invocation-local table of memory arrays accessed via Yul word pointers.
     LoadYulArrays,
+    /// Last low-level result, shared by internal calls for this invocation.
+    LoadReturnData,
+    StoreReturnData,
     /// Native full-product remainder for nonnegative operands.
     NativeModMul,
     /// Modular exponentiation of nonnegative integers with positive modulus.

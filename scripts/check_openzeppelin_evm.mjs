@@ -1,7 +1,7 @@
-// Reference outputs for cases that do not depend on constructor state.
+// Reference outputs for the Solidity fixtures exercised in Neo Express.
 // Use a separate tool installation to keep each OpenZeppelin tree unchanged.
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -26,11 +26,14 @@ for (const root of roots) {
   const wide = read(join(pkg, "utils/structs/Checkpoints.sol")).includes("struct Trace256");
   const calldata = read(join(pkg, "utils/cryptography/SignatureChecker.sol"))
     .includes("function isValidERC1271SignatureNowCalldata(");
+  const forwarding = existsSync(join(pkg, "utils/LowLevelCall.sol"));
   const names = Object.keys(cases).filter((name) =>
+    (name !== "ForwardCalls" || forwarding) &&
     (name !== "WideHistory" || wide) && (name !== "SignatureCalldata" || calldata));
   assert(names.length > 0);
   const sources = {};
-  for (const name of [...names, "SignatureClient", "TokenClient"]) {
+  const assets = [["DecimalsAsset", 6n], ["FallbackAsset", 18n]];
+  for (const name of [...names, "SignatureClient", "TokenClient", "VaultCheck", ...assets.map(([name]) => name)]) {
     const file = name + ".sol";
     sources[file] = { content: read(join(fixtures, file)) };
   }
@@ -39,7 +42,10 @@ for (const root of roots) {
     sources,
     settings: {
       optimizer: { enabled: true },
-      outputSelection: { "*": { "*": ["evm.deployedBytecode.object", "evm.methodIdentifiers"] } },
+      outputSelection: {
+        "*": { "*": ["evm.deployedBytecode.object", "evm.methodIdentifiers"] },
+        "VaultCheck.sol": { "VaultCheck": ["evm.bytecode.object"] },
+      },
     },
   };
   const output = JSON.parse(solc.compile(JSON.stringify(input), {
@@ -82,5 +88,34 @@ for (const root of roots) {
       assert.equal(BigInt("0x" + Buffer.from(peer.returnValue).toString("hex")), expected, caller);
       console.log(version, caller, expected.toString());
     }
+  }
+
+  // ERC4626 caches its asset precision during construction. Execute the
+  // actual init code against each asset before querying the deployed vault.
+  const vault = output.contracts["VaultCheck.sol"].VaultCheck.evm;
+  const vaultAddress = createAddressFromString("0x2222222222222222222222222222222222222222");
+  for (const [name, expected] of assets) {
+    const asset = output.contracts[name + ".sol"][name].evm;
+    const evm = await createEVM();
+    await evm.stateManager.putAccount(address, new Account());
+    await evm.stateManager.putCode(address, Buffer.from(asset.deployedBytecode.object, "hex"));
+    await evm.stateManager.putAccount(vaultAddress, new Account());
+    const init = await evm.runCode({
+      to: vaultAddress,
+      code: Buffer.from(vault.bytecode.object, "hex"),
+      gasLimit: 100_000_000n,
+    });
+    assert.ifError(init.exceptionError);
+    const result = await evm.runCode({
+      to: vaultAddress,
+      code: init.returnValue,
+      data: Buffer.from(vault.methodIdentifiers["run()"], "hex"),
+      gasLimit: 100_000_000n,
+    });
+    assert.ifError(result.exceptionError);
+    assert.equal(result.returnValue.length, 32);
+    const actual = BigInt("0x" + Buffer.from(result.returnValue).toString("hex"));
+    assert.equal(actual, expected, name);
+    console.log(version, "VaultCheck", name, actual.toString());
   }
 }

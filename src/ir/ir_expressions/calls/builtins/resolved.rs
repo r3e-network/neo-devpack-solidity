@@ -303,7 +303,7 @@ pub(crate) fn try_lower_resolved_builtin_call(
                     });
                 }
                 instructions.push(Instruction::Dup);
-                instructions.push(Instruction::StoreLocal(ctx.returndata_slot()));
+                instructions.push(Instruction::StoreReturnData);
             }
             BuiltinCall::AbiEncodeWithSignature => {
                 let mut selector = Vec::new();

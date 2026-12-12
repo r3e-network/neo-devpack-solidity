@@ -37,6 +37,9 @@ pub(crate) fn lower_yul_block(
 ) -> bool {
     // Snapshot the instruction stream length so we can roll back on failure.
     let snapshot = instructions.len();
+    if forwarded::returned_bytes(block, ctx, instructions).is_some() {
+        return true;
+    }
     if selector_call::lower(block, ctx, instructions).is_some() {
         return true;
     }
@@ -180,6 +183,9 @@ mod arrays;
 mod buffers;
 mod dispatch;
 pub(crate) use dispatch::*;
+mod forwarded;
+mod forwarded_dynamic;
+pub(crate) use forwarded::forward_solidity;
 mod modexp;
 mod opcodes;
 mod selector_call;

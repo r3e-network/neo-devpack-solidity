@@ -118,6 +118,12 @@ pub(crate) fn generate_contract_bytecode(
     let transient_map = static_loads
         .clone()
         .any(|instr| matches!(instr, ir::Instruction::LoadTransientMap));
+    let return_data = static_loads.clone().any(|instr| {
+        matches!(
+            instr,
+            ir::Instruction::LoadReturnData | ir::Instruction::StoreReturnData
+        )
+    });
     let yul_arrays = static_loads.any(|instr| matches!(instr, ir::Instruction::LoadYulArrays));
     let transient_fields: Vec<_> = ir_module
         .state_variables
@@ -125,8 +131,10 @@ pub(crate) fn generate_contract_bytecode(
         .filter(|v| v.is_transient)
         .collect();
     let mut prelude = Vec::new();
-    if yul_arrays || transient_map || !transient_fields.is_empty() {
-        let slots = if yul_arrays {
+    if return_data || yul_arrays || transient_map || !transient_fields.is_empty() {
+        let slots = if return_data {
+            4
+        } else if yul_arrays {
             3
         } else if transient_fields.is_empty() {
             1
@@ -134,6 +142,10 @@ pub(crate) fn generate_contract_bytecode(
             2
         };
         prelude.extend([OpCode::INITSSLOT.byte(), slots]);
+        if return_data {
+            push_data(&mut prelude, &[]);
+            prelude.push(OpCode::STSFLD3.byte());
+        }
         if yul_arrays {
             prelude.extend([OpCode::NEWMAP.byte(), OpCode::STSFLD2.byte()]);
         }

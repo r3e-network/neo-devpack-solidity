@@ -293,6 +293,8 @@ pub(crate) fn emit_ir_function(
                 ir::Instruction::IsType { target } => emit_is_type(&mut local, *target),
                 ir::Instruction::NewBuffer => emit_new_buffer(&mut local),
                 ir::Instruction::NewArray { .. } => emit_new_array(&mut local),
+                ir::Instruction::LoadReturnData => local.push(OpCode::LDSFLD3.byte()),
+                ir::Instruction::StoreReturnData => local.push(OpCode::STSFLD3.byte()),
                 ir::Instruction::LoadTransientMap => local.push(OpCode::LDSFLD0.byte()),
                 ir::Instruction::NativeModPow => local.push(OpCode::MODPOW.byte()),
                 ir::Instruction::NativeModMul => local.push(OpCode::MODMUL.byte()),

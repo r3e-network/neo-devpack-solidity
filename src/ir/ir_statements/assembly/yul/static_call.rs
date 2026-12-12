@@ -200,9 +200,8 @@ pub(super) fn finish(
     ctx: &mut LoweringContext,
     out: &mut Vec<Instruction>,
 ) {
-    let data = ctx.returndata_slot();
     out.extend([
-        StoreLocal(data),
+        Instruction::StoreReturnData,
         PushLiteral(LiteralValue::Boolean(true)),
         StoreLocal(ok),
         EndTry { target: end },
@@ -210,7 +209,7 @@ pub(super) fn finish(
         Instruction::Convert {
             target: ConvertTarget::ByteArray,
         },
-        StoreLocal(data),
+        Instruction::StoreReturnData,
         PushLiteral(LiteralValue::Boolean(false)),
         StoreLocal(ok),
         EndTry { target: end },
@@ -221,9 +220,9 @@ pub(super) fn finish(
         out.extend([
             LoadLocal(state.ensure_memory(ctx)),
             int(0),
-            LoadLocal(data),
+            Instruction::LoadReturnData,
             int(0),
-            LoadLocal(data),
+            Instruction::LoadReturnData,
             GetSize,
             Instruction::Dup,
             int(capacity),

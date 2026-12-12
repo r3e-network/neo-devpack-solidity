@@ -7,6 +7,7 @@ pub(crate) fn lower_function_call_expression(
     instructions: &mut Vec<Instruction>,
 ) -> bool {
     let mut func = func;
+    let mut attached_value = None;
 
     // Solidity call options `foo{gas: ..., value: ...}()` are represented by solang-parser as a
     // `FunctionCall` where the callee expression is a `FunctionCallBlock`. Neo N3 does not
@@ -25,11 +26,20 @@ pub(crate) fn lower_function_call_expression(
                     }
                     // Neo has no attached value; require explicit NEP-17 transfers instead.
                     "value" => {
-                        // Compatibility mode: evaluate and ignore `{value: ...}`.
-                        // Neo native value transfer must be explicit via token transfer
-                        // calls, but allowing this syntax improves upstream portability.
                         if lower_expression(&arg.expr, ctx, instructions) {
-                            instructions.push(Instruction::Drop(ValueType::Any));
+                            if matches!(inner_call.as_ref(), Expression::MemberAccess(_, _, method) if method.name == "call")
+                            {
+                                ctx.record_warning_with_suggestion(
+                                    "address.call with nonzero value returns false on Neo N3",
+                                    "Use an explicit native token transfer for payments on Neo N3.",
+                                );
+                                let id = ctx.next_label();
+                                let slot = ctx.allocate_local(format!("#forward_value_{id}"), None);
+                                instructions.push(Instruction::StoreLocal(slot));
+                                attached_value = Some(slot);
+                            } else {
+                                instructions.push(Instruction::Drop(ValueType::Any));
+                            }
                         }
                     }
                     "salt" => unsupported.push("salt"),
@@ -64,7 +74,9 @@ pub(crate) fn lower_function_call_expression(
         return result;
     }
 
-    if let Some(result) = try_lower_low_level_address_call(func, args, ctx, instructions) {
+    if let Some(result) =
+        try_lower_low_level_address_call(func, args, attached_value, ctx, instructions)
+    {
         return result;
     }
 

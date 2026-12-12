@@ -24,7 +24,19 @@ impl IrDiagnostic {
     }
 }
 
+/// Collect only explicitly constructed ABI frames in this contract. A
+/// forwarding helper can precede its callers in the source. Lower those
+/// helpers again once all referenced methods are known.
+#[derive(Default)]
+pub(crate) struct ForwardingPlan {
+    pub(crate) methods:
+        std::collections::BTreeMap<[u8; 4], Option<crate::solidity::ExternalMethod>>,
+    pub(crate) deferred: bool,
+    pub(crate) ready: bool,
+}
+
 pub(crate) struct LoweringContext<'a> {
+    pub(crate) forwarding: Option<&'a mut ForwardingPlan>,
     pub(crate) function_name: String,
     /// Name of the contract that owns this lowering context.
     ///
@@ -192,8 +204,6 @@ pub(crate) struct LoweringContext<'a> {
     pub(crate) scope_stack: Vec<Vec<String>>,
     pub(crate) storage_aliases: HashMap<String, StorageReference>,
     pub(crate) call_data_locals: HashMap<usize, (usize, String, Option<ValueType>)>,
-    /// Latest low-level return bytes, shared across nested Solidity scopes.
-    pub(crate) returndata: Option<usize>,
     /// A selector alone does not identify the return type. Keep the
     /// declared interface for bytes4 locals initialized by T.f.selector.
     pub(crate) selector_owners: HashMap<usize, String>,
@@ -339,9 +349,9 @@ impl<'a> LoweringContext<'a> {
             scope_stack: vec![Vec::new()],
             storage_aliases: HashMap::new(),
             call_data_locals: HashMap::new(),
-            returndata: None,
             selector_owners: HashMap::new(),
             using_libraries: &[],
+            forwarding: None,
             param_contracts: HashMap::new(),
             local_contracts: HashMap::new(),
             yul_input_words: 0,
@@ -586,15 +596,6 @@ impl<'a> LoweringContext<'a> {
     ) {
         self.warnings
             .push(crate::solidity::Diagnostic::warning(message).with_suggestion(suggestion));
-    }
-
-    pub(crate) fn returndata_slot(&mut self) -> usize {
-        if let Some(slot) = self.returndata {
-            return slot;
-        }
-        let slot = self.allocate_local("#returndata".into(), None);
-        self.returndata = Some(slot);
-        slot
     }
 
     pub(crate) fn clear_call_data_local(&mut self, local_index: usize) {

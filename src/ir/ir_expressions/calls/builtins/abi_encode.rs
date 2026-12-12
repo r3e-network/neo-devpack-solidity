@@ -197,6 +197,25 @@ pub(crate) fn lower_abi_encode_head_tail_direct(
         value_locals.push(local);
     }
 
+    emit_abi_tuple_locals(
+        &value_locals,
+        &arg_types,
+        head_slot_count,
+        ctx,
+        instructions,
+    )
+}
+
+/// Encode previously evaluated arguments so a saved call frame can serve
+/// both Neo dispatch and ABI byte consumers without repeating side effects.
+pub(crate) fn emit_abi_tuple_locals(
+    value_locals: &[usize],
+    arg_types: &[ValueType],
+    head_slot_count: usize,
+    ctx: &mut LoweringContext,
+    instructions: &mut Vec<Instruction>,
+) -> Option<bool> {
+    let pre_len = instructions.len();
     let offset_local = ctx.allocate_local("__abi_tail_offset".to_string(), None);
     instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
         BigInt::from((head_slot_count * 32) as u64),

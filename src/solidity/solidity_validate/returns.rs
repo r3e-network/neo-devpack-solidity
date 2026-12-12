@@ -143,6 +143,19 @@ pub(crate) fn check_return_statements(
                 )))
             }
             (1, Some(_)) => {}
+            (expected, Some(Expression::ConditionalOperator(_,_,yes,no)))
+                if matches!(yes.as_ref(), Expression::List(..)) && matches!(no.as_ref(),Expression::List(..)) => {
+                for arm in [yes,no] {
+                    if let Expression::List(_,items)=arm.as_ref(){
+                        let actual=items.len();
+                        if actual!=expected {
+                            diagnostics.push(Diagnostic::error(format!(
+                                "function '{function_name}' expected {expected} return values but found {actual} in conditional arm"
+                            )).with_code("RETURN_MISMATCH"));
+                        }
+                    }
+                }
+            }
             (expected, Some(expr)) => {
                 if let Expression::List(_, list) = expr {
                     let actual = list.len();

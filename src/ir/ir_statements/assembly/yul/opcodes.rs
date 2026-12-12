@@ -581,7 +581,7 @@ pub(crate) fn lower_yul_returndatacopy(
     instructions: &mut Vec<Instruction>,
 ) -> bool {
     use Instruction::{BinaryOp, JumpIf, Label, LoadLocal, StoreLocal};
-    let rd = ctx.returndata_slot();
+
     let skip = ctx.next_label();
     let ok = ctx.next_label();
     let dst = ctx.allocate_local(format!("__rd_dst_{skip}"), None);
@@ -607,7 +607,7 @@ pub(crate) fn lower_yul_returndatacopy(
         LoadLocal(src),
         LoadLocal(len),
         BinaryOp(BinaryOperator::Add),
-        LoadLocal(rd),
+        Instruction::LoadReturnData,
         Instruction::GetSize,
         BinaryOp(BinaryOperator::Gt),
         JumpIf { target: ok },
@@ -618,7 +618,7 @@ pub(crate) fn lower_yul_returndatacopy(
         Label(ok),
         LoadLocal(dst),
         LoadLocal(pos),
-        LoadLocal(rd),
+        Instruction::LoadReturnData,
         LoadLocal(src),
         LoadLocal(len),
         Instruction::MemCpy,

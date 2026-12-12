@@ -20,6 +20,7 @@ use super::*;
 pub(crate) fn try_lower_low_level_address_call(
     func: &Expression,
     args: &[Expression],
+    attached_value: Option<usize>,
     ctx: &mut LoweringContext,
     instructions: &mut Vec<Instruction>,
 ) -> Option<bool> {
@@ -136,6 +137,14 @@ pub(crate) fn try_lower_low_level_address_call(
 
                 if is_staticcall {
                     if let Some(ok) = emit_precompile_staticcall(idx, &args[0], ctx, instructions) {
+                        if ok {
+                            instructions.extend([
+                                Instruction::Dup,
+                                Instruction::PushLiteral(LiteralValue::int(1)),
+                                Instruction::ArrayGet,
+                                Instruction::StoreReturnData,
+                            ]);
+                        }
                         return Some(ok);
                     }
                 }
@@ -190,10 +199,29 @@ pub(crate) fn try_lower_low_level_address_call(
                         arg_count: inputs.len(),
                     });
                 }
-                let data = ctx.returndata_slot();
                 let catch = ctx.next_label();
+                let data = ctx.allocate_local(format!("#call_result_{catch}"), None);
                 let done = ctx.next_label();
                 let ok = ctx.allocate_local(format!("#call_ok_{done}"), None);
+                // Evaluate the target and arguments exactly once even when
+                // Neo cannot deliver the attached value. Never dispatch a
+                // zero-value substitute for a requested payment.
+                if let Some(amount) = attached_value {
+                    let send = ctx.next_label();
+                    instructions.extend([
+                        LoadLocal(amount),
+                        JumpIf { target: send },
+                        Instruction::Drop(ValueType::Any),
+                        Instruction::Drop(ValueType::Any),
+                        Instruction::Drop(ValueType::Any),
+                        PushLiteral(LiteralValue::ByteArray(Vec::new())),
+                        StoreLocal(data),
+                        PushLiteral(LiteralValue::Boolean(false)),
+                        StoreLocal(ok),
+                        Instruction::Jump { target: done },
+                        Label(send),
+                    ]);
+                }
                 instructions.push(Try {
                     catch_target: catch,
                 });
@@ -234,6 +262,8 @@ pub(crate) fn try_lower_low_level_address_call(
                     EndTry { target: done },
                     Label(done),
                     LoadLocal(data),
+                    Instruction::Dup,
+                    Instruction::StoreReturnData,
                     LoadLocal(ok),
                     int(2),
                     Pack,
@@ -241,41 +271,40 @@ pub(crate) fn try_lower_low_level_address_call(
                 return Some(true);
             }
 
-            // Compatibility fallback for `addr.call("")` patterns (e.g. OpenZeppelin
-            // `Address.sendValue`). Neo has no native ETH transfer semantics, so we
-            // model this as a successful no-op low-level call with empty returndata.
-            if is_empty_low_level_payload(&args[0]) {
-                let tuple_local = ctx.allocate_local("__call_tuple".to_string(), None);
-                instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
-                    BigInt::from(2u8),
-                )));
-                instructions.push(Instruction::NewArray {
-                    element_type: ValueType::Any,
-                });
-                instructions.push(Instruction::StoreLocal(tuple_local));
+            if forward_solidity(
+                inner,
+                &args[0],
+                is_staticcall,
+                attached_value,
+                ctx,
+                instructions,
+            )
+            .is_some()
+            {
+                return Some(true);
+            }
 
-                if !lower_expression(inner.as_ref(), ctx, instructions) {
+            // Keep the empty-payload compatibility result for zero value.
+            // Reset returndata even when the preceding call returned bytes.
+            if is_empty_low_level_payload(&args[0]) {
+                if !lower_expression(inner, ctx, instructions) {
                     return Some(false);
                 }
-                instructions.push(Instruction::Drop(ValueType::Any));
-
-                instructions.push(Instruction::LoadLocal(tuple_local));
-                instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
-                    BigInt::zero(),
-                )));
-                instructions.push(Instruction::PushLiteral(LiteralValue::Boolean(true)));
-                instructions.push(Instruction::ArraySet);
-
-                instructions.push(Instruction::LoadLocal(tuple_local));
-                instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
-                    BigInt::one(),
-                )));
-                instructions.push(Instruction::PushLiteral(
-                    LiteralValue::ByteArray(Vec::new()),
-                ));
-                instructions.push(Instruction::ArraySet);
-
-                instructions.push(Instruction::LoadLocal(tuple_local));
+                instructions.extend([
+                    Instruction::Drop(ValueType::Any),
+                    Instruction::PushLiteral(LiteralValue::ByteArray(Vec::new())),
+                    Instruction::Dup,
+                    Instruction::StoreReturnData,
+                ]);
+                if let Some(amount) = attached_value {
+                    instructions.extend([Instruction::LoadLocal(amount), Instruction::LogicalNot]);
+                } else {
+                    instructions.push(Instruction::PushLiteral(LiteralValue::Boolean(true)));
+                }
+                instructions.extend([
+                    Instruction::PushLiteral(LiteralValue::int(2)),
+                    Instruction::Pack,
+                ]);
                 return Some(true);
             }
 

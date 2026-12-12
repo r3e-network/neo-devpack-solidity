@@ -937,3 +937,167 @@ fn forwarded_call_rejects_invalid_abi_frames_before_dispatch() {
         19,
     );
 }
+
+#[test]
+fn low_level_results_survive_internal_calls_and_reset_after_empty_calls() {
+    check_contract(
+        include_str!("fixtures/solidity_compat/ReturnWindow.sol"),
+        "ReturnWindow",
+        492,
+    );
+}
+
+#[test]
+fn forwarding_uses_only_referenced_selectors_even_when_helper_precedes_caller() {
+    let src = r#"
+        pragma solidity ^0.8.24;
+        interface Sink {
+            function consume(bytes calldata) external;
+            function unused(uint) external;
+        }
+        contract C {
+            function forward(address target, bytes memory input) internal returns (bool ok) {
+                assembly { ok := call(gas(), target, 0, add(input,32), mload(input), 0, 0) }
+            }
+            function send(address target, bytes memory value) external returns (bool) {
+                return forward(target, abi.encodeCall(Sink.consume, (value)));
+            }
+        }"#;
+    for level in [0, 2] {
+        for (source, expected) in [
+            (src.to_owned(), true),
+            (src.replace("add(input,32)", "add(input,31)"), false),
+            (src.replace("mload(input)", "64"), false),
+            (src.replace("target, 0,", "target, 1,"), false),
+            (
+                src.replace("abi.encodeCall(Sink.consume, (value))", "value"),
+                false,
+            ),
+        ] {
+            let artifacts = compile_contracts(&source, false, level).unwrap();
+            let art = artifacts.iter().find(|a| a.metadata.name == "C").unwrap();
+            assert_eq!(
+                art.warnings
+                    .iter()
+                    .any(|w| w.message.contains("compiled as no-op")),
+                !expected,
+                "{source}"
+            );
+            assert_eq!(
+                art.manifest["permissions"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|p| p["methods"] == serde_json::json!(["consume"])),
+                expected,
+                "{source}"
+            );
+        }
+    }
+}
+
+#[test]
+fn malformed_dynamic_forwarding_frames_fail_without_dispatch() {
+    use sha3::{Digest, Keccak256};
+    let key = hex::encode(&Keccak256::digest(b"consume(bytes)")[..4]);
+    let payloads = [
+        format!("{key}{:064x}{:064x}", 0, 0),
+        format!("{key}{:064x}{:064x}", 32, 1),
+        format!("{key}{:064x}{}", 32, "ff".repeat(32)),
+        format!("{key}{:064x}{:064x}", 32, 1u128 << 96),
+        format!("{key}{:064x}{:064x}{}", 32, 1, "aa".repeat(32)),
+        format!("{key}{:064x}{:064x}00", 32, 0),
+    ];
+    let checks = payloads
+        .iter()
+        .map(|s| format!("require(!forward(address(this), hex\"{s}\"));"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let src = r#"
+        pragma solidity ^0.8.24;
+        interface Sink {function consume(bytes calldata) external;}
+        contract C {
+            function forward(address target,bytes memory input) internal returns(bool ok) {
+                assembly { ok := call(gas(), target, 0, add(input, 32), mload(input), 0, 0) }
+            }
+            function send(address target, bytes memory value) external returns(bool) {
+                return forward(target,abi.encodeCall(Sink.consume, (value)));
+            }
+            function run() external returns(uint) {
+                CHECKS
+                uint size;
+                assembly { size := returndatasize() }
+                return size + 33;
+            }
+        }"#
+    .replace("CHECKS", &checks);
+    check_run(&src, 33);
+}
+
+#[test]
+fn raw_pointer_and_nonzero_words_keep_all_32_bytes() {
+    check_run(
+        r#"
+        pragma solidity ^0.8.24;
+        type Pointer is bytes32;
+        contract C {
+            function pointer() internal pure returns(Pointer p) {
+                assembly { p := mload(0x40) }
+            }
+            function run() external pure returns(uint) {
+                Pointer p = pointer();
+                bytes32 word;
+                assembly {
+                    mstore(0x40, p)
+                    mstore(96, 0x1234)
+                    word := mload(96)
+                }
+                return uint(word);
+            }
+        }"#,
+        0x1234,
+    );
+}
+
+#[test]
+fn conditional_external_tuple_is_abi_encoded_on_either_arm() {
+    use neo_devpack_solidity::runtime::types::StackItem;
+    let source = r#"
+        pragma solidity ^0.8.24;
+        contract C {
+            function choose(uint n) external pure returns(bool, uint) {
+                return n == 0 ? (true, uint(6)) : (false, uint(18));
+            }
+        }"#;
+    for level in [0, 2] {
+        let artifacts = compile_contracts(source, false, level).unwrap();
+        let art = &artifacts[0];
+        assert!(!art
+            .warnings
+            .iter()
+            .any(|w| w.message.contains("does not match tuple")));
+        for (n, flag, value) in [(0, 1, 6), (1, 0, 18)] {
+            let mut runtime = NeoRuntime::new(RuntimeConfig::default()).unwrap();
+            let result = runtime
+                .call_method(
+                    &art.bytecode,
+                    &art.tokens,
+                    &art.manifest,
+                    "choose",
+                    &[StackItem::Integer(n)],
+                )
+                .unwrap();
+            let mut expected = vec![0; 64];
+            expected[31] = flag;
+            expected[63] = value;
+            assert!(result.success, "{:?}", result.exception);
+            assert_eq!(result.return_data, expected);
+        }
+    }
+    assert!(compile_contracts(
+        &source.replace("(false, uint(18))", "(false, uint(18), uint(1))"),
+        false,
+        2
+    )
+    .is_err());
+}

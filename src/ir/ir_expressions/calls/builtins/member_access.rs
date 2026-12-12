@@ -38,6 +38,7 @@ pub(crate) fn try_lower_member_builtin(
             return Some(false);
         }
 
+        let registered = register_payload(&args[0], ctx);
         let selector_bytes = match &args[0] {
             Expression::MemberAccess(_, target_inner, target_method) => {
                 // Task #106 — also recognise `this.method` by resolving
@@ -116,6 +117,9 @@ pub(crate) fn try_lower_member_builtin(
             other => vec![other],
         };
 
+        if let Some(ok) = encode_dynamic_payload(registered, &payload_args, ctx, instructions) {
+            return Some(ok);
+        }
         if let Some(result) =
             lower_abi_encode_args_direct_for_encode_call(&payload_args, ctx, instructions)
         {
@@ -211,6 +215,7 @@ pub(crate) fn try_lower_member_builtin(
             };
 
             let mut hasher = Keccak256::new();
+            let registered = register_signature(&signature, ctx);
             hasher.update(signature.as_bytes());
             let digest = hasher.finalize();
             let selector = digest[..4].to_vec();
@@ -221,6 +226,14 @@ pub(crate) fn try_lower_member_builtin(
                 return Some(true);
             }
 
+            if let Some(ok) = encode_dynamic_payload(
+                registered,
+                &payload_args.iter().collect::<Vec<_>>(),
+                ctx,
+                instructions,
+            ) {
+                return Some(ok);
+            }
             if let Some(result) =
                 lower_abi_encode_args_direct_from_slice(payload_args, ctx, instructions)
             {
@@ -263,8 +276,22 @@ pub(crate) fn try_lower_member_builtin(
             return Some(false);
         };
 
+        let registered = match selector_expr {
+            Expression::MemberAccess(_, reference, id) if id.name == "selector" => {
+                register_payload(reference, ctx)
+            }
+            _ => None,
+        };
         if !lower_expression(selector_expr, ctx, instructions) {
             return Some(false);
+        }
+        if let Some(ok) = encode_dynamic_payload(
+            registered,
+            &payload_args.iter().collect::<Vec<_>>(),
+            ctx,
+            instructions,
+        ) {
+            return Some(ok);
         }
 
         if payload_args.is_empty() {

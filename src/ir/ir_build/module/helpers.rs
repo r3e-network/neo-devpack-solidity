@@ -302,3 +302,39 @@ pub(crate) fn native_call_is_mutating(contract: NativeContract, method: &str) ->
         NativeContract::Ledger | NativeContract::CryptoLib | NativeContract::StdLib => false,
     }
 }
+
+/// Only contracts that observe the last call through a separate read
+/// require the static field. Avoid initializing it or unpacking precompile
+/// tuples on the common path that uses the returned value directly.
+pub(super) fn discard_unused_return_data(functions: &mut [Function]) {
+    use Instruction::{ArrayGet, Dup, LoadReturnData, PushLiteral, StoreReturnData};
+    if functions
+        .iter()
+        .flat_map(|f| &f.basic_blocks)
+        .flat_map(|b| &b.instructions)
+        .any(|op| matches!(op, LoadReturnData))
+    {
+        return;
+    }
+    for block in functions.iter_mut().flat_map(|f| &mut f.basic_blocks) {
+        let code = &mut block.instructions;
+        if !code.iter().any(|op| matches!(op, StoreReturnData)) {
+            continue;
+        }
+        let mut result = Vec::with_capacity(code.len());
+        for op in code.drain(..) {
+            if !matches!(op, StoreReturnData) {
+                result.push(op);
+                continue;
+            }
+            match result.as_slice() {
+                [.., Dup, PushLiteral(n), ArrayGet] if n == &LiteralValue::int(1) => {
+                    result.truncate(result.len() - 3)
+                }
+                [.., Dup] => result.truncate(result.len() - 1),
+                _ => result.push(Instruction::Drop(ValueType::Any)),
+            }
+        }
+        *code = result;
+    }
+}

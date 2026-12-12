@@ -11,6 +11,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Reuse local slots across disjoint lifetimes so larger inlined functions can fit in a NeoVM frame.
 - Lower empty calldata slices, typed memory word reads and writes and OpenZeppelin ShortStrings. Preserve fixed-byte order through user-defined value types.
 - Support both OpenZeppelin modular exponentiation overloads and raw EIP-198 payloads up to 1,024 bytes per operand. Direct `address(5).staticcall` results now use the declared modulus length. Update callers that assumed a fixed 32-byte result for shorter moduli.
+- Forward declared ABI calls through OpenZeppelin Address and LowLevelCall, including multiple bytes and string arguments. Supported low-level calls return false when Neo cannot send a nonzero attached value.
+- Preserve zero-prefixed scratch words and encode conditional tuple returns according to the declared ABI. Verify ERC4626 asset precision and fallback behavior during deployment.
+- Share low-level return bytes across internal calls. Preserve full results behind short Yul output areas and reset the buffer for each invocation.
 - Compile OpenZeppelin SafeERC20 calls through typed Neo contract methods. Handle Boolean and void responses, failed transfers, approval retries and allowance changes. Keep saved static ABI payloads available to forwarding helpers.
 - Resolve qualified interface return types for low-level calls. Compile the typed ERC-1271, ERC-165 and authority checks used in OpenZeppelin into read-only Neo calls.
 - Preserve low-level return bytes across Solidity blocks and correct the bounds check for Yul `returndatacopy`. Add typed calldata word reads, copies, hashing and overlapping memory copies.

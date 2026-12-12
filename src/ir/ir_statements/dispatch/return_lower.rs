@@ -40,6 +40,27 @@ pub(crate) fn lower_return_statement(
         return true;
     }
 
+    // A conditional pair of explicit tuples needs the same ABI encoding
+    // (or modifier return slots) as two independent return statements.
+    // Branch before emitting ENDTRY so each selected arm pops it once.
+    if let Some(Expression::ConditionalOperator(_, cond, yes, no)) = expr {
+        if matches!(yes.as_ref(), Expression::List(..))
+            && matches!(no.as_ref(), Expression::List(..))
+            && ctx.return_types().len() > 1
+        {
+            let otherwise = ctx.next_label();
+            if !lower_expression(cond, ctx, instructions) {
+                return false;
+            }
+            instructions.push(Instruction::JumpIf { target: otherwise });
+            if !lower_return_statement(Some(yes), ctx, instructions) {
+                return false;
+            }
+            instructions.push(Instruction::Label(otherwise));
+            return lower_return_statement(Some(no), ctx, instructions);
+        }
+    }
+
     // A `return` lexically inside one or more enclosing catch bodies executes
     // with those NeoVM TRY frames still live (state = Catch). Returning would
     // otherwise RET (or, under a modifier epilogue, JMP out of the catch) with a

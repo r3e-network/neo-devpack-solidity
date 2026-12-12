@@ -4,11 +4,7 @@
 use super::arrays::{args, number, offset, store, variable};
 use super::*;
 use solang_parser::pt::{YulExpression as Expr, YulStatement as Stmt};
-use Instruction::{
-    BinaryOp, CallBuiltin, Convert, Dup, GetSize, Jump, JumpIf, Label, LoadLocal, LoadParameter,
-    MemCpy, Pack, PushLiteral, StoreLocal, Substr,
-};
-
+use Instruction::{Convert, LoadLocal, LoadParameter, MemCpy, Pack, PushLiteral, StoreLocal};
 fn int(n: usize) -> Instruction {
     PushLiteral(LiteralValue::int(n))
 }
@@ -142,7 +138,7 @@ pub(super) fn prefix<'a>(
         };
         params.push(*ctx.param_index_map.get(name)?);
     }
-    let method = decl.name.clone();
+    let method = decl.clone();
     let mut code = Vec::new();
     if !lower_yul_statement(save, state, ctx, &mut code)
         || !lower_yul_statement(head, state, ctx, &mut code)
@@ -166,7 +162,18 @@ pub(super) fn prefix<'a>(
     }
     code.extend(params.iter().rev().copied().map(LoadParameter));
     code.extend([int(params.len()), Pack]);
-    invoke(receiver, &method, state, ctx, &mut code);
+    super::forwarded::invoke(
+        &super::forwarded::Frame {
+            receiver,
+            capacity: 32,
+            read_only: false,
+            amount: None,
+        },
+        &method,
+        state,
+        ctx,
+        &mut code,
+    )?;
     code.push(StoreLocal(result));
     out.extend(code);
     Some(rest)
@@ -210,141 +217,17 @@ pub(super) fn encoded(
         return None;
     }
     methods.sort_by_key(|(key, _)| *key);
-    let end = ctx.next_label();
-    let failed = ctx.next_label();
-    let selector = ctx.allocate_local(format!("#word_selector_{end}"), None);
-    out.extend([
-        LoadParameter(data),
-        GetSize,
-        int(4),
-        BinaryOp(BinaryOperator::Ge),
-        JumpIf { target: failed },
-        LoadParameter(data),
-        int(0),
-        int(4),
-        Substr,
-        Convert {
-            target: ConvertTarget::ByteArray,
+    super::forwarded::dispatch(
+        super::forwarded::Frame {
+            receiver,
+            capacity: 32,
+            read_only: false,
+            amount: None,
         },
-        StoreLocal(selector),
-    ]);
-    for (key, method) in methods {
-        let next = ctx.next_label();
-        out.extend([
-            LoadLocal(selector),
-            PushLiteral(LiteralValue::ByteArray(key.to_vec())),
-            BinaryOp(BinaryOperator::Eq),
-            JumpIf { target: next },
-            LoadParameter(data),
-            GetSize,
-            int(4 + 32 * method.inputs.len()),
-            BinaryOp(BinaryOperator::Eq),
-            JumpIf { target: failed },
-        ]);
-        // Validate the entire frame before putting arguments on the stack.
-        for (i, ty) in method.inputs.iter().enumerate() {
-            let start = 4 + i * 32;
-            if ty == "address" {
-                out.extend([
-                    LoadParameter(data),
-                    int(start),
-                    int(12),
-                    Substr,
-                    Convert {
-                        target: ConvertTarget::Integer,
-                    },
-                    Instruction::LogicalNot,
-                    JumpIf { target: failed },
-                ]);
-            }
-        }
-        for (i, ty) in method.inputs.iter().enumerate().rev() {
-            let start = 4 + i * 32;
-            let is_address = ty == "address";
-            let padding = if is_address { 12 } else { 0 };
-            out.extend([
-                LoadParameter(data),
-                int(start + padding),
-                int(32 - padding),
-                Substr,
-                Convert {
-                    target: ConvertTarget::Buffer,
-                },
-                Dup,
-                Instruction::ReverseItems,
-                Convert {
-                    target: if is_address {
-                        ConvertTarget::ByteArray
-                    } else {
-                        ConvertTarget::Integer
-                    },
-                },
-            ]);
-        }
-        out.extend([int(method.inputs.len()), Pack]);
-        invoke(receiver, &method.name, state, ctx, out);
-        out.extend([Jump { target: end }, Label(next)]);
-    }
-    let rd = ctx.returndata_slot();
-    out.extend([
-        Label(failed),
-        PushLiteral(LiteralValue::ByteArray(Vec::new())),
-        StoreLocal(rd),
-        PushLiteral(LiteralValue::Boolean(false)),
-        Label(end),
-    ]);
-    Some(())
-}
-
-/// The Neo argument array is already on the stack. A void method returns
-/// Null. Preserve that as zero bytes so the Solidity caller can perform
-/// its explicit contract-existence check. A false return is a full word.
-fn invoke(
-    receiver: usize,
-    method: &str,
-    state: &mut YulLoweringState,
-    ctx: &mut LoweringContext,
-    out: &mut Vec<Instruction>,
-) {
-    let caught = ctx.next_label();
-    let value = ctx.next_label();
-    let ready = ctx.next_label();
-    let finish = ctx.next_label();
-    let scalar = ctx.next_label();
-    let ok = ctx.allocate_local(format!("#word_call_ok_{finish}"), None);
-    out.extend([
-        Instruction::Try {
-            catch_target: caught,
-        },
-        int(15),
-        PushLiteral(LiteralValue::String(method.as_bytes().to_vec())),
-        LoadParameter(receiver),
-        CallBuiltin {
-            builtin: BuiltinCall::Syscall("System.Contract.Call".into()),
-            arg_count: 4,
-        },
-        Dup,
-        PushLiteral(LiteralValue::Null),
-        BinaryOp(BinaryOperator::Eq),
-        JumpIf { target: value },
-        Instruction::Drop(ValueType::Any),
-        PushLiteral(LiteralValue::ByteArray(Vec::new())),
-        Jump { target: ready },
-        Label(value),
-        // Solidity methods returning an ABI tuple may already provide
-        // raw return bytes. Copy them unchanged, preserving their length.
-        Dup,
-        Instruction::IsType {
-            target: ConvertTarget::ByteArray,
-        },
-        JumpIf { target: scalar },
-        Jump { target: ready },
-        Label(scalar),
-        Convert {
-            target: ConvertTarget::ByteArray,
-        },
-    ]);
-    coerce_to_fixed_bytes(32, true, ctx, out);
-    out.push(Label(ready));
-    super::static_call::finish(caught, finish, ok, 32, state, ctx, out);
+        data,
+        methods,
+        state,
+        ctx,
+        out,
+    )
 }

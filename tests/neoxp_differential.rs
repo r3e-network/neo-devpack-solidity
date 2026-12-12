@@ -615,8 +615,14 @@ contract Items is ERC1155 {
     )
     .unwrap()
     .contains("function isValidERC1271SignatureNowCalldata(");
+    let forwarding = Path::new(&modules)
+        .join("@openzeppelin/contracts/utils/LowLevelCall.sol")
+        .exists();
     for (name, expected) in cases {
-        if (name == "WideHistory" && !has_wide) || (name == "SignatureCalldata" && !has_calldata) {
+        if (name == "ForwardCalls" && !forwarding)
+            || (name == "WideHistory" && !has_wide)
+            || (name == "SignatureCalldata" && !has_calldata)
+        {
             continue;
         }
         let source = fs::read_to_string(fixtures.join(format!("{name}.sol"))).unwrap();
@@ -642,6 +648,20 @@ contract Items is ERC1155 {
         compile(client, &caller);
         chain.deploy_peer(&work.path().join(format!("{client}.nef")));
         assert_eq!(chain.invoke("run", &[]), BigUint::from(result), "{client}");
+    }
+    // Use a non-default asset precision so a skipped metadata call
+    // cannot pass by returning the vault's fallback value of 18.
+    for (asset, decimals) in [("DecimalsAsset", 6u32), ("FallbackAsset", 18u32)] {
+        let source = fs::read_to_string(fixtures.join(format!("{asset}.sol"))).unwrap();
+        compile(asset, &source);
+        let mut chain = NeoxpEnv::deploy(&work.path().join(format!("{asset}.nef")));
+        let vault = include_str!("fixtures/solidity_compat/VaultCheck.sol").replace(
+            "0x1111111111111111111111111111111111111111",
+            &chain.contract_hash,
+        );
+        compile("VaultCheck", &vault);
+        chain.deploy_peer(&work.path().join("VaultCheck-VaultCheck.nef"));
+        assert_eq!(chain.invoke("run", &[]), BigUint::from(decimals), "{asset}");
     }
     for (name, source, artifact, expected) in [
         (
