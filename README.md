@@ -45,6 +45,10 @@ Checked items describe the implemented paths and their tested scope. Unchecked i
 - [x] **Run Aave V3 lending paths.** [Pool and L2Pool](third_party/famous-contracts/README.md#aave-v3-market-replay) fit direct deployment with constructor data. Tests cover deposits, borrowing, one year of interest, rate switches, repayment and liquidation with local currencies and controlled prices.
 - [x] **Track source compatibility.** At `-O2`, the [OpenZeppelin scans](docs/solidity/openzeppelin-compatibility.md) pass 291/291 entries for 5.4.0 and 312/312 for 5.6.1. The separate pinned dependency scan passes 91/92 entries with and without CALLT. Windows and Linux produce matching scripts for all 91 in both modes.
 
+### New since v0.34.0
+
+- [x] **Run self-delegating batches.** `address(this).delegatecall(data)` — the OpenZeppelin `Multicall` and Uniswap `Multicall_v4` shape — lowers to a same-frame internal dispatch when the target is this contract, so `msg.sender` and the storage context are preserved. A non-self target still traps. [Neo Express checks](scripts/check_self_delegate.py) cover call order, caller identity, storage writes, returndata encoding, unknown selectors and failure semantics. A reverting sub-call does not roll back the writes it already made in the frame; both upstream implementations revert the whole batch, so the difference is unobservable there.
+
 ### Existing capabilities
 
 - [x] Compile Solidity 0.5.x–0.8.x through the Rust CLI or Standard JSON and emit NEF3 files and Neo manifests.
@@ -53,7 +57,6 @@ Checked items describe the implemented paths and their tested scope. Unchecked i
 
 ### Future work
 
-- [ ] Support self-delegating batches such as OpenZeppelin `Multicall` and Uniswap `Multicall_v4` with caller identity, storage and failure semantics verified on Neo N3.
 - [ ] Investigate cross-contract `delegatecall`, `callcode`, proxy fallback routing and upgrade patterns. Neo N3 lacks the EVM caller-storage execution model. Deploying a proxy constructor does not establish upgrade support.
 - [ ] Extend Yul coverage beyond the current 20 pinned entries with skipped assembly (34 entry/function pairs) and address low-level call traps in 24 entries. These sets overlap. Track the remaining [per-feature gaps](docs/SOLIDITY_SUPPORT_MATRIX.md).
 - [ ] Expand runtime selector resolution, arbitrary calldata handling, nested ABI layouts and batch payments. Native EVM attached value and exact EVM gas forwarding remain unavailable.

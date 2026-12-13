@@ -57,6 +57,22 @@ pub(crate) fn try_lower_low_level_address_call(
             } else {
                 "callcode"
             };
+            // Self-delegation — the OpenZeppelin `Multicall` / Uniswap
+            // `Multicall_v4` shape, which routes through
+            // `Address.functionDelegateCall(address(this), data)` — IS
+            // expressible on Neo N3 as a same-frame internal dispatch. It
+            // keeps `msg.sender` and the storage context pinned to this
+            // contract. See `self_delegate.rs` for the measured semantics and
+            // the documented rollback deviation.
+            //
+            // The receiver is an opaque `address` parameter in that helper, so
+            // the self-check happens at runtime; a non-self target still falls
+            // through to the trap below.
+            if let Some(result) =
+                try_lower_self_delegate(inner, &args[0], which, ctx, instructions)
+            {
+                return Some(result);
+            }
             // Neo N3 has no semantic equivalent for delegatecall — you cannot
             // execute another contract's code against the caller's storage.
             // Previously the compiler rejected this at compile time, which

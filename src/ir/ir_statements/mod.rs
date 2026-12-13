@@ -7,7 +7,7 @@ mod assignments;
 pub(crate) use assignments::*;
 mod events;
 pub(crate) use events::*;
-mod assembly;
+pub(crate) mod assembly;
 pub(crate) use assembly::*;
 mod logical;
 pub(crate) use logical::*;

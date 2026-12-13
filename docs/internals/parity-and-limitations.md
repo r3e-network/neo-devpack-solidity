@@ -131,7 +131,8 @@ These EVM features compile successfully but emit warnings because their Neo mapp
 
 | Feature                                 | Neo Mapping                        | Warning Reason                                                  |
 | --------------------------------------- | ---------------------------------- | --------------------------------------------------------------- |
-| `delegatecall` / `callcode`             | Blocked at compile time            | NeoVM has no equivalent caller-storage execution context |
+| `delegatecall` / `callcode` (cross-contract) | Runtime `ABORTMSG` trap | NeoVM has no equivalent caller-storage execution context |
+| `delegatecall` / `callcode` (self target) | Same-frame internal dispatch | `msg.sender` and the storage context are preserved, but a reverting sub-call does **not** roll back the writes it already made in this frame. OpenZeppelin `Multicall` and Uniswap `Multicall_v4` revert the whole batch, so the deviation is unobservable there. |
 | `staticcall`                            | `System.Contract.Call` (read-only) | Uses call flags instead of EVM's storage read restriction       |
 | `selfdestruct(addr)`                    | `ContractManagement.destroy()`     | No refund mechanism; permanent on Neo                           |
 | `block.difficulty` / `block.prevrandao` | `Runtime.getRandom()`              | dBFT consensus has no PoW difficulty                            |

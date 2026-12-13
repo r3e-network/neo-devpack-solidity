@@ -225,6 +225,26 @@ pub(super) fn payload<'a>(
     None
 }
 
+/// `revert(add(32, ptr), mload(ptr))` bubbles a whole `bytes memory` value.
+/// NeoVM keeps such a value as one ByteString instead of an EVM memory
+/// pointer, so the pair carries neither an offset to add nor a length word to
+/// load: the payload itself is already the requested slice.
+pub(super) fn whole_payload<'a>(
+    offset: &'a Expr,
+    length: &'a Expr,
+    state: &YulLoweringState,
+    ctx: &LoweringContext,
+) -> Option<&'a Expr> {
+    let (base, Position::Constant(0)) = payload(offset, state, ctx)? else {
+        return None;
+    };
+    let name = variable(base)?;
+    let [loaded] = args(length, "mload")? else {
+        return None;
+    };
+    (variable(loaded) == Some(name)).then_some(base)
+}
+
 /// NeoVM literals are immutable. Convert once and retain the mutable
 /// reference in the Solidity variable. Existing Buffers keep their identity.
 pub(super) fn writable(

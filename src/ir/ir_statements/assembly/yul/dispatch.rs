@@ -405,6 +405,23 @@ pub(crate) fn lower_yul_function_call_as_statement(
             if call.arguments.len() != 2 {
                 return false;
             }
+            // `revert(add(32, ptr), mload(ptr))` bubbles a whole `bytes memory`
+            // payload — the shape OpenZeppelin's `Address._revert` uses to
+            // forward a callee's revert reason. NeoVM has no EVM memory
+            // pointer to offset from, so `add` would try to convert the
+            // ByteString itself to an integer and fault. Throw the value.
+            if let Some(base) =
+                buffers::whole_payload(&call.arguments[0], &call.arguments[1], state, ctx)
+            {
+                if !lower_yul_expression(base, state, ctx, instructions) {
+                    return false;
+                }
+                instructions.push(Instruction::Convert {
+                    target: ConvertTarget::ByteArray,
+                });
+                instructions.push(Instruction::Throw);
+                return true;
+            }
             let mem_local = state.ensure_memory(ctx);
             instructions.push(Instruction::LoadLocal(mem_local));
             if !lower_yul_expression(&call.arguments[0], state, ctx, instructions) {

@@ -1194,9 +1194,10 @@ contract C { using L for L.Data; L.Data private d;
     // compiler hard-rejected delegatecall; v0.19.0 softened that to a
     // compile-time warning + runtime ABORTMSG so contracts that include
     // delegatecall in dead-code paths (every OZ-based proxy chain) still
-    // deploy. The Proxy half now compiles with a warning, but invoking
-    // the actual delegatecall path would trap at runtime. The Logic half
-    // is unchanged.
+    // deploy. `impl.delegatecall(data)` now carries a runtime self-check:
+    // a target equal to this contract dispatches in the same frame (the
+    // Multicall shape), and any other target — the actual proxy case — still
+    // traps at runtime. The Logic half is unchanged.
     #[test]
     fn batch36_k2_proxy_delegatecall_forward_shape(value in 1u64..=10_000u64) {
         use neo_devpack_solidity::runtime::types::StackItem;
@@ -1207,18 +1208,18 @@ contract Proxy {{ address public impl; constructor(address _i) {{ impl = _i; }}
         (bool ok, bytes memory r) = impl.delegatecall(data);
         require(ok, "P: forward fail"); return r; }} }}"#);
         let proxy_arts = compile_contracts(&proxy_src, false, 2)
-            .expect("K2 delegatecall-based proxy compiles with warning + runtime trap (v0.19.0)");
+            .expect("K2 delegatecall-based proxy compiles with a runtime self-check");
         let warnings: Vec<String> = proxy_arts
             .iter()
             .flat_map(|a| a.warnings.iter().map(|w| w.message.clone()))
             .collect();
         let combined = warnings.join("\n").to_lowercase();
         prop_assert!(
-            combined.contains("delegatecall") && combined.contains("not supported"),
-            "K2 expected delegatecall warning; got: {:?}", warnings);
+            combined.contains("delegatecall") && combined.contains("same-frame internal dispatch"),
+            "K2 expected the self-delegation warning; got: {:?}", warnings);
         prop_assert!(
             proxy_arts.iter().any(|a| a.bytecode.contains(&0xE0)),
-            "K2 proxy bytecode should contain ABORTMSG (0xE0) at the delegatecall site");
+            "K2 proxy bytecode should still contain ABORTMSG (0xE0) for the non-self branch");
 
         // Logic half still compiles and is the runtime target users are nudged
         // toward (via ContractManagement.update or inheritance). Sanity-probe it.
@@ -2430,22 +2431,25 @@ contract C {
     }
 }
 
-// Q1 — `address.delegatecall(bytes)`: warning + runtime trap (v0.19.0).
-// Ethereum delegatecall runs callee's code in caller's storage context. Neo
-// N3 has no equivalent. Originally (pre-Task #101) the compiler emitted a
-// WARNING and silently lowered delegatecall to System.Contract.Call, which
-// uses the CALLEE's storage — the inverse of EVM semantics, silently
-// breaking every delegatecall-based proxy (EIP-1967, OZ TransparentProxy /
-// UUPS / Beacon). Task #101 hardened that to a compile-time REJECTION,
-// which was correct in spirit but broke every contract that transitively
-// included delegatecall in dead code paths (every OZ-Address-importing
-// contract). v0.19.0 settles on a third behavior: emit a compile-time
-// warning AND inject an `ABORTMSG` instruction at the call site, so the
-// contract compiles and deploys but the specific delegatecall path traps
-// if execution ever reaches it. This is the same shape as the opaque
-// `address.call(<bytes>)` handling.
+// Q1 — `address.delegatecall(bytes)`: runtime self-check. Ethereum
+// delegatecall runs callee's code in caller's storage context. Neo N3 has no
+// equivalent for a CROSS-contract target: originally (pre-Task #101) the
+// compiler emitted a WARNING and silently lowered delegatecall to
+// System.Contract.Call, which uses the CALLEE's storage — the inverse of EVM
+// semantics, silently breaking every delegatecall-based proxy (EIP-1967, OZ
+// TransparentProxy / UUPS / Beacon). Task #101 hardened that to a compile-time
+// REJECTION, which was correct in spirit but broke every contract that
+// transitively included delegatecall in dead code paths (every
+// OZ-Address-importing contract). v0.19.0 settled on a warning plus an
+// `ABORTMSG` trap at the call site.
+//
+// Self-delegation is the one shape Neo N3 CAN express, and it is the dominant
+// real-world use (OpenZeppelin `Multicall`, Uniswap `Multicall_v4`). The call
+// site now compares the target against the executing script hash at runtime:
+// a self target dispatches in the same frame, preserving `msg.sender` and the
+// storage context, and anything else still traps.
 #[test]
-fn batch41_q1_delegatecall_rejects_at_compile_time_task_101_fixed() {
+fn batch41_q1_delegatecall_self_dispatches_and_non_self_traps() {
     let src = r#"// SPDX-License-Identifier: MIT
 pragma solidity ^0.8.19;
 contract A {
@@ -2460,29 +2464,28 @@ contract C {
     }
 }"#;
     let artifacts = compile_contracts(src, false, 2)
-        .expect("Q1 delegatecall should compile with warning + runtime trap (v0.19.0)");
-    // Confirm the warning mentions delegatecall and non-support.
+        .expect("Q1 delegatecall should compile with a runtime self-check");
+    // Confirm the warning mentions delegatecall and the same-frame dispatch.
     let warnings: Vec<String> = artifacts
         .iter()
         .flat_map(|a| a.warnings.iter().map(|w| w.message.clone()))
         .collect();
     let combined = warnings.join("\n").to_lowercase();
     assert!(
-        combined.contains("delegatecall") && combined.contains("not supported"),
-        "Q1 warning must reference delegatecall and non-support; got: {:?}",
+        combined.contains("delegatecall") && combined.contains("same-frame internal dispatch"),
+        "Q1 warning must reference delegatecall and the same-frame dispatch; got: {:?}",
         warnings
     );
-    // Confirm ABORTMSG (0xE0) is present in the bytecode where C.f's
-    // delegatecall site would otherwise be — the runtime trap. C is the
-    // second artifact (A is the simple contract); the delegatecall-using
-    // body lives in C.
+    // Confirm ABORTMSG (0xE0) is still present in C.f's bytecode for the
+    // non-self branch — the runtime trap. C is the second artifact (A is the
+    // simple contract); the delegatecall-using body lives in C.
     let c_art = artifacts
         .iter()
         .find(|a| a.metadata.name == "C")
         .expect("Q1 expected an artifact named C");
     assert!(
         c_art.bytecode.contains(&0xE0),
-        "Q1 C.f bytecode must contain ABORTMSG (0xE0); got bytecode_hex={}",
+        "Q1 C.f bytecode must contain ABORTMSG (0xE0) for the non-self branch; got bytecode_hex={}",
         hex::encode(&c_art.bytecode)
     );
 }

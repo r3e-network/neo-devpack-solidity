@@ -254,7 +254,7 @@ mod system_calls;
 pub(crate) use dispatch::*;
 mod exits;
 mod forwarded;
-mod forwarded_dynamic;
+pub(crate) mod forwarded_dynamic;
 mod functions;
 pub(crate) use forwarded::forward_solidity;
 mod linear;

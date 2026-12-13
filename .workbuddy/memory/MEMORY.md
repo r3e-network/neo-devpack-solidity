@@ -50,6 +50,15 @@
 - Solidity 0.8.29+ feature additions (function types, fixed/ufixed) — feature work
 
 ## Version History
+- **Unreleased** (2026-12-14): Self-delegating `delegatecall` / `callcode`
+  - New `src/ir/ir_expressions/calls/self_delegate.rs` — runtime self-check; self target →
+    same-frame internal dispatch (preserves `msg.sender` + storage context); non-self still
+    `ABORTMSG`; view/pure keeps the trap (`ctx.is_safe` guard)
+  - Fixed `revert(add(32, ptr), mload(ptr))` (OZ `Address._revert`) — threw on EVM pointer
+    arithmetic over a NeoVM ByteString; `buffers::whole_payload` now throws the payload
+  - Known deviation: a caught reverting sub-call does NOT roll back its own storage writes
+  - Validation: `scripts/check_self_delegate.py` on Neo Express; 4 new IR tests; 3 fuzz tests
+    updated to the new warning surface. Full `cargo test --locked` green.
 - **v0.30.1** (2026-07-04): Code quality fixes from team capability improvement plan
   - Eliminated 7 `eprintln!` in manifest/build.rs → warnings collector pattern
   - Fixed 3 risky `unwrap()` in runtime (empty-bytes guard, documented invariants)

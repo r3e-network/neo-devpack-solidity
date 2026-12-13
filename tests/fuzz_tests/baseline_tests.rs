@@ -1858,20 +1858,18 @@ contract {c} {{ using {lib} for uint256; function run(uint256 n) external pure r
             methods.iter().map(|m| m.get("name").cloned()).collect::<Vec<_>>());
     }
 
-    // Invariant: `target.delegatecall(data)` produces a compile-time
-    // WARNING + a runtime `ABORTMSG` trap (v0.19.0 behavior). Originally
-    // (Task #101) the compiler lowered delegatecall to System.Contract.Call
-    // — a catastrophic miscompile for EIP-1967/UUPS proxies because the
-    // callee's storage was used instead of the caller's. The first fix was
-    // a hard compile-time rejection, but that blocked every contract that
-    // transitively included OZ Address.sol (transparent proxies, Multicall,
-    // VestingWallet, TimelockController, …) even when the delegatecall
-    // path was dead code. The current behavior is: warn at compile time,
-    // emit an ABORTMSG at the call site, let the contract deploy. Tests
-    // pin both halves: a WARNING surface AND that the bytecode contains
-    // the trap (ABORTMSG = 0xE0).
+    // Invariant: `target.delegatecall(data)` where the target is an opaque
+    // `address` now lowers to a RUNTIME self-check. When the target turns out
+    // to be this contract — the OpenZeppelin `Multicall` / Uniswap
+    // `Multicall_v4` shape — the call becomes a same-frame internal dispatch
+    // that preserves `msg.sender` and the storage context. Any other target
+    // still takes the historical `ABORTMSG` trap, because Neo N3 cannot run
+    // another contract's code against the caller's storage (Task #101).
+    // Tests pin both halves: the self-delegation warning surface AND that the
+    // bytecode still contains the trap (ABORTMSG = 0xE0) for the non-self
+    // branch.
     #[test]
-    fn delegatecall_hard_rejected_at_compile_time(
+    fn delegatecall_self_target_dispatches_and_non_self_traps(
         fn_name in identifier_strategy(),
     ) {
         let source = format!(
@@ -1886,15 +1884,15 @@ contract C {{
         );
 
         let artifacts = compile_contracts(&source, false, 2)
-            .expect("delegatecall should compile with warning + runtime trap (v0.19.0)");
+            .expect("delegatecall should compile with a runtime self-check");
         let warnings: Vec<String> = artifacts
             .iter()
             .flat_map(|a| a.warnings.iter().map(|w| w.message.clone()))
             .collect();
         let combined = warnings.join("\n").to_lowercase();
         prop_assert!(
-            combined.contains("delegatecall") && combined.contains("not supported"),
-            "expected delegatecall warning for fn '{}'; got warnings: {:?}",
+            combined.contains("delegatecall") && combined.contains("same-frame internal dispatch"),
+            "expected the self-delegation warning for fn '{}'; got warnings: {:?}",
             fn_name, warnings
         );
         // Verify the runtime trap is actually present in the bytecode.
@@ -1904,7 +1902,7 @@ contract C {{
             .any(|a| a.bytecode.contains(&0xE0));
         prop_assert!(
             bytecode_contains_abortmsg,
-            "delegatecall should lower to ABORTMSG (0xE0) at the trap site for fn '{}'",
+            "the non-self branch must still lower to ABORTMSG (0xE0) for fn '{}'",
             fn_name
         );
     }

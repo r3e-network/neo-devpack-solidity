@@ -10,6 +10,8 @@ mod block_history;
 pub(crate) use block_history::*;
 mod low_level_support;
 pub(crate) use low_level_support::*;
+mod self_delegate;
+pub(crate) use self_delegate::*;
 mod low_level;
 pub(crate) use low_level::*;
 mod type_constructors;

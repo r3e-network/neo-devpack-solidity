@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Lower a self-delegating `delegatecall` / `callcode` — the OpenZeppelin `Multicall` and Uniswap `Multicall_v4` shape — to a same-frame internal dispatch when the runtime target is the executing contract. `msg.sender` and the storage context stay pinned to this contract, each sub-call is wrapped in `TRY`/`ENDTRY` so a Solidity `revert` becomes `(false, revertData)`, and an unknown selector fails closed. A non-self target still takes the historical `ABORTMSG` trap, and a view/pure function keeps that trap as well.
+- `scripts/check_self_delegate.py` replays the self-contained and upstream OpenZeppelin probes on disposable Neo Express chains: call order, caller identity, storage writes, returndata encoding, unknown selectors, non-self trapping and failure semantics.
+
+### Fixed
+
+- Throw a whole `bytes memory` payload for `revert(add(32, ptr), mload(ptr))` instead of emitting EVM pointer arithmetic. NeoVM holds such a value as one ByteString, so `add` faulted with `Can not convert ByteString to an integer`. This is the shape OpenZeppelin's `Address._revert` uses to forward a callee's revert reason, and it became reachable once self-delegation stopped trapping.
+
+### Known deviation
+
+- A reverting self-delegated sub-call does not roll back the storage writes it already performed in the frame. OpenZeppelin `Multicall` and Uniswap `Multicall_v4` revert the whole batch on sub-call failure, so the difference is unobservable there; callers that rely on per-call rollback must compensate explicitly. The compiler emits a warning at every such call site.
+
 ## [v0.34.0] - 2026-12-13
 
 This release lets more Solidity projects keep their original source when targeting Neo N3. Both the default and CALLT builds compile **91 of 92** pinned upstream entries, up from **81** in v0.33.0. The remaining entry is Uniswap V4's abstract `ProtocolFees` base. All 91 fit the direct deployment script limit before constructor arguments.
