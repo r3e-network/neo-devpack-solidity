@@ -246,6 +246,10 @@ pub(crate) struct LoweringContext<'a> {
     pub(crate) abi_nested_scratch: Vec<Vec<usize>>,
     pub(crate) label_counter: usize,
     pub(crate) loop_stack: Vec<LoopLabels>,
+    /// First Yul construct that made an assembly block unlowerable, recorded
+    /// so the compatibility no-op warning can name it instead of reporting
+    /// only "unsupported Yul". Reset by the assembly statement that reads it.
+    pub(crate) yul_unsupported: Option<String>,
     /// State variable indices currently being inlined (constant resolution).
     /// Used to break infinite recursion when a constant's initializer
     /// transitively references itself through a cross-contract alias.
@@ -378,6 +382,7 @@ impl<'a> LoweringContext<'a> {
             abi_nested_scratch: Vec::new(),
             label_counter: 0,
             loop_stack: Vec::new(),
+            yul_unsupported: None,
             resolving_constants: Vec::new(),
             errors: Vec::new(),
             warnings: Vec::new(),

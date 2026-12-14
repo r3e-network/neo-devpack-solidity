@@ -56,6 +56,33 @@ Keep its results separate from the vendored-only smoke test.
 
 The two compilation modes currently report skipped assembly in 17 entries (29 entry/function pairs) and low-level call traps in 17 entries. Five entries appear in both groups. The check covers imported code too. Use `--max-skipped-assembly 17` to enforce the entry count. The `--max-skipped-functions 29` limit counts each distinct function name once per entry, so adding another skipped function to an already affected contract also counts. Use `--baseline PATH --fail-on-new-skipped-assembly` to detect new skipped functions in entries that both compilers produced.
 
+### Why each remaining block is skipped
+
+The no-op warning names the construct that blocked a block, so the count can be
+explained rather than guessed. Run `scripts/classify_skipped_assembly.py` with
+the same compiler and cache to regenerate the breakdown from compiler output:
+
+```bash
+python scripts/classify_skipped_assembly.py target/debug/neo-solc.exe target/famous-cache \
+    --scan target/famous_scan.json
+```
+
+The 17 entries contain 30 skipped blocks — one more than the 29 pairs, because
+`SafeProxyFactory.deployProxy` holds both a `create2` and a `call` block. Every
+one of them falls into one of two classes, and none is a lowering gap:
+
+| Class | Blocks | What it means |
+| --- | --- | --- |
+| No Neo N3 counterpart | 22 | The block calls `delegatecall`, `callcode`, `create` or `create2`. A foreign implementation cannot run against this contract's storage, and Neo deploys a NEF plus manifest rather than EVM init code. |
+| No referenced ABI frame | 8 | The block forwards a payload this contract never encodes with `abi.encodeCall`, so the forwarding plan is empty and no selector can be dispatched. This is deliberate: dispatching the whole declared method table would let a raw payload reach a method the contract never intended to call. |
+
+The second class is the reason `AutomationForwarder.forward` and
+`VRFCoordinatorV2_5._callWithExactGas` stay skipped even though their call
+shape lowers: neither contract constructs an ABI frame anywhere. Lowering
+`calldatacopy` or `calldataload` would not move the count either — in every
+block those precede, the next blocker is one of the two classes above.
+
+
 ## Reference checks for library behavior
 
 With the same cache and the solc and EthereumJS packages used by the differential CI job, run these commands from the repository root.

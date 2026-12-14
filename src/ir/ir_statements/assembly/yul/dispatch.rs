@@ -9,6 +9,165 @@ pub(crate) fn lower_yul_statement(
     ctx: &mut LoweringContext,
     instructions: &mut Vec<Instruction>,
 ) -> bool {
+    let ok = lower_yul_statement_inner(stmt, state, ctx, instructions);
+    // The innermost statement fails first, so only the first record is kept.
+    if !ok && ctx.yul_unsupported.is_none() {
+        ctx.yul_unsupported = Some(head_construct(stmt));
+    }
+    ok
+}
+
+/// Name the construct a statement is built around. The compatibility no-op
+/// warning reports this so "unsupported Yul" points at something actionable.
+pub(super) fn head_construct(stmt: &solang_parser::pt::YulStatement) -> String {
+    use solang_parser::pt::YulStatement as Stmt;
+    match stmt {
+        Stmt::VariableDeclaration(_, _, Some(init)) => format!("let := {}", expr_construct(init)),
+        Stmt::VariableDeclaration(..) => "let".to_string(),
+        Stmt::Assign(_, targets, value) => {
+            let names: Vec<_> = targets.iter().filter_map(|t| expr_construct_opt(t)).collect();
+            if names.is_empty() {
+                format!(":= {}", expr_construct(value))
+            } else {
+                format!("{} := {}", names.join(", "), expr_construct(value))
+            }
+        }
+        Stmt::FunctionCall(call) => call.id.name.clone(),
+        Stmt::If(_, cond, _) => format!("if {}", expr_construct(cond)),
+        Stmt::For(..) => "for".to_string(),
+        Stmt::Switch(..) => "switch".to_string(),
+        Stmt::Block(..) => "block".to_string(),
+        Stmt::Break(_) => "break".to_string(),
+        Stmt::Continue(_) => "continue".to_string(),
+        Stmt::Leave(_) => "leave".to_string(),
+        Stmt::FunctionDefinition(_) => "function".to_string(),
+        _ => "statement".to_string(),
+    }
+}
+
+fn expr_construct(expr: &solang_parser::pt::YulExpression) -> String {
+    expr_construct_opt(expr).unwrap_or_else(|| "expression".to_string())
+}
+
+pub(super) fn head_construct_expr(expr: &solang_parser::pt::YulExpression) -> String {
+    expr_construct(expr)
+}
+
+/// Builtins whose meaning has no Neo N3 counterpart at all. A block that
+/// mentions one cannot be lowered no matter how much of the rest is
+/// supported, so the no-op warning names it separately from the first
+/// construct the lowering actually rejected.
+const PRINCIPLED: [&str; 4] = ["delegatecall", "callcode", "create", "create2"];
+/// Call-like builtins whose payload must come from an ABI frame this
+/// contract actually encodes. Reporting them lets a reader tell a genuine
+/// lowering gap apart from a block that is blocked further down.
+const WATCHED: [&str; 6] = [
+    "call",
+    "staticcall",
+    "callcode",
+    "delegatecall",
+    "create",
+    "create2",
+];
+
+/// Collect the watched builtins a block mentions, in source order.
+pub(crate) fn watched_constructs(block: &solang_parser::pt::YulBlock) -> Vec<&'static str> {
+    use solang_parser::pt::{YulExpression as Expr, YulStatement as Stmt};
+    let mut found = Vec::new();
+    fn note(name: &str, found: &mut Vec<&'static str>) {
+        if let Some(watched) = WATCHED.iter().find(|n| **n == name) {
+            if !found.contains(watched) {
+                found.push(watched);
+            }
+        }
+    }
+    fn visit_expr(expr: &Expr, found: &mut Vec<&'static str>) {
+        match expr {
+            Expr::FunctionCall(call) => {
+                note(&call.id.name, found);
+                for arg in &call.arguments {
+                    visit_expr(arg, found);
+                }
+            }
+            Expr::SuffixAccess(_, base, _) => visit_expr(base, found),
+            _ => {}
+        }
+    }
+    fn visit_call(call: &solang_parser::pt::YulFunctionCall, found: &mut Vec<&'static str>) {
+        note(&call.id.name, found);
+        for arg in &call.arguments {
+            visit_expr(arg, found);
+        }
+    }
+    fn visit(stmts: &[Stmt], found: &mut Vec<&'static str>) {
+        for stmt in stmts {
+            match stmt {
+                Stmt::VariableDeclaration(_, _, init) => {
+                    if let Some(init) = init {
+                        visit_expr(init, found);
+                    }
+                }
+                Stmt::Assign(_, targets, value) => {
+                    for target in targets {
+                        visit_expr(target, found);
+                    }
+                    visit_expr(value, found);
+                }
+                Stmt::FunctionCall(call) => visit_call(call, found),
+                Stmt::If(_, cond, body) => {
+                    visit_expr(cond, found);
+                    visit(&body.statements, found);
+                }
+                Stmt::For(for_stmt) => {
+                    visit(&for_stmt.init_block.statements, found);
+                    visit_expr(&for_stmt.condition, found);
+                    visit(&for_stmt.execution_block.statements, found);
+                    visit(&for_stmt.post_block.statements, found);
+                }
+                Stmt::Switch(switch_stmt) => {
+                    visit_expr(&switch_stmt.condition, found);
+                    for case in &switch_stmt.cases {
+                        if let solang_parser::pt::YulSwitchOptions::Case(_, value, body) = case {
+                            visit_expr(value, found);
+                            visit(&body.statements, found);
+                        }
+                    }
+                    if let Some(solang_parser::pt::YulSwitchOptions::Default(_, body)) =
+                        &switch_stmt.default
+                    {
+                        visit(&body.statements, found);
+                    }
+                }
+                Stmt::Block(inner) => visit(&inner.statements, found),
+                Stmt::FunctionDefinition(def) => visit(&def.body.statements, found),
+                _ => {}
+            }
+        }
+    }
+    visit(&block.statements, &mut found);
+    found
+}
+
+fn expr_construct_opt(expr: &solang_parser::pt::YulExpression) -> Option<String> {
+    use solang_parser::pt::YulExpression as Expr;
+    match expr {
+        Expr::FunctionCall(call) => Some(call.id.name.clone()),
+        Expr::Variable(id) => Some(id.name.clone()),
+        Expr::SuffixAccess(_, base, suffix) => {
+            Some(format!("{}.{}", expr_construct(base), suffix.name))
+        }
+        Expr::NumberLiteral(..) | Expr::HexNumberLiteral(..) => Some("number".to_string()),
+        Expr::BoolLiteral(..) => Some("bool".to_string()),
+        Expr::HexStringLiteral(..) | Expr::StringLiteral(..) => Some("string".to_string()),
+    }
+}
+
+fn lower_yul_statement_inner(
+    stmt: &solang_parser::pt::YulStatement,
+    state: &mut YulLoweringState,
+    ctx: &mut LoweringContext,
+    instructions: &mut Vec<Instruction>,
+) -> bool {
     use solang_parser::pt::YulStatement;
     // A conditional or loop may reassign a slot variable on only some
     // paths. Do not propagate a field type through a control-flow join.
@@ -530,4 +689,44 @@ fn hash_memory(
         arg_count: 1,
     });
     true
+}
+
+/// Trailing detail for the compatibility no-op warning: the first construct
+/// the lowering rejected, plus the call-like builtins the block mentions that
+/// were not already named. A block that mentions a principled builtin cannot
+/// be lowered in full no matter how much of the rest is supported, so it is
+/// called out separately rather than left for a reader to infer.
+pub(crate) fn no_op_detail(
+    block: &solang_parser::pt::YulBlock,
+    first: Option<&str>,
+) -> String {
+    let mut detail = first
+        .map(|construct| format!(" The first unsupported construct is `{construct}`."))
+        .unwrap_or_default();
+    // Naming a construct the lowering already reported would only repeat it.
+    // Compare the head token: `calldatacopy` merely contains `call`.
+    let head = first.and_then(|first| first.split_whitespace().next_back());
+    let watched: Vec<_> = watched_constructs(block)
+        .into_iter()
+        .filter(|name| Some(*name) != head)
+        .collect();
+    if watched.is_empty() {
+        return detail;
+    }
+    let names: Vec<_> = watched.iter().map(|name| format!("`{name}`")).collect();
+    let principled: Vec<_> = watched
+        .iter()
+        .filter(|name| PRINCIPLED.contains(name))
+        .map(|name| format!("`{name}`"))
+        .collect();
+    detail.push_str(&if principled.is_empty() {
+        format!(" The block also uses {}.", names.join(", "))
+    } else {
+        format!(
+            " The block also uses {}; {} has no Neo N3 counterpart, so the block cannot be lowered in full.",
+            names.join(", "),
+            principled.join(", ")
+        )
+    });
+    detail
 }

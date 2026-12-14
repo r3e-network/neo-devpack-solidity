@@ -7,6 +7,21 @@ pub(crate) fn lower_yul_expression(
     ctx: &mut LoweringContext,
     instructions: &mut Vec<Instruction>,
 ) -> bool {
+    let ok = lower_yul_expression_inner(expr, state, ctx, instructions);
+    // Keep the innermost failure: a statement that wraps an unsupported
+    // expression should report the expression, not the wrapper.
+    if !ok && ctx.yul_unsupported.is_none() {
+        ctx.yul_unsupported = Some(super::head_construct_expr(expr));
+    }
+    ok
+}
+
+fn lower_yul_expression_inner(
+    expr: &solang_parser::pt::YulExpression,
+    state: &mut YulLoweringState,
+    ctx: &mut LoweringContext,
+    instructions: &mut Vec<Instruction>,
+) -> bool {
     use solang_parser::pt::YulExpression;
     match expr {
         YulExpression::NumberLiteral(_, integer, _exp, _) => match integer.parse::<BigInt>() {

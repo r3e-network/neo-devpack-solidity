@@ -247,8 +247,12 @@ pub(crate) fn lower_assembly_statement(
 
     // Compatibility mode: preserve compilation for contracts that use
     // inline assembly by treating unrecognized assembly blocks as no-ops.
+    let detail = crate::ir::ir_statements::assembly::no_op_detail(
+        block,
+        ctx.yul_unsupported.take().as_deref(),
+    );
     ctx.record_warning_with_suggestion(
-        format!("inline assembly block compiled as no-op in '{}': the block contains unsupported Yul and will be skipped at runtime.", ctx.function_name),
+        format!("inline assembly block compiled as no-op in '{}': the block contains unsupported Yul and will be skipped at runtime.{detail}", ctx.function_name),
         "replace inline assembly with equivalent Solidity code, or use Neo-specific \
          builtins for low-level operations",
     );

@@ -34,12 +34,22 @@ pub(crate) fn lower_yul_block(
     let snapshot = instructions.len();
     let helpers = ctx.yul_helpers.len();
     let loops = std::mem::take(&mut ctx.loop_stack);
+    // Drop any construct recorded by an enclosing or earlier block.
+    ctx.yul_unsupported = None;
     let ok = lower_block(block, ctx, instructions)
         && exits::propagate(ctx, helpers, instructions, snapshot);
     ctx.loop_stack = loops;
     if !ok {
         instructions.truncate(snapshot);
         ctx.yul_helpers.truncate(helpers);
+        // A block rejected by a whole-shape recognizer never reaches the
+        // statement dispatcher, so it records no construct of its own.
+        if ctx.yul_unsupported.is_none() {
+            ctx.yul_unsupported = block
+                .statements
+                .first()
+                .map(|stmt| dispatch::head_construct(stmt));
+        }
     }
     ok
 }
