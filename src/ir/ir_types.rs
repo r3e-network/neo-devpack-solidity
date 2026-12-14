@@ -175,8 +175,15 @@ pub enum Instruction {
         runtime: bool,
     },
     /// A complete, zero-value creation image and a salt, resolved before optimization.
+    ///
+    /// `appends_args` marks the EVM idiom that concatenates the ABI-encoded
+    /// constructor arguments onto the creation image
+    /// (`abi.encodePacked(type(C).creationCode, abi.encode(args))`). The
+    /// linked deployer then decodes those trailing words into the child's
+    /// constructor arguments instead of deploying the raw buffer.
     Create2 {
         name: String,
+        appends_args: bool,
     },
     /// Solidity new. A null salt selects sequential creation. The
     /// constructor arguments follow the salt in source evaluation order.

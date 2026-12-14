@@ -40,19 +40,56 @@ pub(super) fn create2(
         .enumerate()
         .filter(|(_, op)| **op == StoreLocal(slot));
     let (index, _) = stores.next()?;
-    let [.., Instruction::ContractCode {
-        name,
-        runtime: false,
-    }, Convert {
-        target: ConvertTarget::Buffer,
-    }] = &out[..index]
-    else {
-        return None;
-    };
     if stores.next().is_some() {
         return None;
     }
-    let name = name.clone();
+    // The buffer must be built from exactly one creation image. `type(C).creationCode`
+    // always lowers to the image plus a Buffer conversion.
+    let mut codes = out[..index]
+        .iter()
+        .enumerate()
+        .filter(|(_, op)| matches!(op, Instruction::ContractCode { runtime: false, .. }));
+    let (code_index, name) = match codes.next() {
+        Some((at, Instruction::ContractCode { name, .. })) => (at, name.clone()),
+        _ => return None,
+    };
+    if codes.next().is_some() {
+        return None;
+    }
+    if out.get(code_index + 1)
+        != Some(&Convert {
+            target: ConvertTarget::Buffer,
+        })
+    {
+        return None;
+    }
+    // Anything between the image and the store is the appended constructor
+    // payload. The image must come first, so the deployer can check the
+    // buffer prefix against the linked child and decode only the tail.
+    let appends_args = code_index + 2 != index;
+    if appends_args {
+        match out.get(index - 1) {
+            // `abi.encodePacked(image, args...)` reaches the runtime fallback
+            // whenever the image type is unknown to the direct lowering, and
+            // that fallback emits a Neo `serialize` frame. Packed mode is
+            // plain concatenation, so use the raw CAT chain instead.
+            Some(CallBuiltin {
+                builtin: BuiltinCall::AbiEncodePacked,
+                arg_count,
+            }) => {
+                let arg_count = *arg_count;
+                out[index - 1] = CallBuiltin {
+                    builtin: BuiltinCall::BytesConcat,
+                    arg_count,
+                };
+            }
+            Some(CallBuiltin {
+                builtin: BuiltinCall::BytesConcat,
+                ..
+            }) => {}
+            _ => return None,
+        }
+    }
     out.push(LoadLocal(slot));
     if !lower_yul_expression(salt, state, ctx, out) {
         return None;
@@ -85,7 +122,7 @@ pub(super) fn create2(
             out.push(Instruction::Label(done));
         }
     }
-    out.push(Instruction::Create2 { name });
+    out.push(Instruction::Create2 { name, appends_args });
     Some(())
 }
 

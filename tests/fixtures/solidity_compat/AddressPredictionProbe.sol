@@ -21,6 +21,23 @@ contract EmptyChild {
     }
 }
 
+/// A child whose constructor takes one static ABI word per argument, deployed
+/// through the linked Yul CREATE2 pattern with the ABI-encoded arguments
+/// appended to the creation image — the EVM `new C{salt: s}(args)` idiom.
+contract ArgChild {
+    address public owner;
+    uint256 public value;
+    bool public active;
+    bytes32 public tag;
+
+    constructor(address owner_, uint256 value_, bool active_, bytes32 tag_) {
+        owner = owner_;
+        value = value_;
+        active = active_;
+        tag = tag_;
+    }
+}
+
 /// `Neo.predictChildAddress` must return the address `ContractManagement.Deploy`
 /// assigns. Both deployment paths salt the child manifest name with the same
 /// identity, so the prediction is exact — Neo derives a contract hash from
@@ -69,5 +86,93 @@ contract AddressPredictionProbe {
         return Neo.predictChildAddress(
             type(PredictedChild).creationCode, tx.origin, salt, owner, value
         );
+    }
+
+    // ---- Yul CREATE2 with the constructor arguments appended to the image ----
+
+    /// The linked image the appended-payload deployer verifies the buffer
+    /// prefix against.
+    function argChildImage() external view returns (bytes memory) {
+        return type(ArgChild).creationCode;
+    }
+
+    function deployCreate2WithArgs(
+        bytes32 salt,
+        address owner,
+        uint256 value,
+        bool active,
+        bytes32 tag
+    ) external returns (address) {
+        bytes memory init = abi.encodePacked(
+            type(ArgChild).creationCode,
+            abi.encode(owner, value, active, tag)
+        );
+        address deployed;
+        assembly {
+            deployed := create2(0, add(init, 32), mload(init), salt)
+        }
+        return deployed;
+    }
+
+    function predictCreate2WithArgs(
+        bytes32 salt,
+        address owner,
+        uint256 value,
+        bool active,
+        bytes32 tag
+    ) external view returns (address) {
+        return Neo.predictChildAddress(
+            type(ArgChild).creationCode, tx.origin, salt, owner, value, active, tag
+        );
+    }
+
+    /// The same child through `new`, which builds the identity from the
+    /// argument values directly. Both paths must land on one address.
+    function deployNewArgChild(
+        bytes32 salt,
+        address owner,
+        uint256 value,
+        bool active,
+        bytes32 tag
+    ) external returns (address) {
+        return new ArgChild{salt: salt}(owner, value, active, tag);
+    }
+
+    /// An argument tail one word short must deploy nothing.
+    function deployCreate2Truncated(
+        bytes32 salt,
+        address owner,
+        uint256 value,
+        bool active
+    ) external returns (address) {
+        bytes memory init = abi.encodePacked(
+            type(ArgChild).creationCode,
+            abi.encode(owner, value, active)
+        );
+        address deployed;
+        assembly {
+            deployed := create2(0, add(init, 32), mload(init), salt)
+        }
+        return deployed;
+    }
+
+    /// A buffer whose image prefix is not the linked child must deploy nothing.
+    function deployCreate2WrongImage(
+        bytes32 salt,
+        address owner,
+        uint256 value,
+        bool active,
+        bytes32 tag
+    ) external returns (address) {
+        bytes memory init = abi.encodePacked(
+            bytes1(0x00),
+            type(ArgChild).creationCode,
+            abi.encode(owner, value, active, tag)
+        );
+        address deployed;
+        assembly {
+            deployed := create2(0, add(init, 32), mload(init), salt)
+        }
+        return deployed;
     }
 }

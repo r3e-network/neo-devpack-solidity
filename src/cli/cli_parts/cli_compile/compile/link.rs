@@ -1,7 +1,7 @@
 //! Resolve child code before optimization so byte literals, deployment
 //! helpers and permissions participate in the normal compilation pipeline.
 use super::*;
-use ir::{BuiltinCall, Instruction, LiteralValue, NativeContract, ValueType};
+use ir::{BuiltinCall, ConvertTarget, Instruction, LiteralValue, NativeContract, ValueType};
 use std::collections::BTreeMap;
 
 pub(super) fn resolve(
@@ -15,6 +15,7 @@ pub(super) fn resolve(
     #[derive(Default)]
     struct Uses {
         yul: bool,
+        yul_args: bool,
         constructor: Option<usize>,
         predict: Option<usize>,
     }
@@ -29,8 +30,13 @@ pub(super) fn resolve(
             Instruction::ContractCode { name, .. } => {
                 children.entry(name.clone()).or_default();
             }
-            Instruction::Create2 { name } => {
-                children.entry(name.clone()).or_default().yul = true;
+            Instruction::Create2 { name, appends_args } => {
+                let entry = children.entry(name.clone()).or_default();
+                if *appends_args {
+                    entry.yul_args = true;
+                } else {
+                    entry.yul = true;
+                }
             }
             Instruction::Instantiate { name, argc } => {
                 let entry = children.entry(name.clone()).or_default();
@@ -52,7 +58,8 @@ pub(super) fn resolve(
         }
     }
     for (name, uses) in children {
-        let deploy = uses.yul || uses.constructor.is_some() || uses.predict.is_some();
+        let deploy =
+            uses.yul || uses.yul_args || uses.constructor.is_some() || uses.predict.is_some();
         if name == metadata.name || parents.contains(&name) {
             return Err(CompileError::Message(format!(
                 "circular contract code reference to '{name}'"
@@ -69,21 +76,43 @@ pub(super) fn resolve(
                 "ambiguous child contract '{name}'"
             )));
         }
+        let mut ctor_types = Vec::new();
         if deploy {
             if child.methods.iter().any(|m| m.name == "_deploy") {
                 return Err(CompileError::Message(format!(
                     "deployment of '{name}' requires a compiler-generated _deploy"
                 )));
             }
-            let arity = child
+            let ctor = child
                 .methods
                 .iter()
-                .find(|m| matches!(m.kind, FunctionKind::Constructor))
-                .map_or(0, |m| m.parameters.len());
+                .find(|m| matches!(m.kind, FunctionKind::Constructor));
+            let arity = ctor.map_or(0, |m| m.parameters.len());
             if uses.yul && arity != 0 {
                 return Err(CompileError::Message(format!(
                     "CREATE2 of '{name}' requires a zero-argument constructor"
                 )));
+            }
+            if uses.yul_args {
+                if arity == 0 {
+                    return Err(CompileError::Message(format!(
+                        "CREATE2 appends constructor arguments to '{name}', but its constructor takes none"
+                    )));
+                }
+                for param in ctor.into_iter().flat_map(|m| &m.parameters) {
+                    let ty = param
+                        .neo_type
+                        .as_ref()
+                        .map(ValueType::from_neotype)
+                        .unwrap_or(ValueType::Any);
+                    if !is_create2_argument_type(&ty) {
+                        return Err(CompileError::Message(format!(
+                            "CREATE2 constructor argument `{}` of '{name}' has type `{ty:?}`, which is not a static ABI word (uintN/intN/bool/address/bytesN)",
+                            param.name.as_deref().unwrap_or("?")
+                        )));
+                    }
+                    ctor_types.push(ty);
+                }
             }
             if let Some(given) = uses.constructor {
                 if given != arity {
@@ -113,6 +142,7 @@ pub(super) fn resolve(
         )
         .map_err(CompileError::Message)?;
         let helper = format!("#create2:{name}");
+        let helper_args = format!("#create2args:{name}");
         let instantiate = format!("#new:{name}");
         let predict = format!("#predict:{name}");
         for op in module
@@ -135,9 +165,16 @@ pub(super) fn resolve(
                         arg_count: *argc + 1,
                     };
                 }
-                Instruction::Create2 { name: target } if *target == name => {
+                Instruction::Create2 {
+                    name: target,
+                    appends_args,
+                } if *target == name => {
                     *op = Instruction::CallFunction {
-                        name: helper.clone(),
+                        name: if *appends_args {
+                            helper_args.clone()
+                        } else {
+                            helper.clone()
+                        },
                         arg_count: 2,
                     };
                 }
@@ -164,6 +201,17 @@ pub(super) fn resolve(
                 .push(deployer(helper, &linked.manifest, &image, None)?);
             warnings.push(crate::solidity::Diagnostic::warning(format!(
                 "CREATE2 deploys '{name}' via Neo ContractManagement with a salted manifest name. Use the returned Neo hash. Constructor faults can abort the transaction."
+            )).with_code("W_NEO_CREATE2"));
+        }
+        if uses.yul_args {
+            module.functions.push(create2_args_deployer(
+                helper_args,
+                &linked.manifest,
+                &image,
+                &ctor_types,
+            )?);
+            warnings.push(crate::solidity::Diagnostic::warning(format!(
+                "CREATE2 deploys '{name}' with the constructor arguments appended to the creation image. The linked deployer verifies the image prefix and decodes the trailing ABI words; a malformed buffer returns the zero address."
             )).with_code("W_NEO_CREATE2"));
         }
         if let Some(argc) = uses.predict {
@@ -200,15 +248,29 @@ fn executing() -> Instruction {
     )
 }
 
+/// Where a generated helper reads the constructor arguments from. Both
+/// deployers and the predictor must build the identical `serialize(pack(args))`
+/// payload, so the source is the only thing that differs between them.
+#[derive(Clone, Copy)]
+enum ArgSource {
+    Params(usize),
+    Locals(usize),
+}
+
+impl ArgSource {
+    fn load(self, offset: usize) -> Instruction {
+        match self {
+            ArgSource::Params(first) => Instruction::LoadParameter(first + offset),
+            ArgSource::Locals(first) => Instruction::LoadLocal(first + offset),
+        }
+    }
+}
+
 /// `serialize(pack(args))` — the constructor payload the `new` deployer folds
-/// into the child identity. Parameters `first..first + argc` are the
-/// constructor arguments; the last one is pushed first so `Pack` builds the
-/// same array the deployer passes to the child.
-fn serialized_args(argc: usize, first: usize) -> Vec<Instruction> {
-    let mut code: Vec<Instruction> = (first..first + argc)
-        .rev()
-        .map(Instruction::LoadParameter)
-        .collect();
+/// into the child identity. The last argument is pushed first so `Pack` builds
+/// the same array the deployer passes to the child.
+fn serialized_args(argc: usize, source: ArgSource) -> Vec<Instruction> {
+    let mut code: Vec<Instruction> = (0..argc).rev().map(|i| source.load(i)).collect();
     code.extend([
         Instruction::PushLiteral(LiteralValue::int(argc as i64)),
         Instruction::Pack,
@@ -227,22 +289,22 @@ fn salted_identity(
     deployer: Instruction,
     digest: &[u8],
     argc: usize,
-    arg_first: usize,
-    salt_param: usize,
+    source: ArgSource,
+    salt: Instruction,
 ) -> Vec<Instruction> {
     let mut code = vec![
         deployer,
         Instruction::PushLiteral(LiteralValue::ByteArray(digest.to_vec())),
     ];
     if argc > 0 {
-        code.extend(serialized_args(argc, arg_first));
+        code.extend(serialized_args(argc, source));
         code.extend([
             call(BuiltinCall::BytesConcat, 2),
             call(BuiltinCall::Keccak256, 1),
         ]);
     }
     code.extend([
-        Instruction::LoadParameter(salt_param),
+        salt,
         call(BuiltinCall::BytesConcat, 3),
         call(BuiltinCall::Keccak256, 1),
     ]);
@@ -286,7 +348,13 @@ fn predictor(
     // always encode to 44 characters and the manifest name length is fixed.
     let name_len = child_name.len() + 1 + 44;
     let (head, tail) = crate::neo::contract_hash_script_parts(checksum, name_len);
-    let mut code = salted_identity(executing(), &digest, argc, 2, 1);
+    let mut code = salted_identity(
+        executing(),
+        &digest,
+        argc,
+        ArgSource::Params(2),
+        LoadParameter(1),
+    );
     code.extend([
         StoreLocal(1),
         text(&format!("{child_name}-")),
@@ -386,7 +454,13 @@ fn deployer(
         ]);
         // Salted creation identifies the complete initialization payload.
         // For empty constructors share the exact Yul CREATE2 identity.
-        code.extend(salted_identity(executing(), &digest, argc, 1, 0));
+        code.extend(salted_identity(
+            executing(),
+            &digest,
+            argc,
+            ArgSource::Params(1),
+            LoadParameter(0),
+        ));
         code.push(StoreLocal(1));
     } else {
         code.extend([
@@ -475,5 +549,251 @@ fn deployer(
         returns: vec![ValueType::Address],
         basic_blocks: vec![ir::BasicBlock { instructions: code }],
         local_count: 4,
+    })
+}
+
+/// The only constructor argument shapes the appended-payload deployer can
+/// decode: one EVM word each, with no head/tail indirection.
+fn is_create2_argument_type(ty: &ValueType) -> bool {
+    matches!(
+        ty,
+        ValueType::Integer { .. }
+            | ValueType::Boolean
+            | ValueType::Address
+            | ValueType::ByteArray { fixed_len: Some(_) }
+    )
+}
+
+/// Copy the byte string on top of the stack into a fresh Buffer and reverse it
+/// in place, leaving the reversed Buffer on the stack. Mirrors
+/// `materialize_byte_array_buffer(..., reverse = true)`, which allocates its
+/// scratch locals through a `LoweringContext` this link stage does not have.
+fn reverse_into_buffer(scratch: [usize; 3], code: &mut Vec<Instruction>) {
+    let [src, dst, size] = scratch;
+    code.extend([
+        Instruction::StoreLocal(src),
+        Instruction::LoadLocal(src),
+        Instruction::GetSize,
+        Instruction::StoreLocal(size),
+        Instruction::LoadLocal(size),
+        Instruction::NewBuffer,
+        Instruction::StoreLocal(dst),
+        Instruction::LoadLocal(dst),
+        Instruction::PushLiteral(LiteralValue::int(0)),
+        Instruction::LoadLocal(src),
+        Instruction::PushLiteral(LiteralValue::int(0)),
+        Instruction::LoadLocal(size),
+        Instruction::MemCpy,
+        Instruction::LoadLocal(dst),
+        Instruction::LoadLocal(dst),
+        Instruction::ReverseItems,
+    ]);
+}
+
+/// Decode `types.len()` consecutive EVM words starting at byte 0 of
+/// `tail_local` into locals `first..first + types.len()`.
+///
+/// Mirrors `emit_abi_decode_static_slot` so a value decoded here is the same
+/// stack item `abi.decode` would produce, which is what keeps the identity
+/// payload — and therefore the predicted address — identical to the `new`
+/// deployer's.
+fn decode_static_args(
+    tail_local: usize,
+    first: usize,
+    types: &[ValueType],
+    scratch: [usize; 3],
+    code: &mut Vec<Instruction>,
+) {
+    use Instruction::{Convert, LoadLocal, PushLiteral, StoreLocal, Substr};
+    for (index, ty) in types.iter().enumerate() {
+        let dest = first + index;
+        let offset = index * 32;
+        match ty {
+            ValueType::Integer { .. } | ValueType::Boolean => {
+                code.extend([
+                    LoadLocal(tail_local),
+                    PushLiteral(LiteralValue::int(offset as i64)),
+                    PushLiteral(LiteralValue::int(32)),
+                    Substr,
+                    Convert {
+                        target: ConvertTarget::ByteArray,
+                    },
+                ]);
+                reverse_into_buffer(scratch, code);
+                code.push(Convert {
+                    target: ConvertTarget::Integer,
+                });
+                if matches!(ty, ValueType::Boolean) {
+                    code.push(Convert {
+                        target: ConvertTarget::Boolean,
+                    });
+                }
+                code.push(StoreLocal(dest));
+            }
+            // EVM pads an address to the right of a 32-byte word, and the Neo
+            // address is the reversed 20 bytes.
+            ValueType::Address => {
+                code.extend([
+                    LoadLocal(tail_local),
+                    PushLiteral(LiteralValue::int((offset + 12) as i64)),
+                    PushLiteral(LiteralValue::int(20)),
+                    Substr,
+                    Convert {
+                        target: ConvertTarget::ByteArray,
+                    },
+                ]);
+                reverse_into_buffer(scratch, code);
+                code.extend([
+                    Convert {
+                        target: ConvertTarget::ByteArray,
+                    },
+                    StoreLocal(dest),
+                ]);
+            }
+            ValueType::ByteArray {
+                fixed_len: Some(len),
+            } => {
+                code.extend([
+                    LoadLocal(tail_local),
+                    PushLiteral(LiteralValue::int(offset as i64)),
+                    PushLiteral(LiteralValue::int((*len).min(32) as i64)),
+                    Substr,
+                    Convert {
+                        target: ConvertTarget::ByteArray,
+                    },
+                    StoreLocal(dest),
+                ]);
+            }
+            _ => unreachable!("validated by is_create2_argument_type"),
+        }
+    }
+}
+
+/// The Yul CREATE2 deployer for a creation image with the ABI-encoded
+/// constructor arguments appended to it.
+///
+/// The buffer must be exactly the linked image followed by one 32-byte word
+/// per constructor argument; anything else returns the zero address the way an
+/// EVM `create2` does when the init code fails. The decoded arguments feed the
+/// same identity the `new` deployer builds, so `Neo.predictChildAddress`
+/// predicts this deployment too.
+fn create2_args_deployer(
+    name: String,
+    manifest: &Value,
+    image: &[u8],
+    types: &[ValueType],
+) -> Result<ir::Function, CompileError> {
+    use Instruction::{
+        BinaryOp, Convert, Drop, EndTry, GetSize, JumpIf, Label, LoadLocal, LoadParameter,
+        PushLiteral, Return, StoreLocal, Substr, Try,
+    };
+    let child_name = manifest["name"]
+        .as_str()
+        .ok_or_else(|| CompileError::Message("child manifest has no name".into()))?;
+    let mut rest = manifest.clone();
+    rest.as_object_mut()
+        .ok_or_else(|| CompileError::Message("invalid child manifest".into()))?
+        .remove("name");
+    let mut quoted =
+        serde_json::to_string(child_name).map_err(|e| CompileError::Message(e.to_string()))?;
+    quoted.pop();
+    let prefix = format!("{{\"name\":{quoted}-");
+    let suffix = format!("\",{}", &rest.to_string()[1..]);
+    let digest = Keccak256::digest(image).to_vec();
+
+    let argc = types.len();
+    let arg_first = 4;
+    let tail_local = arg_first + argc;
+    let scratch = [tail_local + 1, tail_local + 2, tail_local + 3];
+    let bytes = ValueType::ByteArray { fixed_len: None };
+
+    let mut code = Vec::new();
+    // Fail closed unless the buffer is exactly the linked image plus the
+    // argument words. Both checks run before anything is written.
+    code.extend([
+        LoadParameter(0),
+        GetSize,
+        PushLiteral(LiteralValue::int((image.len() + argc * 32) as i64)),
+        BinaryOp(ir::BinaryOperator::Eq),
+        JumpIf { target: 1 },
+        LoadParameter(0),
+        PushLiteral(LiteralValue::int(0)),
+        PushLiteral(LiteralValue::int(image.len() as i64)),
+        Substr,
+        Convert {
+            target: ConvertTarget::ByteArray,
+        },
+        call(BuiltinCall::Keccak256, 1),
+        PushLiteral(LiteralValue::ByteArray(digest.clone())),
+        BinaryOp(ir::BinaryOperator::Eq),
+        JumpIf { target: 1 },
+        LoadParameter(0),
+        PushLiteral(LiteralValue::int(image.len() as i64)),
+        PushLiteral(LiteralValue::int((argc * 32) as i64)),
+        Substr,
+        Convert {
+            target: ConvertTarget::ByteArray,
+        },
+        StoreLocal(tail_local),
+    ]);
+    decode_static_args(tail_local, arg_first, types, scratch, &mut code);
+    code.extend(salted_identity(
+        executing(),
+        &digest,
+        argc,
+        ArgSource::Locals(arg_first),
+        LoadParameter(1),
+    ));
+    code.push(StoreLocal(1));
+    code.extend([
+        text("create2:"),
+        LoadLocal(1),
+        call(BuiltinCall::BytesConcat, 2),
+        StoreLocal(2),
+        LoadLocal(2),
+        call(BuiltinCall::StorageGet, 1),
+        PushLiteral(LiteralValue::Null),
+        BinaryOp(ir::BinaryOperator::Eq),
+        JumpIf { target: 1 },
+        LoadLocal(2),
+        PushLiteral(LiteralValue::int(1)),
+        call(BuiltinCall::StoragePut, 2),
+        Drop(ValueType::Any),
+        Try { catch_target: 2 },
+        PushLiteral(LiteralValue::ByteArray(image.to_vec())),
+        text(&prefix),
+        LoadLocal(1),
+        native(NativeContract::StdLib, "base64Encode"),
+        text(&suffix),
+        call(BuiltinCall::BytesConcat, 3),
+        executing(),
+    ]);
+    code.extend((0..argc).rev().map(|i| LoadLocal(arg_first + i)));
+    code.extend([
+        PushLiteral(LiteralValue::int((argc + 1) as i64)),
+        Instruction::Pack,
+        call(BuiltinCall::DeployContract, 3),
+        StoreLocal(3),
+        EndTry { target: 3 },
+        Label(2),
+        Drop(ValueType::Any),
+        LoadLocal(2),
+        call(BuiltinCall::StorageDelete, 1),
+        Drop(ValueType::Any),
+        EndTry { target: 1 },
+        Label(1),
+        PushLiteral(LiteralValue::Address(vec![0; 20])),
+        Return,
+        Label(3),
+        LoadLocal(3),
+        Return,
+    ]);
+    Ok(ir::Function {
+        name,
+        kind: ir::FunctionKind::Regular,
+        parameters: vec![bytes.clone(), bytes],
+        returns: vec![ValueType::Address],
+        basic_blocks: vec![ir::BasicBlock { instructions: code }],
+        local_count: (tail_local + 4) as u16,
     })
 }

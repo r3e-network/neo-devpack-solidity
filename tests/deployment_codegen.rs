@@ -424,3 +424,57 @@ fn address_prediction_links_and_validates_its_arguments() {
         );
     }
 }
+
+#[test]
+fn create2_with_appended_arguments_validates_the_child_constructor() {
+    let source = r#"
+    pragma solidity ^0.8.24;
+    contract Child { uint256 public value; constructor(uint256 v) { value = v; } }
+    contract Factory {
+        function deploy(bytes32 salt, uint256 v) external returns (address) {
+            bytes memory init = abi.encodePacked(type(Child).creationCode, abi.encode(v));
+            address deployed;
+            assembly {
+                deployed := create2(0, add(init, 32), mload(init), salt)
+            }
+            return deployed;
+        }
+    }
+    "#;
+    let artifacts = compile_contracts(source, false, 2).expect("appended arguments should link");
+    assert!(artifacts.iter().any(|a| a.metadata.name == "Factory"));
+
+    // A child with no constructor parameters has nothing to decode.
+    let empty = source.replace(
+        "contract Child { uint256 public value; constructor(uint256 v) { value = v; } }",
+        "contract Child { uint256 public value; constructor() { value = 1; } }",
+    );
+    let err = compile_contracts(&empty, false, 2).expect_err("no constructor parameters");
+    assert!(
+        format!("{err:?}").contains("its constructor takes none"),
+        "{err:?}"
+    );
+
+    // A dynamic constructor argument needs head/tail offsets the deployer
+    // does not decode.
+    let dynamic = source.replace(
+        "contract Child { uint256 public value; constructor(uint256 v) { value = v; } }",
+        "contract Child { string public value; constructor(string memory v) { value = v; } }",
+    );
+    let err = compile_contracts(&dynamic, false, 2).expect_err("dynamic constructor argument");
+    assert!(
+        format!("{err:?}").contains("not a static ABI word"),
+        "{err:?}"
+    );
+
+    // A bare creation image still requires a zero-argument constructor.
+    let plain = source.replace(
+        "abi.encodePacked(type(Child).creationCode, abi.encode(v))",
+        "type(Child).creationCode",
+    );
+    let err = compile_contracts(&plain, false, 2).expect_err("bare image with arguments");
+    assert!(
+        format!("{err:?}").contains("requires a zero-argument constructor"),
+        "{err:?}"
+    );
+}

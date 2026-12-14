@@ -52,6 +52,15 @@ def integer_arg(value: int) -> dict:
     return {"type": "Integer", "value": str(value)}
 
 
+def boolean_arg(value: bool) -> dict:
+    return {"type": "Boolean", "value": value}
+
+
+def byte_string(item) -> bytes:
+    """Decode a `bytesN` stack item."""
+    return address_bytes(item)
+
+
 def address_bytes(item) -> bytes:
     """Decode an `address` stack item regardless of how Neo Express spells it."""
     value = item["value"]
@@ -138,6 +147,15 @@ class Harness:
         tx = json.loads(self.xp("contract", "invoke", "-j", self.request, "node1"))
         log = json.loads(self.xp("show", "transaction", tx))["application-log"]["executions"][0]
         return log["vmstate"], log.get("stack", []), log.get("exception", "")
+
+    def simulate(self, contract, operation, args=()):
+        """Simulate (`-r`) without asserting HALT; returns `(state, stack, exception)`."""
+        self._write(contract, operation, list(args))
+        try:
+            log = json.loads(self.xp("contract", "invoke", "-r", "-j", self.request, "node1"))
+        except RuntimeError as error:
+            return "FAULT", [], str(error)
+        return log["state"], log.get("stack", []), log.get("exception", "")
 
     def address(self, contract, operation, args=()):
         stack = self.read(contract, operation, list(args))
@@ -252,6 +270,76 @@ def check(compiler, work, run, xp, level=2, callt=False):
     if any(address_bytes(stack[0])):
         raise ValueError("a duplicate CREATE2 identity deployed a second child")
 
+    # 7. Yul CREATE2 with the ABI-encoded constructor arguments appended to the
+    #    creation image — the EVM `new C{salt: s}(args)` idiom.
+    arg_image = base64.b64decode(chain.read(factory, "argChildImage")[0]["value"])
+    if arg_image == image:
+        raise ValueError("the argument child and the empty child share an image")
+    tag_value = 0x7A6
+    tag = hash256_arg(tag_value)
+    tag_vm = bytes.fromhex(tag["value"][2:])[::-1]
+    c2_salt = hash256_arg(0xD15EA5E)
+    c2_args = [c2_salt, hash160_arg(owner), integer_arg(42), boolean_arg(True), tag]
+    predicted_c2 = chain.address(factory, "predictCreate2WithArgs", c2_args)
+    state, stack, exc = chain.commit(factory, "deployCreate2WithArgs", c2_args)
+    if state != "HALT":
+        raise ValueError(f"deployCreate2WithArgs faulted: {exc}")
+    deployed_c2 = address_bytes(stack[0])
+    if deployed_c2 != predicted_c2:
+        raise ValueError(
+            "appended-payload CREATE2 prediction mismatch: "
+            f"predicted {display_address(predicted_c2)}, deployed {display_address(deployed_c2)}"
+        )
+    c2_child = display_address(deployed_c2)
+    if display_address(address_bytes(chain.read(c2_child, "owner")[0])) != factory:
+        raise ValueError("the appended-payload child did not record the constructor owner")
+    if chain.integer(c2_child, "value") != 42:
+        raise ValueError("the appended-payload child did not record the constructor value")
+    active = chain.read(c2_child, "active")
+    if active[0]["type"] != "Boolean" or active[0]["value"] is not True:
+        raise ValueError(f"the appended-payload child did not record the constructor flag: {active}")
+    if byte_string(chain.read(c2_child, "tag")[0]) != tag_vm:
+        raise ValueError("the appended-payload child did not record the constructor tag")
+
+    # 8. The decoded words must reproduce the identity `new C{salt: s}(args)`
+    #    builds from the argument values, so the same salt and arguments are
+    #    refused as a duplicate through either path.
+    state, stack, exc = chain.simulate(factory, "deployNewArgChild", c2_args)
+    if state == "HALT" and stack and any(address_bytes(stack[0])):
+        raise ValueError(
+            "new C{salt} deployed a second child for an identity CREATE2 already used"
+        )
+
+    # 9. The same child through `new`, at its own predicted address.
+    new_salt = hash256_arg(0xD15EA5F)
+    new_args = [new_salt, hash160_arg(owner), integer_arg(42), boolean_arg(True), tag]
+    predicted_new = chain.address(factory, "predictCreate2WithArgs", new_args)
+    state, stack, exc = chain.commit(factory, "deployNewArgChild", new_args)
+    if state != "HALT":
+        raise ValueError(f"deployNewArgChild faulted: {exc}")
+    if address_bytes(stack[0]) != predicted_new:
+        raise ValueError("new C{salt} and the address prediction disagree")
+
+    # 10. Different constructor arguments select a different address.
+    other_c2 = [c2_salt, hash160_arg(owner), integer_arg(43), boolean_arg(True), tag]
+    if chain.address(factory, "predictCreate2WithArgs", other_c2) == predicted_c2:
+        raise ValueError("different appended constructor arguments predicted the same address")
+
+    # 11. A malformed buffer deploys nothing: one word short, and an image
+    #     prefix that is not the linked child.
+    state, stack, exc = chain.commit(
+        factory, "deployCreate2Truncated", [c2_salt, hash160_arg(owner), integer_arg(42), boolean_arg(True)]
+    )
+    if state != "HALT":
+        raise ValueError(f"deployCreate2Truncated faulted: {exc}")
+    if any(address_bytes(stack[0])):
+        raise ValueError("a truncated argument tail deployed a child")
+    state, stack, exc = chain.commit(factory, "deployCreate2WrongImage", c2_args)
+    if state != "HALT":
+        raise ValueError(f"deployCreate2WrongImage faulted: {exc}")
+    if any(address_bytes(stack[0])):
+        raise ValueError("a buffer whose prefix is not the linked child deployed a child")
+
     return dict(
         probe="AddressPredictionProbe",
         optimizer=level,
@@ -260,10 +348,16 @@ def check(compiler, work, run, xp, level=2, callt=False):
         sender=sender_display,
         create2=dict(predicted=display_address(predicted), deployed=child, recomputed=expected),
         newWithArgs=dict(predicted=display_address(predicted_args), deployed=args_child),
+        create2WithAppendedArgs=dict(
+            predicted=display_address(predicted_c2),
+            deployed=c2_child,
+            newAgrees=display_address(predicted_new),
+        ),
         distinctSender=True,
         distinctSalt=True,
         distinctArgs=True,
         duplicateRefused=True,
+        malformedRefused=True,
     )
 
 

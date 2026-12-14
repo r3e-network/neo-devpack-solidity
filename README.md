@@ -39,7 +39,7 @@ Checked items describe the implemented paths and their tested scope. Unchecked i
 - [x] **Preserve storage and callback state.** Resolve nested mapping and struct references, array writes and selected ERC-7201 storage layouts. Share typed and Yul transient values across synchronous callbacks and restore state on rollback.
 - [x] **Expand arithmetic and cryptography.** Support full-width modular arithmetic, variable-width modular exponentiation, P-256 verification, supported EIP-2935 history reads and Chainlink VRF field and hash-to-curve operations.
 - [x] **Reduce deployment size.** Share repeated ABI encoders, storage helpers, large constants and arithmetic at `-O2` and `-O3`. Generate unsigned deployment scripts with `--format deploy` and constructor data with `--deploy-args`.
-- [x] **Deploy child contracts.** Use `new Child(args)`, `new Child{salt: s}(args)` and the supported Yul CREATE2 pattern. Use the returned Neo hash. The Yul path requires a complete linked image, zero value and a constructor with no arguments.
+- [x] **Deploy child contracts.** Use `new Child(args)`, `new Child{salt: s}(args)` and the supported Yul CREATE2 pattern. Use the returned Neo hash. The Yul path requires a complete linked image and zero value; constructor arguments are appended to the image as ABI words.
 - [x] **Run Safe batch calls.** [MultiSendCallOnly](third_party/famous-contracts/README.md#safe-multisendcallonly) accepts zero-value calls for supported selectors. Supply extra interfaces separately. Tests cover both target contracts rolling back after a later failure.
 - [x] **Run Uniswap V2 and V4 paths.** Exercise the V2 factory and pair, swaps and LP redemption, V4 PoolManager settlement, hook callbacks, dynamic fees and withdrawals. Select hook permission bits with `--hook-flags` and `--deployer`.
 - [x] **Run Aave V3 lending paths.** [Pool and L2Pool](third_party/famous-contracts/README.md#aave-v3-market-replay) fit direct deployment with constructor data. Tests cover deposits, borrowing, one year of interest, rate switches, repayment and liquidation with local currencies and controlled prices.
@@ -50,6 +50,7 @@ Checked items describe the implemented paths and their tested scope. Unchecked i
 - [x] **Run self-delegating batches.** `address(this).delegatecall(data)` — the OpenZeppelin `Multicall` and Uniswap `Multicall_v4` shape — lowers to a same-frame internal dispatch when the target is this contract, so `msg.sender` and the storage context are preserved. A non-self target still traps. Array parameters decode from their head offset, length word and element tails, so a contract whose only methods take `T[]` still dispatches. [Neo Express checks](scripts/check_self_delegate.py) cover call order, caller identity, storage writes, returndata encoding, array arguments, malformed frames, nested batches, unknown selectors and failure semantics. A reverting sub-call does not roll back the writes it already made in the frame; both upstream implementations revert the whole batch, so the difference is unobservable there.
 - [x] **Forward opaque Yul calls.** `call(g, to, value, add(data, 0x20), mload(data), 0, 0)` lowers when the receiver and the payload are Solidity parameters or locals, not only parameters. The selector is resolved at run time against the ABI frames this contract actually constructs, so declaring an interface never widens what a raw payload can reach; an unreferenced selector still fails closed. The gas argument is ignored with a warning, because Neo N3 has no EVM gas forwarding. [Neo Express checks](scripts/check_yul_payload_call.py) cover all three accepted shapes, nonzero value, undeclared and unreferenced selectors, truncated frames and over-wide addresses.
 - [x] **Predict factory-deployed addresses.** `Neo.predictChildAddress(type(Child).creationCode, tx.origin, salt, args...)` returns the Neo hash a `new Child{salt: s}(args)` or linked Yul `create2` will receive, before anything is deployed. Neo derives a contract hash from `(transaction sender, NEF checksum, manifest name)`, so the address is deterministic; the deploying contract enters only the salted manifest name. The predictor mirrors the generated deployer byte for byte, including the constructor payload. A different sender, salt or payload predicts a different address, and a `new Child()` without a salt stays unpredictable because it uses a factory nonce. [Neo Express checks](scripts/check_address_prediction.py) compare the prediction with the deployed hash, with an address recomputed independently from the linked image, and with the child's constructor state.
+- [x] **Deploy Yul CREATE2 children with constructor arguments.** `abi.encodePacked(type(Child).creationCode, abi.encode(args))` plus `create2` — the EVM `new Child{salt: s}(args)` idiom — deploys a child whose constructor takes arguments. The linked deployer verifies that the buffer is exactly the image followed by one 32-byte word per argument, decodes those words and deploys the linked image; a buffer of another length, or one whose prefix is not the linked child, returns the zero address without deploying. Arguments must be static ABI words; a dynamic one fails compilation. The decoded arguments build the same identity `new Child{salt: s}(args)` does, so the prediction above covers this path and the two paths refuse each other's duplicates.
 
 ### Existing capabilities
 
@@ -62,13 +63,13 @@ Checked items describe the implemented paths and their tested scope. Unchecked i
 - [ ] Investigate cross-contract `delegatecall`, `callcode`, proxy fallback routing and upgrade patterns. Neo N3 lacks the EVM caller-storage execution model. Deploying a proxy constructor does not establish upgrade support.
 - [ ] Extend Yul coverage beyond the current 17 pinned entries with skipped assembly (29 entry/function pairs) and address low-level call traps in 17 entries. These sets overlap. Every remaining block is blocked by a construct with no Neo N3 counterpart or by a payload this contract never encodes — see the [per-block breakdown](third_party/famous-contracts/README.md#why-each-remaining-block-is-skipped), which `scripts/classify_skipped_assembly.py` regenerates from compiler output. Track the remaining [per-feature gaps](docs/SOLIDITY_SUPPORT_MATRIX.md).
 - [ ] Expand runtime selector resolution, arbitrary calldata handling, nested ABI layouts and batch payments. A Yul call forwards only the frames this contract encodes and only at zero value. Native EVM attached value and exact EVM gas forwarding remain unavailable.
-- [ ] Cover more creation-code layouts and constructor arguments in Yul CREATE2. The abstract Uniswap V4 `ProtocolFees` base still needs a concrete storage accessor.
+- [ ] Cover more creation-code layouts. The abstract Uniswap V4 `ProtocolFees` base still needs a concrete storage accessor.
 - [ ] Test more protocols end to end, including live oracle callbacks, production token integrations and full VRF workflows. Extend EthereumJS comparisons to more inputs and failure paths.
 - [ ] Expand optimization and source-map output, interactive debugging, editor integrations, formal verification and educational material. Further language and chain support remain exploratory.
 
 <!-- BEGIN SOLIDITY CHECKLIST -->
 <details>
-<summary>Full Solidity checklist (152 features)</summary>
+<summary>Full Solidity checklist (154 features)</summary>
 
 Checked items are supported within the [documented NeoVM scope](docs/SOLIDITY_SUPPORT_MATRIX.md). Partial items have working paths and further work remains.
 
@@ -189,6 +190,8 @@ Checked items are supported within the [documented NeoVM scope](docs/SOLIDITY_SU
 - [x] `new T[](n)`
 - [ ] **Partial** `new Contract(...)`
 - [ ] **Partial** `new X{salt: s}()` (CREATE2)
+- [x] `Neo.predictChildAddress(...)`
+- [x] Yul `create2` with appended arguments
 
 #### G. Error Handling
 

@@ -222,6 +222,7 @@ pub(crate) fn generate_contract_bytecode(
                 || f.name == ir::STRING_ERROR
                 || f.name.starts_with("#storage:")
                 || f.name.starts_with("#create2:")
+                || f.name.starts_with("#create2args:")
                 || f.name.starts_with("#new:")
                 || f.name.starts_with("#predict:")
         })

@@ -21,7 +21,28 @@ contract Factory {
 }
 ```
 
-The linker recognizes a local directly initialized with the complete creation image. The value must be literal zero. The child must use a zero-argument constructor and the generated `_deploy` entry. Arbitrary EVM initcode, appended arguments, and partial buffers are outside this path. Solidity [contract creation via `new`](../solidity/feature-support/f-storage-and-memory.md#contract-creation-via-new) also supports positional constructor arguments.
+The linker recognizes a local directly initialized with the complete creation image. The value must be literal zero. The child must use the generated `_deploy` entry. Arbitrary EVM initcode and partial buffers are outside this path. Solidity [contract creation via `new`](../solidity/feature-support/f-storage-and-memory.md#contract-creation-via-new) also supports positional constructor arguments.
+
+A child whose constructor takes arguments is deployed by appending the ABI-encoded arguments to the image, exactly as EVM init code does:
+
+```solidity
+contract Child {
+    address public owner;
+    uint256 public value;
+    constructor(address owner_, uint256 value_) { owner = owner_; value = value_; }
+}
+contract Factory {
+    function deploy(bytes32 salt, address owner, uint256 value) external returns (address child) {
+        bytes memory init = abi.encodePacked(
+            type(Child).creationCode,
+            abi.encode(owner, value)
+        );
+        assembly { child := create2(0, add(init, 32), mload(init), salt) }
+    }
+}
+```
+
+The generated helper verifies that the buffer is exactly the linked image followed by one 32-byte word per constructor argument, decodes those words into the child's constructor arguments and deploys the linked image. Each argument must be a static ABI word (`uintN`, `intN`, `bool`, `address`, `bytesN`); a dynamic argument fails compilation. A buffer of any other length, or one whose prefix is not the linked image, returns the zero address without deploying. The identity is the one `new Child{salt: s}(args)` builds from the same arguments, so [`Neo.predictChildAddress`](../solidity/feature-support/h-evm-specific-features.md) predicts this deployment too.
 
 The generated helper checks the image hash, records the factory, image and salt identity in storage and calls Neo ContractManagement. The embedded child receives the factory hash for constructor calls to `msg.sender`. A modified image or a repeated salt for the same factory and image returns the zero address. A reverting constructor can fault the entire Neo invocation. The compiler emits `W_NEO_CREATE2` to flag this difference.
 

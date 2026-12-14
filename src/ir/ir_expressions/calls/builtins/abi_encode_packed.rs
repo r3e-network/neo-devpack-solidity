@@ -24,9 +24,22 @@ pub(crate) fn lower_abi_encode_packed_args_direct_from_slice(
 
     let pre_len = instructions.len();
     for arg in args {
-        if !lower_packed_abi_bytes_for_expr(arg, ctx, instructions)? {
-            instructions.truncate(pre_len);
-            return Some(false);
+        match lower_packed_abi_bytes_for_expr(arg, ctx, instructions) {
+            Some(true) => {}
+            Some(false) => {
+                instructions.truncate(pre_len);
+                return Some(false);
+            }
+            None => {
+                // An argument whose type the direct path cannot infer aborts
+                // the whole lowering, and the caller then re-lowers every
+                // argument through the runtime handler. Leaving the arguments
+                // already emitted here would stack a duplicate of each of them,
+                // which the caller's `BytesConcat` does not consume — a stack
+                // imbalance that faults the whole invocation.
+                instructions.truncate(pre_len);
+                return None;
+            }
         }
     }
 

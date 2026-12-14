@@ -160,6 +160,8 @@ see `docs/internals/parity-and-limitations.md`.
 | `new T[](n)`                     | ✅     | Dynamic array allocation via `NEWARRAY`                               |
 | `new Contract(...)`              | ⚠️     | Deploys a linked child NEF with positional constructor arguments and separate storage. Requires zero value and a generated _deploy method. |
 | `new X{salt: s}()` (CREATE2)     | ⚠️     | Salt, child NEF, factory and constructor arguments distinguish deployments. Returns a Neo hash. Duplicate creation reverts. |
+| `Neo.predictChildAddress(...)`  | ✅     | Predicts the hash `new X{salt: s}(args)` / Yul `create2` will return. Takes `type(X).creationCode`, the signing account, the salt and the constructor arguments. Verified on Neo Express by `scripts/check_address_prediction.py`. |
+| Yul `create2` with appended arguments | ✅  | `abi.encodePacked(type(X).creationCode, abi.encode(args))` decodes one static ABI word per constructor argument. A malformed buffer returns the zero address. Verified on Neo Express by `scripts/check_address_prediction.py`. |
 
 ---
 
@@ -251,9 +253,9 @@ Neo N3 uses the `onNEP17Payment(address from, uint256 amount, bytes data)` callb
 
 | Status | Count |
 | --- | ---: |
-| ✅ supported | 119 |
+| ✅ supported | 121 |
 | ⚠️ approximate | 31 |
 | 🔁 manual_migration | 0 |
 | ❌ unsupported | 1 |
 | 🚫 blocked | 1 |
-| **Total** | **152** |
+| **Total** | **154** |

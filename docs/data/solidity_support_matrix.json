@@ -1506,6 +1506,36 @@
       "strictCompileStatus": "approximate"
     },
     {
+      "id": "f_neo_predict_child_address",
+      "category": "F. Storage & Memory",
+      "syntax": "`Neo.predictChildAddress(...)`",
+      "status": "supported",
+      "diagnosticCode": null,
+      "alternative": null,
+      "sourceRefs": [
+        "docs/SOLIDITY_SUPPORT_MATRIX.md"
+      ],
+      "notes": "Predicts the hash `new X{salt: s}(args)` / Yul `create2` will return. Takes `type(X).creationCode`, the signing account, the salt and the constructor arguments. Verified on Neo Express by `scripts/check_address_prediction.py`.",
+      "compileStatus": "supported",
+      "runtimeStatus": "supported",
+      "strictCompileStatus": "supported"
+    },
+    {
+      "id": "f_yul_create2_appended_arguments",
+      "category": "F. Storage & Memory",
+      "syntax": "Yul `create2` with appended arguments",
+      "status": "supported",
+      "diagnosticCode": null,
+      "alternative": null,
+      "sourceRefs": [
+        "docs/SOLIDITY_SUPPORT_MATRIX.md"
+      ],
+      "notes": "`abi.encodePacked(type(X).creationCode, abi.encode(args))` decodes one static ABI word per constructor argument. A malformed buffer returns the zero address. Verified on Neo Express by `scripts/check_address_prediction.py`.",
+      "compileStatus": "supported",
+      "runtimeStatus": "supported",
+      "strictCompileStatus": "supported"
+    },
+    {
       "id": "g_require_condition",
       "category": "G. Error Handling",
       "syntax": "`require(condition)`",

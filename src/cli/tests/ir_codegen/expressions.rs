@@ -11,3 +11,4 @@ include!("expressions/type_casts.rs");
 include!("expressions/tuples.rs");
 include!("expressions/new_arrays.rs");
 include!("expressions/crypto.rs");
+include!("expressions/yul_create2_args.rs");
