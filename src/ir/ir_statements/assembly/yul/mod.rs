@@ -261,6 +261,7 @@ mod linear;
 mod logs;
 mod memory_call;
 mod modexp;
+mod payload_call;
 mod opcodes;
 mod pointers;
 mod selector_call;

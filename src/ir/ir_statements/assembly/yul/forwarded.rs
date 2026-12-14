@@ -163,7 +163,7 @@ pub(super) fn encoded(
             read_only: value.is_none(),
             amount,
         },
-        data,
+        LoadParameter(data),
         state,
         ctx,
         out,
@@ -202,14 +202,14 @@ pub(crate) fn forward_solidity(
         read_only,
         amount: amount.map(LoadLocal),
     };
-    forward(frame, data, &mut YulLoweringState::new(), ctx, out)?;
+    forward(frame, LoadParameter(data), &mut YulLoweringState::new(), ctx, out)?;
     out.extend([Instruction::LoadReturnData, Instruction::Swap, int(2), Pack]);
     Some(())
 }
 
-fn forward(
+pub(super) fn forward(
     frame: Frame,
-    data: usize,
+    data: Instruction,
     state: &mut YulLoweringState,
     ctx: &mut LoweringContext,
     out: &mut Vec<Instruction>,
@@ -248,7 +248,7 @@ fn forward(
             "Use an explicit native token transfer for payments on Neo N3.",
         );
     }
-    dispatch(frame, LoadParameter(data), methods, state, ctx, out)
+    dispatch(frame, data, methods, state, ctx, out)
 }
 
 pub(super) fn supported(decl: &ExternalMethod) -> bool {

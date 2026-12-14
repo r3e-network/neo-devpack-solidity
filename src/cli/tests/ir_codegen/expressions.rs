@@ -2,6 +2,7 @@ include!("expressions/abi.rs");
 include!("expressions/low_level.rs");
 include!("expressions/self_delegate.rs");
 include!("expressions/yul_storage_slots.rs");
+include!("expressions/yul_payload_call.rs");
 include!("expressions/call_options.rs");
 include!("expressions/address_iterator.rs");
 include!("expressions/type_casts.rs");

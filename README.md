@@ -48,6 +48,7 @@ Checked items describe the implemented paths and their tested scope. Unchecked i
 ### New since v0.34.0
 
 - [x] **Run self-delegating batches.** `address(this).delegatecall(data)` — the OpenZeppelin `Multicall` and Uniswap `Multicall_v4` shape — lowers to a same-frame internal dispatch when the target is this contract, so `msg.sender` and the storage context are preserved. A non-self target still traps. Array parameters decode from their head offset, length word and element tails, so a contract whose only methods take `T[]` still dispatches. [Neo Express checks](scripts/check_self_delegate.py) cover call order, caller identity, storage writes, returndata encoding, array arguments, malformed frames, nested batches, unknown selectors and failure semantics. A reverting sub-call does not roll back the writes it already made in the frame; both upstream implementations revert the whole batch, so the difference is unobservable there.
+- [x] **Forward opaque Yul calls.** `call(g, to, value, add(data, 0x20), mload(data), 0, 0)` lowers when the receiver and the payload are Solidity parameters or locals, not only parameters. The selector is resolved at run time against the ABI frames this contract actually constructs, so declaring an interface never widens what a raw payload can reach; an unreferenced selector still fails closed. The gas argument is ignored with a warning, because Neo N3 has no EVM gas forwarding. [Neo Express checks](scripts/check_yul_payload_call.py) cover all three accepted shapes, nonzero value, undeclared and unreferenced selectors, truncated frames and over-wide addresses.
 
 ### Existing capabilities
 
@@ -58,8 +59,8 @@ Checked items describe the implemented paths and their tested scope. Unchecked i
 ### Future work
 
 - [ ] Investigate cross-contract `delegatecall`, `callcode`, proxy fallback routing and upgrade patterns. Neo N3 lacks the EVM caller-storage execution model. Deploying a proxy constructor does not establish upgrade support.
-- [ ] Extend Yul coverage beyond the current 20 pinned entries with skipped assembly (34 entry/function pairs) and address low-level call traps in 17 entries. These sets overlap. Track the remaining [per-feature gaps](docs/SOLIDITY_SUPPORT_MATRIX.md).
-- [ ] Expand runtime selector resolution, arbitrary calldata handling, nested ABI layouts and batch payments. Native EVM attached value and exact EVM gas forwarding remain unavailable.
+- [ ] Extend Yul coverage beyond the current 17 pinned entries with skipped assembly (29 entry/function pairs) and address low-level call traps in 17 entries. These sets overlap. Track the remaining [per-feature gaps](docs/SOLIDITY_SUPPORT_MATRIX.md).
+- [ ] Expand runtime selector resolution, arbitrary calldata handling, nested ABI layouts and batch payments. A Yul call forwards only the frames this contract encodes and only at zero value. Native EVM attached value and exact EVM gas forwarding remain unavailable.
 - [ ] Cover more creation-code layouts, constructor arguments in Yul CREATE2 and address prediction. The abstract Uniswap V4 `ProtocolFees` base still needs a concrete storage accessor.
 - [ ] Test more protocols end to end, including live oracle callbacks, production token integrations and full VRF workflows. Extend EthereumJS comparisons to more inputs and failure paths.
 - [ ] Expand optimization and source-map output, interactive debugging, editor integrations, formal verification and educational material. Further language and chain support remain exploratory.
