@@ -41,11 +41,7 @@ fn read_index(data: &Instruction, pos: Instruction, failed: usize, out: &mut Vec
 
 /// Keep an argument slot for each validated dynamic value. The caller
 /// packs all arguments in reverse order only after validation completes.
-///
-/// `pub(crate)` so the self-delegating `delegatecall` lowering in
-/// `ir_expressions::calls::self_delegate` can reuse the exact same head/tail
-/// validation as the Yul forwarding path instead of duplicating it.
-pub(crate) fn decode(
+pub(super) fn decode(
     data: &Instruction,
     types: &[ValueType],
     failed: usize,

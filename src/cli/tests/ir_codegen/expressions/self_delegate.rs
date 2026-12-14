@@ -173,6 +173,95 @@ fn self_delegate_reports_the_documented_deviation() {
 }
 
 #[test]
+fn self_delegate_dispatches_when_every_own_method_takes_an_array() {
+    // OpenZeppelin `Multicall` exposes nothing but `multicall(bytes[])`, and
+    // every Uniswap `Multicall_v4` overload takes an array. A contract whose
+    // whole method table is array-parameter methods must still dispatch rather
+    // than fall back to the trap.
+    let source = r#"
+    pragma solidity ^0.8.20;
+
+    contract ArrayOnly {
+        function multicall(bytes[] calldata data) external returns (bytes[] memory results) {
+            results = new bytes[](data.length);
+            for (uint256 i = 0; i < data.length; i++) {
+                (bool ok, bytes memory ret) = address(this).delegatecall(data[i]);
+                require(ok, "batch failed");
+                results[i] = ret;
+            }
+        }
+    }
+    "#;
+
+    let instrs = lowered("multicall", source);
+
+    assert!(
+        has_executing_script_hash(&instrs),
+        "an array-only contract must still emit the self-check"
+    );
+    assert_eq!(
+        count_abort_msg(&instrs),
+        1,
+        "only the non-self branch may trap; the self branch must dispatch"
+    );
+    assert!(
+        instrs.iter().any(|instr| matches!(
+            instr,
+            ir::Instruction::CallFunction { name, arg_count: 1 } if name.starts_with("multicall")
+        )),
+        "the array-parameter method itself must be dispatchable"
+    );
+    assert!(
+        instrs
+            .iter()
+            .any(|instr| matches!(instr, ir::Instruction::Pack)),
+        "decoded array elements must be packed back into a Neo array"
+    );
+    assert!(
+        instrs
+            .iter()
+            .any(|instr| matches!(instr, ir::Instruction::Jump { .. })),
+        "element decoding must loop over the runtime length"
+    );
+}
+
+#[test]
+fn self_delegate_dispatches_mixed_scalar_and_array_parameters() {
+    let source = r#"
+    pragma solidity ^0.8.20;
+
+    contract Mixed {
+        function weighted(uint256 scale, address who, uint256[] calldata xs)
+            external
+            returns (uint256 total)
+        {
+            for (uint256 i = 0; i < xs.length; i++) {
+                total += xs[i] * scale;
+            }
+            return total;
+        }
+
+        function batch(address target, bytes calldata data)
+            external
+            returns (bool ok, bytes memory ret)
+        {
+            (ok, ret) = target.delegatecall(data);
+        }
+    }
+    "#;
+
+    let instrs = lowered("batch", source);
+
+    assert!(
+        instrs.iter().any(|instr| matches!(
+            instr,
+            ir::Instruction::CallFunction { name, arg_count: 3 } if name.starts_with("weighted")
+        )),
+        "a method mixing scalars and an array tail must stay in the dispatch table"
+    );
+}
+
+#[test]
 fn bubbling_a_bytes_payload_through_yul_revert_skips_the_pointer_arithmetic() {
     // `revert(add(32, ptr), mload(ptr))` is how OpenZeppelin's
     // `Address._revert` forwards a callee's revert reason. NeoVM holds such a

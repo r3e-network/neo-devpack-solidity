@@ -54,7 +54,7 @@ warnings. These report unsupported call paths or assembly in the compilation
 including imported sources, even when the path is never executed.
 Keep its results separate from the vendored-only smoke test.
 
-The two compilation modes currently report skipped assembly in 20 entries and low-level call traps in 24 entries. Eight entries appear in both groups. The check covers imported code too. Use `--max-skipped-assembly 20` to enforce the entry count. The `--max-skipped-functions 34` limit counts each distinct function name once per entry, so adding another skipped function to an already affected contract also counts. Use `--baseline PATH --fail-on-new-skipped-assembly` to detect new skipped functions in entries that both compilers produced.
+The two compilation modes currently report skipped assembly in 20 entries and low-level call traps in 17 entries. Five entries appear in both groups. The check covers imported code too. Use `--max-skipped-assembly 20` to enforce the entry count. The `--max-skipped-functions 34` limit counts each distinct function name once per entry, so adding another skipped function to an already affected contract also counts. Use `--baseline PATH --fail-on-new-skipped-assembly` to detect new skipped functions in entries that both compilers produced.
 
 ## Reference checks for library behavior
 

@@ -113,6 +113,30 @@ def call(signature: str, *words: bytes) -> bytes:
     return selector(signature) + b"".join(words)
 
 
+def word_address(hex_address: str) -> bytes:
+    return bytes(12) + bytes.fromhex(hex_address.removeprefix("0x"))
+
+
+def static_array_tail(values) -> bytes:
+    """ABI tail of a `T[]` with static elements: a length word, then one word each."""
+    return word(len(values)) + b"".join(word(v) for v in values)
+
+
+def dynamic_array_tail(payloads) -> bytes:
+    """ABI tail of a `bytes[]` / `string[]`: length, element offsets, element data.
+
+    Element offsets are relative to the start of this tail, which is where the
+    decoder starts walking after consuming the head offset word.
+    """
+    count = len(payloads)
+    offsets, data = [], b""
+    for payload in payloads:
+        offsets.append(32 + 32 * count + len(data))
+        padded = (len(payload) + 31) // 32 * 32
+        data += word(len(payload)) + payload + b"\x00" * (padded - len(payload))
+    return word(count) + b"".join(word(o) for o in offsets) + data
+
+
 def byte_array_arg(payload: bytes) -> dict:
     return {"type": "ByteArray", "value": base64.b64encode(payload).decode()}
 
@@ -313,6 +337,84 @@ def check_self_contained(compiler, work, run, xp):
     if chain.integer(probe, "order") != 13:
         raise ValueError(f"caught sub-call order: {chain.integer(probe, 'order')}")
 
+    # 8. Array parameters decode through the head offset, the length word and
+    # every element tail, which is what the batch entry points themselves take.
+    probe = fresh("arrays")
+    state, stack, exc = chain.commit(
+        probe,
+        "batchSum",
+        [
+            bytes_array_arg(
+                [
+                    # sumAll([1, 2, 3]) -> 123; order-sensitive
+                    call("sumAll(uint256[])", word(32) + static_array_tail([1, 2, 3])),
+                    # totalSize([ab, cde]) -> 5
+                    call("totalSize(bytes[])", word(32) + dynamic_array_tail([b"ab", b"cde"])),
+                    # textLen([ab, cde]) -> 5
+                    call("textLen(string[])", word(32) + dynamic_array_tail([b"ab", b"cde"])),
+                    # edges([ab, x, cde]) -> 2003; a reversed pack gives 3002
+                    call("edges(bytes[])", word(32) + dynamic_array_tail([b"ab", b"x", b"cde"])),
+                    # weighted(2, this, [1, 2, 3]) -> 12; scalars stay ahead of the tail
+                    call(
+                        "weighted(uint256,address,uint256[])",
+                        word(2),
+                        word_address(probe),
+                        word(96) + static_array_tail([1, 2, 3]),
+                    ),
+                    # An empty array is a zero-length loop, not a decode failure.
+                    call("sumAll(uint256[])", word(32) + static_array_tail([])),
+                ]
+            )
+        ],
+    )
+    if state != "HALT":
+        raise ValueError(f"array batch faulted: {exc}")
+    expected = 123
+    for value in (5, 5, 2003, 12, 0):
+        expected = expected * 1000 + value
+    if int(stack[0]["value"]) != expected:
+        raise ValueError(f"array sub-calls mis-decoded: got {stack[0]['value']}, want {expected}")
+    if chain.integer(probe, "order") != 456874:
+        raise ValueError(f"array sub-calls ran out of order: {chain.integer(probe, 'order')}")
+    if hash160_bytes(chain.read(probe, "last")[0]) != bytes.fromhex(probe.removeprefix("0x")):
+        raise ValueError("weighted() did not record the address argument")
+
+    # 9. A malformed array tail fails closed instead of dispatching garbage.
+    probe = fresh("arrays-malformed")
+    malformed = [
+        # Head offset that does not address the next tail position.
+        call("sumAll(uint256[])", word(64) + static_array_tail([1, 2, 3])),
+        # A length word larger than the bytes that follow.
+        call("sumAll(uint256[])", word(32) + word(4) + word(1) + word(2)),
+        # Non-zero padding after an element payload.
+        call(
+            "totalSize(bytes[])",
+            word(32) + (word(1) + word(32) + word(2) + b"ab" + bytes(29) + b"\x01"),
+        ),
+        # An element offset pointing outside the element data region.
+        call("totalSize(bytes[])", word(32) + (word(1) + word(1024) + word(2) + b"ab" + bytes(30))),
+        # A truncated tail.
+        call("edges(bytes[])", word(32) + word(2) + word(96)),
+    ]
+    for payload in malformed:
+        state, _, exc = chain.simulate(probe, "batch", [bytes_array_arg([payload])])
+        if state != "FAULT":
+            raise ValueError(f"malformed array payload was accepted: {payload.hex()}")
+
+    # 10. The batch entry point itself takes `bytes[]`, so a batch can delegate
+    #     to another batch — the nested Multicall shape.
+    probe = fresh("nested")
+    inner = call("batch(bytes[])", word(32) + dynamic_array_tail([bump, tag]))
+    state, _, exc = chain.commit(
+        probe, "batch", [bytes_array_arg([inner, call("bump(uint256)", word(3))])]
+    )
+    if state != "HALT":
+        raise ValueError(f"nested batch faulted: {exc}")
+    if chain.integer(probe, "count") != 13:
+        raise ValueError(f"nested batch storage: count={chain.integer(probe, 'count')}")
+    if chain.integer(probe, "order") != 121:
+        raise ValueError(f"nested batch order: {chain.integer(probe, 'order')}")
+
     return dict(
         probe="SelfDelegateProbe",
         deployments=len(deployed),
@@ -322,6 +424,8 @@ def check_self_contained(compiler, work, run, xp):
         unknownSelectorFails=True,
         nonSelfTraps=True,
         noPerCallRollback=True,
+        arrayArgumentsDecoded=True,
+        malformedArrayRejected=True,
     )
 
 

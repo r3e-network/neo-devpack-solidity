@@ -10,10 +10,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Lower a self-delegating `delegatecall` / `callcode` — the OpenZeppelin `Multicall` and Uniswap `Multicall_v4` shape — to a same-frame internal dispatch when the runtime target is the executing contract. `msg.sender` and the storage context stay pinned to this contract, each sub-call is wrapped in `TRY`/`ENDTRY` so a Solidity `revert` becomes `(false, revertData)`, and an unknown selector fails closed. A non-self target still takes the historical `ABORTMSG` trap, and a view/pure function keeps that trap as well.
-- `scripts/check_self_delegate.py` replays the self-contained and upstream OpenZeppelin probes on disposable Neo Express chains: call order, caller identity, storage writes, returndata encoding, unknown selectors, non-self trapping and failure semantics.
+- Decode `T[]` parameters in that dispatch, with scalar, `bytes` and `string` elements. The batch entry points themselves are array-parameter methods — `Multicall.multicall(bytes[])` and every `Multicall_v4` overload — so a contract exposing nothing else used to fall back to the trap entirely.
+- `scripts/check_self_delegate.py` replays the self-contained and upstream OpenZeppelin probes on disposable Neo Express chains: call order, caller identity, storage writes, returndata encoding, array arguments, malformed frames, nested batches, unknown selectors, non-self trapping and failure semantics.
 
 ### Fixed
 
+- Decode a delegated `address` argument without reversing its bytes. The integer path reverses a word to read it big-endian; applying that to an address produced the byte-reversed hash, so a delegated method saw the wrong account. The 20 significant bytes now keep the order `System.Runtime.GetExecutingScriptHash` returns.
 - Throw a whole `bytes memory` payload for `revert(add(32, ptr), mload(ptr))` instead of emitting EVM pointer arithmetic. NeoVM holds such a value as one ByteString, so `add` faulted with `Can not convert ByteString to an integer`. This is the shape OpenZeppelin's `Address._revert` uses to forward a callee's revert reason, and it became reachable once self-delegation stopped trapping.
 
 ### Known deviation

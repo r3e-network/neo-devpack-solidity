@@ -49,7 +49,6 @@
 //! per-call rollback must compensate explicitly.
 
 use super::*;
-use crate::ir::ir_statements::assembly::yul::forwarded_dynamic;
 use crate::solidity::ExternalMethod;
 
 /// How an internally invoked, externally callable method leaves its result on
@@ -82,6 +81,40 @@ struct SelfMethod {
 
 fn int(n: usize) -> Instruction {
     Instruction::PushLiteral(LiteralValue::int(n))
+}
+
+/// Parameter types this lowering can decode from a selector-prefixed ABI
+/// frame: everything the Yul forwarding path accepts, plus a
+/// single-dimensional `T[]` whose elements are scalars, `bytes` or `string`.
+///
+/// `T[]` matters because the batch entry points themselves take one:
+/// OpenZeppelin `Multicall.multicall(bytes[])` and every Uniswap
+/// `Multicall_v4` overload are array-parameter methods, so a contract that
+/// exposes nothing else would otherwise fall back to the trap entirely.
+///
+/// Nested arrays, fixed-size arrays and tuples containing arrays need an
+/// offset-of-offset layout this decoder does not emit. Such a method stays
+/// out of the dispatch table, so its selector fails closed instead of
+/// dispatching to a mis-decoded call.
+fn self_param_type(input: &str) -> Option<ValueType> {
+    let Some(element) = input.strip_suffix("[]") else {
+        return forwarded_type(input);
+    };
+    let element = element.trim();
+    // `[N]`-suffixed and tuple elements are not decoded here.
+    if element.ends_with(']') || element.starts_with('(') || element.contains(',') {
+        return None;
+    }
+    let ty = forwarded_type(element)?;
+    match ty {
+        ValueType::Integer { .. }
+        | ValueType::Boolean
+        | ValueType::Address
+        | ValueType::String
+        | ValueType::ByteArray { .. } => Some(ValueType::Array(Box::new(ty))),
+        // Struct / array / mapping / Any elements need the layouts above.
+        _ => None,
+    }
 }
 
 /// Build the self-dispatch table from the contract that owns this lowering
@@ -123,7 +156,7 @@ fn build_self_method(
     let types: Vec<ValueType> = declaration
         .inputs
         .iter()
-        .map(|input| forwarded_type(input))
+        .map(|input| self_param_type(input))
         .collect::<Option<Vec<_>>>()?;
     // Same-arity overloads are type-mangled into distinct neo names. Resolve
     // against the DECLARED input types so `f(uint256)` never dispatches to
@@ -184,6 +217,513 @@ fn return_shape(declaration: &ExternalMethod, ctx: &LoweringContext) -> Option<R
         }
         _ => None,
     }
+}
+
+/// NeoVM caps the evaluation stack at 2048 items and a decoded array is built
+/// from stack items, so refuse a length that could not be packed back.
+const MAX_DECODED_ARRAY_ITEMS: usize = 1024;
+
+/// Read the big-endian ABI word at `pos` as an offset or length, rejecting
+/// values that do not fit a NeoVM item. Mirrors
+/// `yul::forwarded_dynamic::read_index`.
+fn emit_read_index(
+    data: &Instruction,
+    pos: Instruction,
+    failed: usize,
+    out: &mut Vec<Instruction>,
+) {
+    out.extend([
+        data.clone(),
+        pos.clone(),
+        int(28),
+        Instruction::Substr,
+        Instruction::Convert {
+            target: ConvertTarget::ByteArray,
+        },
+        Instruction::PushLiteral(LiteralValue::ByteArray(vec![0; 28])),
+        Instruction::BinaryOp(BinaryOperator::Eq),
+        Instruction::JumpIf { target: failed },
+        data.clone(),
+        pos,
+        int(28),
+        Instruction::BinaryOp(BinaryOperator::Add),
+        int(4),
+        Instruction::Substr,
+        Instruction::Convert {
+            target: ConvertTarget::Buffer,
+        },
+        Instruction::Dup,
+        Instruction::ReverseItems,
+        Instruction::Convert {
+            target: ConvertTarget::Integer,
+        },
+    ]);
+}
+
+/// Validate the ABI head and every dynamic tail of a selector-prefixed frame,
+/// leaving each dynamic argument in a local and returning the slot per word.
+///
+/// This replaces `yul::forwarded_dynamic::decode` for the self-delegating
+/// path. That decoder models a dynamic argument as one contiguous
+/// `length || bytes` segment and requires the frame to end exactly there. An
+/// array argument is a `length || element heads || element tails` region
+/// instead, so the frame walk has to handle it here.
+fn decode_frame(
+    data: &Instruction,
+    types: &[ValueType],
+    failed: usize,
+    ctx: &mut LoweringContext,
+    out: &mut Vec<Instruction>,
+) -> Vec<Option<usize>> {
+    let head = 4 + types.len() * 32;
+    let mut slots = vec![None; types.len()];
+    let dynamic = types.iter().any(abi_value_type_is_dynamic);
+    out.extend([
+        data.clone(),
+        Instruction::GetSize,
+        int(head),
+        Instruction::BinaryOp(if dynamic {
+            BinaryOperator::Ge
+        } else {
+            BinaryOperator::Eq
+        }),
+        Instruction::JumpIf { target: failed },
+    ]);
+    if !dynamic {
+        return slots;
+    }
+    let id = ctx.next_label();
+    let cursor = ctx.allocate_local(format!("#tail_{id}"), None);
+    out.extend([int(head), Instruction::StoreLocal(cursor)]);
+    for (i, ty) in types.iter().enumerate() {
+        if !abi_value_type_is_dynamic(ty) {
+            continue;
+        }
+        let arg = ctx.allocate_local(format!("#dynamic_{id}_{i}"), None);
+        slots[i] = Some(arg);
+        // The head word is an offset relative to the end of the selector, so it
+        // must address the next unconsumed tail position exactly.
+        emit_read_index(data, int(4 + i * 32), failed, out);
+        out.extend([
+            Instruction::LoadLocal(cursor),
+            int(4),
+            Instruction::BinaryOp(BinaryOperator::Sub),
+            Instruction::BinaryOp(BinaryOperator::Eq),
+            Instruction::JumpIf { target: failed },
+        ]);
+        match ty {
+            ValueType::Array(element) => {
+                emit_decode_array(data, element, arg, cursor, failed, ctx, out)
+            }
+            _ => emit_decode_bytes(data, arg, cursor, failed, ctx, out),
+        }
+    }
+    out.extend([
+        data.clone(),
+        Instruction::GetSize,
+        Instruction::LoadLocal(cursor),
+        Instruction::BinaryOp(BinaryOperator::Eq),
+        Instruction::JumpIf { target: failed },
+    ]);
+    slots
+}
+
+/// Decode one `length || bytes || zero padding` tail segment starting at
+/// `cursor`, advancing `cursor` past it and storing the payload in `arg`.
+///
+/// The payload lands in a local before the padding check runs, so a rejected
+/// segment leaves the evaluation stack untouched.
+fn emit_decode_bytes(
+    data: &Instruction,
+    arg: usize,
+    cursor: usize,
+    failed: usize,
+    ctx: &mut LoweringContext,
+    out: &mut Vec<Instruction>,
+) {
+    let id = ctx.next_label();
+    let size = ctx.allocate_local(format!("#length_{id}"), None);
+    let padded = ctx.allocate_local(format!("#padded_{id}"), None);
+    out.extend([
+        Instruction::LoadLocal(cursor),
+        int(32),
+        Instruction::BinaryOp(BinaryOperator::Add),
+        data.clone(),
+        Instruction::GetSize,
+        Instruction::BinaryOp(BinaryOperator::Le),
+        Instruction::JumpIf { target: failed },
+    ]);
+    emit_read_index(data, Instruction::LoadLocal(cursor), failed, out);
+    out.extend([
+        Instruction::StoreLocal(size),
+        Instruction::LoadLocal(size),
+        int(0),
+        Instruction::BinaryOp(BinaryOperator::Ge),
+        Instruction::JumpIf { target: failed },
+        Instruction::LoadLocal(size),
+        data.clone(),
+        Instruction::GetSize,
+        Instruction::BinaryOp(BinaryOperator::Le),
+        Instruction::JumpIf { target: failed },
+        // Advance past the length word, then round the payload up to a word.
+        Instruction::LoadLocal(cursor),
+        int(32),
+        Instruction::BinaryOp(BinaryOperator::Add),
+        Instruction::StoreLocal(cursor),
+        Instruction::LoadLocal(size),
+        int(31),
+        Instruction::BinaryOp(BinaryOperator::Add),
+        int(32),
+        Instruction::BinaryOp(BinaryOperator::Div),
+        int(32),
+        Instruction::BinaryOp(BinaryOperator::Mul),
+        Instruction::StoreLocal(padded),
+        Instruction::LoadLocal(cursor),
+        Instruction::LoadLocal(padded),
+        Instruction::BinaryOp(BinaryOperator::Add),
+        data.clone(),
+        Instruction::GetSize,
+        Instruction::BinaryOp(BinaryOperator::Le),
+        Instruction::JumpIf { target: failed },
+        data.clone(),
+        Instruction::LoadLocal(cursor),
+        Instruction::LoadLocal(size),
+        Instruction::Substr,
+        Instruction::Convert {
+            target: ConvertTarget::ByteArray,
+        },
+    ]);
+    out.push(Instruction::StoreLocal(arg));
+    out.extend([
+        // The padding bytes must be zero.
+        data.clone(),
+        Instruction::LoadLocal(cursor),
+        Instruction::LoadLocal(size),
+        Instruction::BinaryOp(BinaryOperator::Add),
+        Instruction::LoadLocal(padded),
+        Instruction::LoadLocal(size),
+        Instruction::BinaryOp(BinaryOperator::Sub),
+        Instruction::Substr,
+        Instruction::Convert {
+            target: ConvertTarget::Integer,
+        },
+        Instruction::LogicalNot,
+        Instruction::JumpIf { target: failed },
+        Instruction::LoadLocal(cursor),
+        Instruction::LoadLocal(padded),
+        Instruction::BinaryOp(BinaryOperator::Add),
+        Instruction::StoreLocal(cursor),
+    ]);
+}
+
+/// Check one `length || bytes || zero padding` segment at `cursor` and advance
+/// `cursor` past it **without** pushing the payload. Array decoding validates
+/// the whole region first so the materialising pass can run branch-free.
+fn emit_validate_bytes_tail(
+    data: &Instruction,
+    cursor: usize,
+    failed: usize,
+    ctx: &mut LoweringContext,
+    out: &mut Vec<Instruction>,
+) {
+    let id = ctx.next_label();
+    let size = ctx.allocate_local(format!("#vlength_{id}"), None);
+    let padded = ctx.allocate_local(format!("#vpadded_{id}"), None);
+    out.extend([
+        Instruction::LoadLocal(cursor),
+        int(32),
+        Instruction::BinaryOp(BinaryOperator::Add),
+        data.clone(),
+        Instruction::GetSize,
+        Instruction::BinaryOp(BinaryOperator::Le),
+        Instruction::JumpIf { target: failed },
+    ]);
+    emit_read_index(data, Instruction::LoadLocal(cursor), failed, out);
+    out.extend([
+        Instruction::StoreLocal(size),
+        Instruction::LoadLocal(size),
+        int(0),
+        Instruction::BinaryOp(BinaryOperator::Ge),
+        Instruction::JumpIf { target: failed },
+        Instruction::LoadLocal(size),
+        data.clone(),
+        Instruction::GetSize,
+        Instruction::BinaryOp(BinaryOperator::Le),
+        Instruction::JumpIf { target: failed },
+        Instruction::LoadLocal(cursor),
+        int(32),
+        Instruction::BinaryOp(BinaryOperator::Add),
+        Instruction::StoreLocal(cursor),
+        Instruction::LoadLocal(size),
+        int(31),
+        Instruction::BinaryOp(BinaryOperator::Add),
+        int(32),
+        Instruction::BinaryOp(BinaryOperator::Div),
+        int(32),
+        Instruction::BinaryOp(BinaryOperator::Mul),
+        Instruction::StoreLocal(padded),
+        Instruction::LoadLocal(cursor),
+        Instruction::LoadLocal(padded),
+        Instruction::BinaryOp(BinaryOperator::Add),
+        data.clone(),
+        Instruction::GetSize,
+        Instruction::BinaryOp(BinaryOperator::Le),
+        Instruction::JumpIf { target: failed },
+        // The padding bytes must be zero.
+        data.clone(),
+        Instruction::LoadLocal(cursor),
+        Instruction::LoadLocal(size),
+        Instruction::BinaryOp(BinaryOperator::Add),
+        Instruction::LoadLocal(padded),
+        Instruction::LoadLocal(size),
+        Instruction::BinaryOp(BinaryOperator::Sub),
+        Instruction::Substr,
+        Instruction::Convert {
+            target: ConvertTarget::Integer,
+        },
+        Instruction::LogicalNot,
+        Instruction::JumpIf { target: failed },
+        Instruction::LoadLocal(cursor),
+        Instruction::LoadLocal(padded),
+        Instruction::BinaryOp(BinaryOperator::Add),
+        Instruction::StoreLocal(cursor),
+    ]);
+}
+
+/// Push the payload of the segment at `cursor` and advance `cursor` past it.
+///
+/// Emits **no** failure branch: `emit_validate_bytes_tail` already proved the
+/// segment well formed, and abandoning a pushed element would unbalance the
+/// caller's stack.
+fn emit_materialize_bytes_tail(
+    data: &Instruction,
+    cursor: usize,
+    ctx: &mut LoweringContext,
+    out: &mut Vec<Instruction>,
+) {
+    let id = ctx.next_label();
+    let size = ctx.allocate_local(format!("#mlength_{id}"), None);
+    emit_static_word(
+        data,
+        Instruction::LoadLocal(cursor),
+        &ValueType::Integer {
+            signed: false,
+            bits: 256,
+        },
+        out,
+    );
+    out.extend([
+        Instruction::StoreLocal(size),
+        Instruction::LoadLocal(cursor),
+        int(32),
+        Instruction::BinaryOp(BinaryOperator::Add),
+        Instruction::StoreLocal(cursor),
+        data.clone(),
+        Instruction::LoadLocal(cursor),
+        Instruction::LoadLocal(size),
+        Instruction::Substr,
+        Instruction::Convert {
+            target: ConvertTarget::ByteArray,
+        },
+        Instruction::LoadLocal(cursor),
+        Instruction::LoadLocal(size),
+        int(31),
+        Instruction::BinaryOp(BinaryOperator::Add),
+        int(32),
+        Instruction::BinaryOp(BinaryOperator::Div),
+        int(32),
+        Instruction::BinaryOp(BinaryOperator::Mul),
+        Instruction::BinaryOp(BinaryOperator::Add),
+        Instruction::StoreLocal(cursor),
+    ]);
+}
+
+/// Decode a `T[]` tail region at `cursor` into a NeoVM array in `arg`.
+///
+/// Static elements occupy one head word each. Dynamic elements (`bytes` /
+/// `string`) get one offset word each relative to the region start, followed
+/// by their own `length || bytes` segments.
+fn emit_decode_array(
+    data: &Instruction,
+    element: &ValueType,
+    arg: usize,
+    cursor: usize,
+    failed: usize,
+    ctx: &mut LoweringContext,
+    out: &mut Vec<Instruction>,
+) {
+    let id = ctx.next_label();
+    let count = ctx.allocate_local(format!("#count_{id}"), None);
+    let index = ctx.allocate_local(format!("#index_{id}"), None);
+    let base = ctx.allocate_local(format!("#base_{id}"), None);
+    let pos = ctx.allocate_local(format!("#pos_{id}"), None);
+
+    out.extend([
+        Instruction::LoadLocal(cursor),
+        int(32),
+        Instruction::BinaryOp(BinaryOperator::Add),
+        data.clone(),
+        Instruction::GetSize,
+        Instruction::BinaryOp(BinaryOperator::Le),
+        Instruction::JumpIf { target: failed },
+    ]);
+    emit_read_index(data, Instruction::LoadLocal(cursor), failed, out);
+    out.extend([
+        Instruction::StoreLocal(count),
+        Instruction::LoadLocal(count),
+        int(0),
+        Instruction::BinaryOp(BinaryOperator::Ge),
+        Instruction::JumpIf { target: failed },
+        Instruction::LoadLocal(count),
+        int(MAX_DECODED_ARRAY_ITEMS),
+        Instruction::BinaryOp(BinaryOperator::Le),
+        Instruction::JumpIf { target: failed },
+        Instruction::LoadLocal(cursor),
+        int(32),
+        Instruction::BinaryOp(BinaryOperator::Add),
+        Instruction::StoreLocal(base),
+        int(0),
+        Instruction::StoreLocal(index),
+    ]);
+
+    let element_is_dynamic = abi_value_type_is_dynamic(element);
+    // Element offsets are relative to the region start, so the running
+    // position is tracked separately from `base`.
+    let run = ctx.allocate_local(format!("#run_{id}"), None);
+    if element_is_dynamic {
+        out.extend([
+            Instruction::LoadLocal(base),
+            Instruction::LoadLocal(count),
+            int(32),
+            Instruction::BinaryOp(BinaryOperator::Mul),
+            Instruction::BinaryOp(BinaryOperator::Add),
+            Instruction::StoreLocal(run),
+            Instruction::LoadLocal(run),
+            data.clone(),
+            Instruction::GetSize,
+            Instruction::BinaryOp(BinaryOperator::Le),
+            Instruction::JumpIf { target: failed },
+        ]);
+        let head_check = ctx.next_label();
+        let done = ctx.next_label();
+        out.extend([
+            Instruction::Label(head_check),
+            Instruction::LoadLocal(index),
+            Instruction::LoadLocal(count),
+            Instruction::BinaryOp(BinaryOperator::Lt),
+            // `JumpIf` branches when the condition is FALSE — the loop ends.
+            Instruction::JumpIf { target: done },
+            Instruction::LoadLocal(base),
+            Instruction::LoadLocal(index),
+            int(32),
+            Instruction::BinaryOp(BinaryOperator::Mul),
+            Instruction::BinaryOp(BinaryOperator::Add),
+            Instruction::StoreLocal(pos),
+        ]);
+        emit_read_index(data, Instruction::LoadLocal(pos), failed, out);
+        out.extend([
+            // Element offsets are relative to the start of the array encoding,
+            // which is the length word — one word before `base`.
+            Instruction::LoadLocal(run),
+            Instruction::LoadLocal(base),
+            Instruction::BinaryOp(BinaryOperator::Sub),
+            int(32),
+            Instruction::BinaryOp(BinaryOperator::Add),
+            Instruction::BinaryOp(BinaryOperator::Eq),
+            Instruction::JumpIf { target: failed },
+        ]);
+        emit_validate_bytes_tail(data, run, failed, ctx, out);
+        out.extend([
+            Instruction::LoadLocal(index),
+            int(1),
+            Instruction::BinaryOp(BinaryOperator::Add),
+            Instruction::StoreLocal(index),
+            Instruction::Jump {
+                target: head_check,
+            },
+            Instruction::Label(done),
+            Instruction::LoadLocal(run),
+            Instruction::StoreLocal(cursor),
+        ]);
+    } else {
+        // Static elements are one head word each, so the region is fully
+        // bounded by the length word; nothing is read before materialising.
+        out.extend([
+            Instruction::LoadLocal(base),
+            Instruction::LoadLocal(count),
+            int(32),
+            Instruction::BinaryOp(BinaryOperator::Mul),
+            Instruction::BinaryOp(BinaryOperator::Add),
+            data.clone(),
+            Instruction::GetSize,
+            Instruction::BinaryOp(BinaryOperator::Le),
+            Instruction::JumpIf { target: failed },
+            Instruction::LoadLocal(base),
+            Instruction::LoadLocal(count),
+            int(32),
+            Instruction::BinaryOp(BinaryOperator::Mul),
+            Instruction::BinaryOp(BinaryOperator::Add),
+            Instruction::StoreLocal(cursor),
+        ]);
+    }
+
+    // Second pass: materialise the elements. Every bound was checked above, so
+    // this loop emits no failure branch — a value already on the stack must
+    // never be abandoned by a jump, because the caller expects a balanced
+    // `(bool, bytes)` pair after the call site.
+    out.extend([int(0), Instruction::StoreLocal(index)]);
+    if element_is_dynamic {
+        out.extend([
+            Instruction::LoadLocal(base),
+            Instruction::LoadLocal(count),
+            int(32),
+            Instruction::BinaryOp(BinaryOperator::Mul),
+            Instruction::BinaryOp(BinaryOperator::Add),
+            Instruction::StoreLocal(run),
+        ]);
+    }
+    let walk = ctx.next_label();
+    let walked = ctx.next_label();
+    out.extend([
+        Instruction::Label(walk),
+        Instruction::LoadLocal(index),
+        Instruction::LoadLocal(count),
+        Instruction::BinaryOp(BinaryOperator::Lt),
+        Instruction::JumpIf { target: walked },
+    ]);
+    if element_is_dynamic {
+        emit_materialize_bytes_tail(data, run, ctx, out);
+    } else {
+        out.extend([
+            Instruction::LoadLocal(base),
+            Instruction::LoadLocal(index),
+            int(32),
+            Instruction::BinaryOp(BinaryOperator::Mul),
+            Instruction::BinaryOp(BinaryOperator::Add),
+            Instruction::StoreLocal(pos),
+        ]);
+        emit_static_word(data, Instruction::LoadLocal(pos), element, out);
+    }
+    out.extend([
+        Instruction::LoadLocal(index),
+        int(1),
+        Instruction::BinaryOp(BinaryOperator::Add),
+        Instruction::StoreLocal(index),
+        Instruction::Jump { target: walk },
+        Instruction::Label(walked),
+    ]);
+
+    // Elements were pushed in declaration order, so `PACK` (which builds index
+    // 0 from the TOP of the stack) yields the reversed array. `REVERSEITEMS`
+    // pops its operand and reverses it in place through the shared handle, so
+    // a `DUP` first keeps the array on the stack.
+    out.extend([
+        Instruction::LoadLocal(count),
+        Instruction::Pack,
+        Instruction::Dup,
+        Instruction::ReverseItems,
+        Instruction::StoreLocal(arg),
+    ]);
 }
 
 /// Reject a malformed ABI frame before any argument is pushed, so a rejected
@@ -284,51 +824,84 @@ fn materialize_args(
                 out.push(Instruction::LoadLocal(slot));
                 continue;
             }
-            let ty = &method.words[i];
-            let start = 4 + i * 32;
-            match *ty {
-                ValueType::ByteArray { fixed_len: Some(n) } => out.extend([
-                    data.clone(),
-                    int(start),
-                    int(n as usize),
-                    Instruction::Substr,
-                    Instruction::Convert {
-                        target: ConvertTarget::ByteArray,
-                    },
-                ]),
-                ValueType::Boolean => out.extend([
-                    data.clone(),
-                    int(start + 31),
-                    Instruction::ArrayGet,
-                    Instruction::Convert {
-                        target: ConvertTarget::Boolean,
-                    },
-                ]),
-                _ => {
-                    let padding = if *ty == ValueType::Address { 12 } else { 0 };
-                    out.extend([
-                        data.clone(),
-                        int(start + padding),
-                        int(32 - padding),
-                        Instruction::Substr,
-                        Instruction::Convert {
-                            target: ConvertTarget::Buffer,
-                        },
-                        Instruction::Dup,
-                        Instruction::ReverseItems,
-                        Instruction::Convert {
-                            target: match ty {
-                                ValueType::Address => ConvertTarget::ByteArray,
-                                _ => ConvertTarget::Integer,
-                            },
-                        },
-                    ]);
-                }
-            }
+            emit_static_word(data, int(4 + i * 32), &method.words[i], out);
         }
         if pack {
             out.extend([int(len), Instruction::Pack]);
         }
+    }
+}
+
+/// Decode one static ABI word into the Neo item an internal method expects.
+/// `pos` addresses the word's first byte inside the frame.
+fn emit_static_word(
+    data: &Instruction,
+    pos: Instruction,
+    ty: &ValueType,
+    out: &mut Vec<Instruction>,
+) {
+    out.push(data.clone());
+    match *ty {
+        ValueType::ByteArray { fixed_len: Some(n) } => {
+            push_pos(&pos, 0, out);
+            out.extend([
+                int(n as usize),
+                Instruction::Substr,
+                Instruction::Convert {
+                    target: ConvertTarget::ByteArray,
+                },
+            ]);
+        }
+        ValueType::Boolean => {
+            // The canonical encoding keeps the value in the last byte.
+            push_pos(&pos, 31, out);
+            out.extend([
+                Instruction::ArrayGet,
+                Instruction::Convert {
+                    target: ConvertTarget::Boolean,
+                },
+            ]);
+        }
+        ValueType::Address => {
+            // The word is left-padded with 12 zero bytes and the 20 significant
+            // bytes keep the order Neo uses internally (the same order
+            // `GetExecutingScriptHash` returns), so this slice is NOT reversed.
+            push_pos(&pos, 12, out);
+            out.extend([
+                int(20),
+                Instruction::Substr,
+                Instruction::Convert {
+                    target: ConvertTarget::ByteArray,
+                },
+            ]);
+        }
+        _ => {
+            let padding = if *ty == ValueType::Address { 12 } else { 0 };
+            push_pos(&pos, padding, out);
+            out.extend([
+                int(32 - padding),
+                Instruction::Substr,
+                Instruction::Convert {
+                    target: ConvertTarget::Buffer,
+                },
+                Instruction::Dup,
+                Instruction::ReverseItems,
+                Instruction::Convert {
+                    target: match ty {
+                        ValueType::Address => ConvertTarget::ByteArray,
+                        _ => ConvertTarget::Integer,
+                    },
+                },
+            ]);
+        }
+    }
+}
+
+/// Push `pos + delta`, folding the addition into a literal when possible.
+fn push_pos(pos: &Instruction, delta: usize, out: &mut Vec<Instruction>) {
+    out.push(pos.clone());
+    if delta != 0 {
+        out.extend([int(delta), Instruction::BinaryOp(BinaryOperator::Add)]);
     }
 }
 
@@ -426,7 +999,7 @@ pub(crate) fn try_lower_self_delegate(
 
         // Head/tail validation runs OUTSIDE the TRY frame so a malformed
         // payload takes the plain failure path instead of unwinding a frame.
-        let slots = forwarded_dynamic::decode(&data, &method.words, failed, ctx, out);
+        let slots = decode_frame(&data, &method.words, failed, ctx, out);
         validate_words(&data, &method.words, failed, out);
 
         let caught = ctx.next_label();

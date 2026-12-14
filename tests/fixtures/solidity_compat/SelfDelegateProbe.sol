@@ -76,6 +76,57 @@ contract SelfDelegateProbe {
         }
     }
 
+    /// Static-element array parameter. Folds every word into one accumulator
+    /// so a decoded `uint256[]` can be asserted directly.
+    function sumAll(uint256[] calldata xs) external returns (uint256 total) {
+        for (uint256 i = 0; i < xs.length; i++) {
+            total = total * 10 + xs[i];
+        }
+        order = order * 10 + 4;
+        return total;
+    }
+
+    /// Dynamic-element array parameter. Sums the element lengths so a decoded
+    /// `bytes[]` can be asserted directly.
+    function totalSize(bytes[] calldata parts) external returns (uint256 total) {
+        for (uint256 i = 0; i < parts.length; i++) {
+            total += parts[i].length;
+        }
+        order = order * 10 + 5;
+        return total;
+    }
+
+    /// `string[]` shares the `bytes[]` encoding but decodes to a Neo string.
+    function textLen(string[] calldata parts) external returns (uint256 total) {
+        for (uint256 i = 0; i < parts.length; i++) {
+            total += bytes(parts[i]).length;
+        }
+        order = order * 10 + 6;
+        return total;
+    }
+
+    /// Mixed static and array parameters, so head offsets can be checked for
+    /// staying aligned when an array tail follows scalar words.
+    function weighted(uint256 scale, address who, uint256[] calldata xs)
+        external
+        returns (uint256 total)
+    {
+        for (uint256 i = 0; i < xs.length; i++) {
+            total += xs[i] * scale;
+        }
+        last = who;
+        order = order * 10 + 7;
+        return total;
+    }
+
+    /// Order-sensitive check for a decoded `bytes[]`: the first and last
+    /// element lengths differ, so a reversed pack would be observable.
+    function edges(bytes[] calldata parts) external returns (uint256) {
+        require(parts.length > 0, "empty");
+        order = order * 10 + 8;
+        return parts[0].length * 1000 + parts[parts.length - 1].length;
+    }
+
     /// The delegation target is an opaque parameter, exactly like
     /// `Address.functionDelegateCall(address target, bytes memory data)`.
     function batchTo(address target, bytes calldata data)

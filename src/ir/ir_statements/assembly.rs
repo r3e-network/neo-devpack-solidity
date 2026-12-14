@@ -3,5 +3,5 @@ use super::*;
 mod extsload;
 pub(crate) use extsload::*;
 
-pub(crate) mod yul;
+mod yul;
 pub(crate) use yul::*;
