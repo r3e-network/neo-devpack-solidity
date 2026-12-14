@@ -201,6 +201,23 @@ pub(crate) fn try_lower_member_builtin(
             "Prefer typed contract calls when possible, or use the returned bytes as a Neo-side calldata approximation only.",
         );
 
+        // solc rejects a tuple literal here ("This type cannot be encoded.").
+        // We used to accept it with zero diagnostics and lower it to the
+        // runtime `AbiEncode` fallback, which emits Neo serialization rather
+        // than EVM ABI words — e.g. `encodeWithSelector(sel, (a, b))` returned
+        // 14 bytes where the ABI frame is 68. Reject at compile time.
+        if let Some(bad) = args.iter().find(|arg| contains_tuple_literal(arg)) {
+            let _ = bad;
+            ctx.record_error_with_suggestion(
+                format!(
+                    "This type cannot be encoded: `abi.{}` cannot encode a tuple literal argument",
+                    member.name
+                ),
+                "pass the tuple's elements as separate arguments, or declare a struct and use `abi.encodeCall`",
+            );
+            return Some(false);
+        }
+
         if member.name == "encodeWithSignature" {
             let Some((signature_expr, payload_args)) = args.split_first() else {
                 ctx.record_error("abi.encodeWithSignature requires a signature argument");

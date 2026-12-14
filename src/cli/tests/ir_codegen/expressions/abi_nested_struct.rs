@@ -318,3 +318,82 @@ fn abi_encode_packed_still_encodes_accepted_shapes() {
         assert_eq!(encode(&source), expected, "{name} must keep its solc encoding");
     }
 }
+
+/// A tuple literal passed to `abi.encodeWithSelector` / `encodeWithSignature`
+/// used to compile with zero diagnostics and lower to the runtime `AbiEncode`
+/// fallback, which emits Neo serialization rather than EVM ABI words:
+/// `encodeWithSelector(sel, (a, b))` returned 14 bytes where the ABI frame is
+/// 68. solc rejects every one of these with "This type cannot be encoded."
+#[test]
+fn selector_encode_rejects_tuple_literal_args_solc_rejects() {
+    let cases: [(&str, &str); 6] = [
+        (
+            "selector two args",
+            "function e(uint256 a, uint256 b) public pure returns (bytes memory) { return abi.encodeWithSelector(bytes4(0x11223344), (a, b)); }",
+        ),
+        (
+            "selector mixed",
+            "function e(uint256 a, bytes memory b) public pure returns (bytes memory) { return abi.encodeWithSelector(bytes4(0x11223344), (a, b)); }",
+        ),
+        (
+            "selector empty tuple",
+            "function e() public pure returns (bytes memory) { return abi.encodeWithSelector(bytes4(0x11223344), ()); }",
+        ),
+        (
+            "selector nested tuple",
+            "function e(uint256 v) public pure returns (bytes memory) { return abi.encodeWithSelector(bytes4(0x11223344), ((v, v), v)); }",
+        ),
+        (
+            "signature two args",
+            r#"function e(uint256 a, uint256 b) public pure returns (bytes memory) { return abi.encodeWithSignature("foo(uint256,uint256)", (a, b)); }"#,
+        ),
+        (
+            "signature mixed",
+            r#"function e(uint256 a, bytes memory b) public pure returns (bytes memory) { return abi.encodeWithSignature("foo(uint256,bytes)", (a, b)); }"#,
+        ),
+    ];
+
+    for (name, body) in cases {
+        let source = format!("pragma solidity ^0.8.20; contract C {{ {body} }}");
+        let err = compile_contracts(&source, false, 2)
+            .err()
+            .unwrap_or_else(|| panic!("{name} should be rejected, but compiled"));
+        let text = format!("{err:?}");
+        assert!(
+            text.contains("This type cannot be encoded"),
+            "{name} should report the tuple-literal rejection, got: {text}"
+        );
+    }
+}
+
+/// The rejection must not over-reach: a struct value, a plain scalar and a
+/// dynamic array are all encodable and must still compile.
+#[test]
+fn selector_encode_still_accepts_non_tuple_args() {
+    let cases: [(&str, &str); 4] = [
+        (
+            "scalar",
+            "function e(uint256 v) public pure returns (bytes memory) { return abi.encodeWithSelector(bytes4(0x11223344), v); }",
+        ),
+        (
+            "struct value",
+            "struct S { uint256 a; bool b; } function e(S memory s) public pure returns (bytes memory) { return abi.encodeWithSelector(bytes4(0x11223344), s); }",
+        ),
+        (
+            "dynamic array",
+            "function e(uint256[] memory a) public pure returns (bytes memory) { return abi.encodeWithSelector(bytes4(0x11223344), a); }",
+        ),
+        (
+            "signature scalar",
+            r#"function e(uint256 v) public pure returns (bytes memory) { return abi.encodeWithSignature("foo(uint256)", v); }"#,
+        ),
+    ];
+
+    for (name, body) in cases {
+        let source = format!("pragma solidity ^0.8.20; contract C {{ {body} }}");
+        assert!(
+            compile_contracts(&source, false, 2).is_ok(),
+            "{name} must still compile"
+        );
+    }
+}

@@ -162,6 +162,28 @@ pub(crate) fn abi_value_type_is_dynamic(value_type: &ValueType) -> bool {
     }
 }
 
+/// True when `expr` contains a Solidity tuple literal (`(a, b)`), at any depth
+/// reachable through the argument's own structure.
+///
+/// solc rejects a tuple literal passed to `abi.encodeWithSelector` /
+/// `abi.encodeWithSignature` with "This type cannot be encoded." — a tuple
+/// literal has no ABI type of its own, so there is no canonical encoding for
+/// it. We used to accept it silently and let it fall through to the runtime
+/// `AbiEncode` handler, which produced Neo serialization instead of ABI words.
+pub(crate) fn contains_tuple_literal(expr: &Expression) -> bool {
+    match expr {
+        Expression::List(_, _) => true,
+        Expression::Parenthesis(_, inner) => contains_tuple_literal(inner),
+        // A tuple literal can also sit inside a call's argument list, which is
+        // how `((v, v), v)` reaches us.
+        Expression::FunctionCall(_, _, args) => args.iter().any(contains_tuple_literal),
+        Expression::NamedFunctionCall(_, _, args) => {
+            args.iter().any(|arg| contains_tuple_literal(&arg.expr))
+        }
+        _ => false,
+    }
+}
+
 pub(crate) fn abi_dynamic_value_type_is_supported(value_type: &ValueType) -> bool {
     match value_type {
         ValueType::ByteArray { fixed_len: None } | ValueType::String => true,
