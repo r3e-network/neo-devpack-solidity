@@ -59,6 +59,9 @@
   - Known deviation: a caught reverting sub-call does NOT roll back its own storage writes
   - Validation: `scripts/check_self_delegate.py` on Neo Express; 4 new IR tests; 3 fuzz tests
     updated to the new warning surface. Full `cargo test --locked` green.
+  - Array arguments (`T[]`): own frame decoder `decode_frame` (validate whole region, then
+    materialise branch-free). Address arguments are NOT byte-reversed. Famous-scan
+    low-level call traps 24 → 17 entries (both compilation modes agree).
 - **v0.30.1** (2026-07-04): Code quality fixes from team capability improvement plan
   - Eliminated 7 `eprintln!` in manifest/build.rs → warnings collector pattern
   - Fixed 3 risky `unwrap()` in runtime (empty-bytes guard, documented invariants)
