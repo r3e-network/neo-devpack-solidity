@@ -376,6 +376,7 @@ pub(crate) fn builtin_library_supported_members(base: &str) -> Option<&'static [
             "verifySignature",
             "callContract",
             "deployContract",
+            "predictChildAddress",
             "getNeoBalance",
             "getGasBalance",
             "getFeePerByte",
@@ -515,6 +516,10 @@ mod devpack_intrinsic_surface_tests {
                 "isValidator",
                 "transferGas",
                 "transferNeo",
+                // Lowered by `try_lower_predict_child_address`
+                // (src/ir/ir_expressions/calls/predict_address.rs) into a
+                // link-time helper, not a BuiltinCall.
+                "predictChildAddress",
             ],
             _ => &[],
         }

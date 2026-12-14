@@ -16,6 +16,7 @@ pub(super) fn resolve(
     struct Uses {
         yul: bool,
         constructor: Option<usize>,
+        predict: Option<usize>,
     }
     let mut children = BTreeMap::<String, Uses>::new();
     for op in module
@@ -39,11 +40,19 @@ pub(super) fn resolve(
                     )));
                 }
             }
+            Instruction::PredictAddress { name, argc } => {
+                let entry = children.entry(name.clone()).or_default();
+                if entry.predict.replace(*argc).is_some_and(|n| n != *argc) {
+                    return Err(CompileError::Message(format!(
+                        "inconsistent constructor arity for '{name}' address prediction"
+                    )));
+                }
+            }
             _ => {}
         }
     }
     for (name, uses) in children {
-        let deploy = uses.yul || uses.constructor.is_some();
+        let deploy = uses.yul || uses.constructor.is_some() || uses.predict.is_some();
         if name == metadata.name || parents.contains(&name) {
             return Err(CompileError::Message(format!(
                 "circular contract code reference to '{name}'"
@@ -83,6 +92,13 @@ pub(super) fn resolve(
                     )));
                 }
             }
+            if let Some(given) = uses.predict {
+                if given != arity {
+                    return Err(CompileError::Message(format!(
+                        "address prediction for '{name}' passes {given} constructor argument(s), but its constructor expects {arity}"
+                    )));
+                }
+            }
         }
         let mut path = parents.to_vec();
         path.push(metadata.name.clone());
@@ -98,6 +114,7 @@ pub(super) fn resolve(
         .map_err(CompileError::Message)?;
         let helper = format!("#create2:{name}");
         let instantiate = format!("#new:{name}");
+        let predict = format!("#predict:{name}");
         for op in module
             .functions
             .iter_mut()
@@ -124,6 +141,12 @@ pub(super) fn resolve(
                         arg_count: 2,
                     };
                 }
+                Instruction::PredictAddress { name: target, argc } if *target == name => {
+                    *op = Instruction::CallFunction {
+                        name: predict.clone(),
+                        arg_count: *argc + 2,
+                    };
+                }
                 _ => {}
             }
         }
@@ -143,8 +166,151 @@ pub(super) fn resolve(
                 "CREATE2 deploys '{name}' via Neo ContractManagement with a salted manifest name. Use the returned Neo hash. Constructor faults can abort the transaction."
             )).with_code("W_NEO_CREATE2"));
         }
+        if let Some(argc) = uses.predict {
+            module
+                .functions
+                .push(predictor(predict, &linked.manifest, &image, argc)?);
+        }
     }
     Ok(())
+}
+
+fn text(value: &str) -> Instruction {
+    Instruction::PushLiteral(LiteralValue::ByteArray(value.as_bytes().to_vec()))
+}
+
+fn call(builtin: BuiltinCall, arg_count: usize) -> Instruction {
+    Instruction::CallBuiltin { builtin, arg_count }
+}
+
+fn native(contract: NativeContract, method: &str) -> Instruction {
+    call(
+        BuiltinCall::NativeCall {
+            contract,
+            method: method.into(),
+        },
+        1,
+    )
+}
+
+fn executing() -> Instruction {
+    call(
+        BuiltinCall::Syscall("System.Runtime.GetExecutingScriptHash".into()),
+        0,
+    )
+}
+
+/// `serialize(pack(args))` — the constructor payload the `new` deployer folds
+/// into the child identity. Parameters `first..first + argc` are the
+/// constructor arguments; the last one is pushed first so `Pack` builds the
+/// same array the deployer passes to the child.
+fn serialized_args(argc: usize, first: usize) -> Vec<Instruction> {
+    let mut code: Vec<Instruction> = (first..first + argc)
+        .rev()
+        .map(Instruction::LoadParameter)
+        .collect();
+    code.extend([
+        Instruction::PushLiteral(LiteralValue::int(argc as i64)),
+        Instruction::Pack,
+        native(NativeContract::StdLib, "serialize"),
+    ]);
+    code
+}
+
+/// `keccak(deployer ‖ payload ‖ salt)` — the identity both the `new` and the
+/// Yul CREATE2 deployers salt the child manifest name with.
+///
+/// `payload` is the bare image digest for a zero-argument constructor and
+/// `keccak(imageDigest ‖ serialize(pack(args)))` otherwise. Sharing this
+/// emitter keeps the predictor byte-identical to the deployer it mirrors.
+fn salted_identity(
+    deployer: Instruction,
+    digest: &[u8],
+    argc: usize,
+    arg_first: usize,
+    salt_param: usize,
+) -> Vec<Instruction> {
+    let mut code = vec![
+        deployer,
+        Instruction::PushLiteral(LiteralValue::ByteArray(digest.to_vec())),
+    ];
+    if argc > 0 {
+        code.extend(serialized_args(argc, arg_first));
+        code.extend([
+            call(BuiltinCall::BytesConcat, 2),
+            call(BuiltinCall::Keccak256, 1),
+        ]);
+    }
+    code.extend([
+        Instruction::LoadParameter(salt_param),
+        call(BuiltinCall::BytesConcat, 3),
+        call(BuiltinCall::Keccak256, 1),
+    ]);
+    code
+}
+
+/// Read the NEF checksum back from a complete image. `build_nef_with_tokens`
+/// appends it as the trailing little-endian `u32`, which is exactly the value
+/// `ContractManagement.Deploy` hashes into the contract address.
+fn nef_checksum(image: &[u8]) -> Result<u32, CompileError> {
+    let tail = image
+        .len()
+        .checked_sub(4)
+        .and_then(|start| image.get(start..))
+        .ok_or_else(|| CompileError::Message("child NEF image is too short".into()))?;
+    Ok(u32::from_le_bytes([tail[0], tail[1], tail[2], tail[3]]))
+}
+
+/// The pure sibling of [`deployer`]: the address `ContractManagement.Deploy`
+/// will assign to the child, computed without deploying anything.
+///
+/// Parameters are the deploying transaction's `sender`, the salted identity
+/// word and the constructor arguments. Neo hashes the *transaction sender*
+/// into the contract address, so the prediction is only valid for a
+/// deployment signed by that account. The deployer salt (`new C{salt: s}` /
+/// Yul `create2`) must be passed unchanged, otherwise the prediction names a
+/// different identity.
+fn predictor(
+    name: String,
+    manifest: &Value,
+    image: &[u8],
+    argc: usize,
+) -> Result<ir::Function, CompileError> {
+    use Instruction::{LoadLocal, LoadParameter, PushLiteral, Return, StoreLocal};
+    let child_name = manifest["name"]
+        .as_str()
+        .ok_or_else(|| CompileError::Message("child manifest has no name".into()))?;
+    let digest = Keccak256::digest(image).to_vec();
+    let checksum = nef_checksum(image)?;
+    // StdLib.base64Encode pads to a multiple of four, so 32 identity bytes
+    // always encode to 44 characters and the manifest name length is fixed.
+    let name_len = child_name.len() + 1 + 44;
+    let (head, tail) = crate::neo::contract_hash_script_parts(checksum, name_len);
+    let mut code = salted_identity(executing(), &digest, argc, 2, 1);
+    code.extend([
+        StoreLocal(1),
+        text(&format!("{child_name}-")),
+        LoadLocal(1),
+        native(NativeContract::StdLib, "base64Encode"),
+        call(BuiltinCall::BytesConcat, 2),
+        StoreLocal(2),
+        PushLiteral(LiteralValue::ByteArray(head)),
+        LoadParameter(0),
+        PushLiteral(LiteralValue::ByteArray(tail)),
+        LoadLocal(2),
+        call(BuiltinCall::BytesConcat, 4),
+        native(NativeContract::CryptoLib, "sha256"),
+        native(NativeContract::CryptoLib, "ripemd160"),
+        Return,
+    ]);
+    Ok(ir::Function {
+        name,
+        kind: ir::FunctionKind::Regular,
+        parameters: vec![ValueType::Any; argc + 2],
+        returns: vec![ValueType::Address],
+        basic_blocks: vec![ir::BasicBlock { instructions: code }],
+        local_count: 4,
+    })
 }
 
 fn deployer(
@@ -154,25 +320,8 @@ fn deployer(
     constructor: Option<usize>,
 ) -> Result<ir::Function, CompileError> {
     use Instruction::{
-        BinaryOp, CallBuiltin, Drop, EndTry, JumpIf, Label, LoadLocal, LoadParameter, PushLiteral,
-        Return, StoreLocal, Try,
-    };
-    let text = |s: &str| PushLiteral(LiteralValue::ByteArray(s.as_bytes().to_vec()));
-    let call = |builtin, arg_count| CallBuiltin { builtin, arg_count };
-    let native = |contract, method: &str| {
-        call(
-            BuiltinCall::NativeCall {
-                contract,
-                method: method.into(),
-            },
-            1,
-        )
-    };
-    let executing = || {
-        call(
-            BuiltinCall::Syscall("System.Runtime.GetExecutingScriptHash".into()),
-            0,
-        )
+        BinaryOp, Drop, EndTry, JumpIf, Label, LoadLocal, LoadParameter, PushLiteral, Return,
+        StoreLocal, Try,
     };
     let child_name = manifest["name"]
         .as_str()
@@ -234,25 +383,11 @@ fn deployer(
             StoreLocal(1),
             Instruction::Jump { target: 6 },
             Label(4),
-            executing(),
-            PushLiteral(LiteralValue::ByteArray(digest)),
         ]);
-        if argc > 0 {
-            code.extend((1..=argc).rev().map(LoadParameter));
-            code.extend([
-                PushLiteral(LiteralValue::int(argc as i64)),
-                Instruction::Pack,
-                native(NativeContract::StdLib, "serialize"),
-                call(BuiltinCall::BytesConcat, 2),
-                call(BuiltinCall::Keccak256, 1),
-            ]);
-        }
-        code.extend([
-            LoadParameter(0),
-            call(BuiltinCall::BytesConcat, 3),
-            call(BuiltinCall::Keccak256, 1),
-            StoreLocal(1),
-        ]);
+        // Salted creation identifies the complete initialization payload.
+        // For empty constructors share the exact Yul CREATE2 identity.
+        code.extend(salted_identity(executing(), &digest, argc, 1, 0));
+        code.push(StoreLocal(1));
     } else {
         code.extend([
             LoadParameter(0),

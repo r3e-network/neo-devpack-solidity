@@ -349,6 +349,7 @@ pub(crate) fn emit_ir_function(
                 ir::Instruction::NativeModMul => local.push(OpCode::MODMUL.byte()),
                 ir::Instruction::ContractCode { name, .. }
                 | ir::Instruction::Create2 { name }
+                | ir::Instruction::PredictAddress { name, .. }
                 | ir::Instruction::Instantiate { name, .. } => {
                     return Err(format!("unlinked child contract '{name}'"));
                 }

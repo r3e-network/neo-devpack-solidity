@@ -17,11 +17,46 @@ use sha2::{Digest, Sha256};
 /// Inputs and outputs use the VM byte order for UInt160 (little-endian 20 bytes).
 pub fn compute_contract_hash(sender_le: [u8; 20], nef_checksum: u32, name: &str) -> [u8; 20] {
     let mut script = Vec::new();
-    script.push(OpCode::ABORT.byte());
-    emit_push_bytes(&mut script, &sender_le);
-    emit_push_u32(&mut script, nef_checksum);
-    emit_push_bytes(&mut script, name.as_bytes());
+    let (head, tail) = contract_hash_script_parts(nef_checksum, name.len());
+    script.extend_from_slice(&head);
+    script.extend_from_slice(&sender_le);
+    script.extend_from_slice(&tail);
+    script.extend_from_slice(name.as_bytes());
     hash160(&script)
+}
+
+/// The two constant byte runs of the script `Neo.SmartContract.Helper.GetContractHash`
+/// builds around the runtime sender and name operands:
+///
+/// ```text
+///   head: ABORT, PUSHDATA1 <20>
+///   <sender: 20 bytes>
+///   tail: <minimal PUSHINT of the NEF checksum>, <PUSHDATA header for the name>
+///   <name: UTF-8 bytes>
+/// ```
+///
+/// Callers that build the script at run time (the generated child-address
+/// predictor) need the same bytes without a compile-time sender or name, so
+/// the encoding lives here next to `compute_contract_hash` instead of being
+/// duplicated.
+pub fn contract_hash_script_parts(nef_checksum: u32, name_len: usize) -> (Vec<u8>, Vec<u8>) {
+    let mut head = Vec::with_capacity(3);
+    head.push(OpCode::ABORT.byte());
+    push_data_header(&mut head, 20);
+    let mut tail = Vec::new();
+    emit_push_u32(&mut tail, nef_checksum);
+    push_data_header(&mut tail, name_len);
+    (head, tail)
+}
+
+/// Emit only the opcode and length prefix of a PUSHDATA push.
+fn push_data_header(script: &mut Vec<u8>, len: usize) {
+    script.push(OpCode::push_data(len).byte());
+    match len {
+        len if len <= u8::MAX as usize => script.push(len as u8),
+        len if len <= u16::MAX as usize => script.extend_from_slice(&(len as u16).to_le_bytes()),
+        _ => script.extend_from_slice(&(len as u32).to_le_bytes()),
+    }
 }
 
 /// Parse a Neo UInt160 from a 0x-prefixed (or raw) big-endian hex string.
@@ -76,19 +111,9 @@ fn hash160(data: &[u8]) -> [u8; 20] {
 /// the compiler pipeline drives both call sites through the same
 /// deployment path; any divergence would surface immediately in the
 /// `compute_contract_hash` unit tests.
+#[cfg(test)]
 fn emit_push_bytes(script: &mut Vec<u8>, data: &[u8]) {
-    script.push(OpCode::push_data(data.len()).byte());
-    match data.len() {
-        len if len <= u8::MAX as usize => {
-            script.push(data.len() as u8);
-        }
-        len if len <= u16::MAX as usize => {
-            script.extend_from_slice(&(data.len() as u16).to_le_bytes());
-        }
-        _ => {
-            script.extend_from_slice(&(data.len() as u32).to_le_bytes());
-        }
-    }
+    push_data_header(script, data.len());
     script.extend_from_slice(data);
 }
 

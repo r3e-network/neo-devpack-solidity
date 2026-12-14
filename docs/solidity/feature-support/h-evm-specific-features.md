@@ -82,6 +82,13 @@ function deposit() public payable {
 bytes32 childCodeHash = keccak256(type(Child).creationCode);
 ```
 
+**`Neo.predictChildAddress(type(Child).creationCode, sender, salt, args...)`** predicts the Neo hash the child will receive. Neo derives a contract hash from `(transaction sender, NEF checksum, manifest name)`, so the address is known before deployment. The `sender` argument is the account that signs the deploying transaction — `tx.origin` inside the factory — not the factory itself; the factory enters only the salted manifest name. The predicted address matches the value `new Child{salt: s}(args)` or the linked Yul `create2` returns. A `new Child()` without a salt uses a factory nonce and cannot be predicted.
+
+```solidity
+address predicted = Neo.predictChildAddress(type(Child).creationCode, tx.origin, salt, owner, value);
+address deployed = new Child{salt: salt}(owner, value); // deployed == predicted
+```
+
 ## Auto-mapping warnings
 
 Several EVM globals are auto-mapped to approximate Neo equivalents. The compiler emits warnings for each to ensure developers understand the semantic differences:

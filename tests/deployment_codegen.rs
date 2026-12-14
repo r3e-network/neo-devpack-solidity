@@ -375,3 +375,52 @@ fn deployed_child_owns_its_events_and_conflicting_fields() {
         assert!(format!("{err:?}").contains(expected), "{err:?}");
     }
 }
+
+#[test]
+fn address_prediction_links_and_validates_its_arguments() {
+    let source = r#"
+    pragma solidity ^0.8.24;
+    contract Child { constructor(address owner, uint256 value) {} }
+    contract Factory {
+        function predicted(bytes32 salt, address owner, uint256 value)
+            external view returns (address)
+        {
+            return Neo.predictChildAddress(
+                type(Child).creationCode, tx.origin, salt, owner, value
+            );
+        }
+    }
+    "#;
+    let artifacts = compile_contracts(source, false, 2).expect("prediction should link");
+    assert!(artifacts.iter().any(|a| a.metadata.name == "Factory"));
+
+    for (replacement, expected) in [
+        (
+            "type(Child).creationCode, tx.origin, salt, owner",
+            "constructor of 'Child' expects 2 argument(s)",
+        ),
+        (
+            "abi.encodePacked(type(Child).creationCode), tx.origin, salt, owner, value",
+            "requires `type(Child).creationCode` as its first argument",
+        ),
+        (
+            "type(Missing).creationCode, tx.origin, salt, owner, value",
+            "declared in the same compilation unit",
+        ),
+        (
+            "type(Child).creationCode, salt, owner, value",
+            "sender address as its second argument",
+        ),
+    ] {
+        let broken = source.replace(
+            "type(Child).creationCode, tx.origin, salt, owner, value",
+            replacement,
+        );
+        assert_ne!(broken, source, "replacement did not apply: {replacement}");
+        let err = compile_contracts(&broken, false, 2).expect_err("invalid prediction");
+        assert!(
+            format!("{err:?}").contains(expected),
+            "{replacement}: {err:?}"
+        );
+    }
+}

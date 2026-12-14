@@ -4,6 +4,8 @@ mod storage_array;
 pub(crate) use storage_array::*;
 mod value_transfer;
 pub(crate) use value_transfer::*;
+mod predict_address;
+pub(crate) use predict_address::*;
 mod saved_payload;
 pub(crate) use saved_payload::*;
 mod block_history;

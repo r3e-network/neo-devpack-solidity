@@ -74,6 +74,10 @@ pub(crate) fn lower_function_call_expression(
         return result;
     }
 
+    if let Some(result) = try_lower_predict_child_address(func, args, ctx, instructions) {
+        return result;
+    }
+
     if let Some(result) =
         try_lower_low_level_address_call(func, args, attached_value, ctx, instructions)
     {

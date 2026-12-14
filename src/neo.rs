@@ -31,7 +31,9 @@ pub use constants::{
     MAX_TRANSACTION_SCRIPT_SIZE, MAX_TRANSACTION_SIZE, NEF_HEADER_SIZE, NEF_MAGIC,
     NEF_SOURCE_MAX_BYTES,
 };
-pub use contract_hash::{compute_contract_hash, format_uint160_hex_be, parse_uint160_hex_be};
+pub use contract_hash::{
+    compute_contract_hash, contract_hash_script_parts, format_uint160_hex_be, parse_uint160_hex_be,
+};
 pub use method_token::MethodToken;
 pub use source::{clamp_nef_source, clamp_nef_source_with_flag};
 

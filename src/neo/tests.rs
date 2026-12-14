@@ -218,3 +218,40 @@ fn deployment_size_boundaries() {
     }
     assert!(nef_size_warning(131_071).unwrap().contains("cannot load"));
 }
+
+#[test]
+fn script_parts_rebuild_the_same_contract_hash() {
+    // The generated child-address predictor builds the script at run time from
+    // these constant runs, so they must stay byte-identical to the one
+    // `compute_contract_hash` hashes for every checksum and name length.
+    let sender = [0x5Au8; 20];
+    for checksum in [
+        0u32,
+        1,
+        16,
+        17,
+        0x7F,
+        0x80,
+        0x7FFF,
+        0x8000,
+        0x7FFF_FFFF,
+        u32::MAX,
+    ] {
+        for len in [1usize, 20, 55, 255, 256, 70_000] {
+            let name = "n".repeat(len);
+            let (head, tail) = crate::neo::contract_hash_script_parts(checksum, len);
+            let mut script = Vec::new();
+            script.extend_from_slice(&head);
+            script.extend_from_slice(&sender);
+            script.extend_from_slice(&tail);
+            script.extend_from_slice(name.as_bytes());
+            let sha = Sha256::digest(&script);
+            let expected = Ripemd160::digest(sha);
+            assert_eq!(
+                compute_contract_hash(sender, checksum, &name).as_slice(),
+                expected.as_slice(),
+                "checksum {checksum:#x}, name length {len}"
+            );
+        }
+    }
+}

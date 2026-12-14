@@ -223,6 +223,7 @@ pub(crate) fn generate_contract_bytecode(
                 || f.name.starts_with("#storage:")
                 || f.name.starts_with("#create2:")
                 || f.name.starts_with("#new:")
+                || f.name.starts_with("#predict:")
         })
         .map(|f| Ok::<_, String>((f, None)));
     for item in methods.chain(helpers) {

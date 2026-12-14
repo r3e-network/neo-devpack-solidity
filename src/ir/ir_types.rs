@@ -184,6 +184,15 @@ pub enum Instruction {
         name: String,
         argc: usize,
     },
+    /// `Neo.predictChildAddress(type(C).creationCode, sender, salt, args...)`.
+    /// The stack holds the deploying transaction's `sender`, then the salted
+    /// identity word, then the constructor arguments in source evaluation
+    /// order. Resolved before optimization into a pure helper that mirrors the
+    /// deployer's identity, manifest name and Neo N3 contract-hash derivation.
+    PredictAddress {
+        name: String,
+        argc: usize,
+    },
     /// A factory-built child sees the deploying contract during initialization.
     LoadFactorySender,
     Drop(ValueType),

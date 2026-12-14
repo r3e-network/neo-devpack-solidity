@@ -18,7 +18,7 @@ pragma solidity ^0.8.19;
  * - Balances/transfers: getNeoBalance, getGasBalance, transferNeo, transferGas
  * - Crypto: verifyWithWitness, verifySignature, sha256Hash, ripemd160Hash,
  *   getRandom
- * - Contracts: callContract, deployContract
+ * - Contracts: callContract, deployContract, predictChildAddress
  * - Network/policy: getNetworkMagic, getGasPrice, getStoragePrice
  * - Governance: isCommittee, getCommittee, getValidators, isValidator
  */
@@ -179,6 +179,32 @@ library Neo {
      */
     function deployContract(bytes memory nef, bytes memory manifest) internal returns (address) {
         return NativeCalls.deployContract(nef, manifest);
+    }
+
+    /**
+     * @dev Predict the Neo N3 address a factory-deployed child will receive.
+     *
+     * Neo derives a contract hash from `(transaction sender, NEF checksum,
+     * manifest name)`, so the address is known before anything is deployed.
+     * The first argument must be `type(Child).creationCode` for a contract
+     * declared in the same compilation unit; the remaining arguments are the
+     * account that signs the deployment transaction (`tx.origin` inside the
+     * factory), the same salt the factory passes to `new Child{salt: ...}` or
+     * the Yul `create2`, and the constructor arguments in declaration order.
+     *
+     * Unlike EVM CREATE2, the deploying contract's own address does not enter
+     * the hash — the transaction sender does, so the prediction is only valid
+     * for a deployment signed by that account. The predicted address matches
+     * the value the factory's `new`/CREATE2 returns only when the salt and
+     * constructor arguments are identical. A `new Child()` without a salt
+     * uses a factory nonce and cannot be predicted.
+     */
+    function predictChildAddress(
+        bytes memory creationCode,
+        address sender,
+        bytes32 salt
+    ) internal view returns (address) {
+        return sender;
     }
 
     // ========== Network Information ==========

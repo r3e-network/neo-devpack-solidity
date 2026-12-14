@@ -52,6 +52,11 @@ pub(crate) fn direct_hazards(function: &Function) -> Hazards {
                 hazards.writes_state = true;
                 hazards.contract_calls = true;
             }
+            // Prediction only hashes: it calls CryptoLib/StdLib natives and
+            // never deploys, so a `view` caller stays valid.
+            Instruction::PredictAddress { .. } => {
+                hazards.contract_calls = true;
+            }
             Instruction::StoreState(_)
             | Instruction::StoreMappingElement { .. }
             | Instruction::StoreArrayDeepCopy { .. }

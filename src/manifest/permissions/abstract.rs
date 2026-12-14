@@ -202,6 +202,11 @@ pub(crate) fn apply_instruction(
             pop_n(&mut state.stack, 2)?;
             state.stack.push(AbstractValue::Unknown);
         }
+        crate::ir::Instruction::PredictAddress { argc, .. } => {
+            // deployer, salt and the constructor arguments.
+            pop_n(&mut state.stack, *argc + 2)?;
+            state.stack.push(AbstractValue::Unknown);
+        }
         crate::ir::Instruction::ContractCode { .. }
         | crate::ir::Instruction::LoadFactorySender
         | crate::ir::Instruction::NewMap
