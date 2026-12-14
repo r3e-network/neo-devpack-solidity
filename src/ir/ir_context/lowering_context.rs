@@ -219,6 +219,12 @@ pub(crate) struct LoweringContext<'a> {
     pub(crate) literal_payloads: HashMap<usize, ([u8; 4], crate::solidity::ExternalMethod)>,
     /// Fixed-size memory arrays have no leading length word in EVM memory.
     pub(crate) fixed_memory_lengths: HashMap<usize, usize>,
+    /// Declared `T[N]` / `T[N][M]` bounds, outermost dimension first, keyed by
+    /// parameter index and local slot. `ValueType::Array` collapses fixed and
+    /// dynamic arrays, so `abi.encode` reads the bounds from here to pick the
+    /// static flat layout instead of the dynamic offset+length wrapper.
+    pub(crate) param_fixed_dims: HashMap<usize, Vec<usize>>,
+    pub(crate) local_fixed_dims: HashMap<usize, Vec<usize>>,
     pub(crate) dynamic_memory_params: std::collections::HashSet<usize>,
     /// A selector alone does not identify the return type. Keep the
     /// declared interface for bytes4 locals initialized by T.f.selector.
@@ -376,6 +382,8 @@ impl<'a> LoweringContext<'a> {
             call_data_locals: HashMap::new(),
             literal_payloads: HashMap::new(),
             fixed_memory_lengths: HashMap::new(),
+            param_fixed_dims: HashMap::new(),
+            local_fixed_dims: HashMap::new(),
             dynamic_memory_params: Default::default(),
             selector_owners: HashMap::new(),
             using_libraries: &[],

@@ -302,3 +302,72 @@ fn abi_encode_with_selector_lowers_to_selector_prefix_plus_encoded_args() {
         "expected abi.encodeWithSelector to concatenate selector and encoded args"
     );
 }
+
+/// solc encodes a fixed-size array as a STATIC ABI type: `abi.encode(uint256[2])`
+/// is the 64-byte concatenation of its two words, with no offset word and no
+/// length prefix. The same values in `uint256[]` encode as
+/// `offset || length || elements` (128 bytes). `ValueType::Array` collapses
+/// both shapes, so the compiler has to read the declared bounds — this pins
+/// both layouts at runtime to catch a regression in either.
+#[test]
+fn abi_encode_inlines_a_fixed_size_array_instead_of_prefixing_a_length() {
+    let source = r#"
+    pragma solidity ^0.8.20;
+
+    contract FixedArrEncode {
+        function encodeFixed() public pure returns (bytes memory) {
+            uint256[2] memory a;
+            a[0] = 1;
+            a[1] = 2;
+            return abi.encode(a);
+        }
+    }
+
+    contract DynamicArrEncode {
+        function encodeDynamic() public pure returns (bytes memory) {
+            uint256[] memory a = new uint256[](2);
+            a[0] = 1;
+            a[1] = 2;
+            return abi.encode(a);
+        }
+    }
+    "#;
+
+    let artifacts = compile_contracts(source, false, 2).expect("compilation failed");
+
+    let fixed = artifacts
+        .iter()
+        .find(|artifact| artifact.metadata.name == "FixedArrEncode")
+        .expect("FixedArrEncode artifact");
+    let fixed_result = crate::cli::tests::common::execute_bytecode(&fixed.bytecode);
+    assert!(
+        fixed_result.is_success(),
+        "encodeFixed() must succeed: {fixed_result:?}"
+    );
+    let mut expected_fixed = vec![0u8; 64];
+    expected_fixed[24..32].copy_from_slice(&1u64.to_be_bytes());
+    expected_fixed[56..64].copy_from_slice(&2u64.to_be_bytes());
+    assert_eq!(
+        fixed_result.return_data, expected_fixed,
+        "abi.encode(uint256[2]) must inline both words — no offset, no length"
+    );
+
+    let dynamic = artifacts
+        .iter()
+        .find(|artifact| artifact.metadata.name == "DynamicArrEncode")
+        .expect("DynamicArrEncode artifact");
+    let dynamic_result = crate::cli::tests::common::execute_bytecode(&dynamic.bytecode);
+    assert!(
+        dynamic_result.is_success(),
+        "encodeDynamic() must succeed: {dynamic_result:?}"
+    );
+    let mut expected_dynamic = vec![0u8; 128];
+    expected_dynamic[31] = 32; // head offset to the tail
+    expected_dynamic[63] = 2; // length word
+    expected_dynamic[88..96].copy_from_slice(&1u64.to_be_bytes());
+    expected_dynamic[120..128].copy_from_slice(&2u64.to_be_bytes());
+    assert_eq!(
+        dynamic_result.return_data, expected_dynamic,
+        "abi.encode(uint256[]) keeps the offset+length wrapper"
+    );
+}

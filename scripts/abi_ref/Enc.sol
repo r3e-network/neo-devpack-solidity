@@ -64,4 +64,28 @@ contract EncProbe {
     function encStructArrDyn(Dyn[] calldata a) external pure returns (bytes memory) {
         return abi.encode(a);
     }
+    /// A fixed-size array is a STATIC ABI type: solc inlines one word per
+    /// element with no offset and no length prefix. `uint256[]` above is the
+    /// contrast — same value, different layout.
+    function encFixed2(uint256[2] memory a) external pure returns (bytes memory) {
+        return abi.encode(a);
+    }
+    function encFixedNested(uint256[2][3] memory a) external pure returns (bytes memory) {
+        return abi.encode(a);
+    }
+    /// A static argument never takes a head offset, so the fixed array stays
+    /// inline while the `bytes` argument keeps its offset+tail.
+    function encFixedAndDynamic(uint256[2] memory a, bytes memory b) external pure returns (bytes memory) {
+        return abi.encode(a, b);
+    }
+    function encFixedAndStatic(uint256[2] memory a, uint256 x) external pure returns (bytes memory) {
+        return abi.encode(a, x);
+    }
+    /// The bounds must come from the local's declaration, not a parameter.
+    function encFixedLocal() external pure returns (bytes memory) {
+        uint256[2] memory a;
+        a[0] = 1;
+        a[1] = 2;
+        return abi.encode(a);
+    }
 }

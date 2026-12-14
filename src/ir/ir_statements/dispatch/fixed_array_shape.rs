@@ -113,3 +113,104 @@ pub(crate) fn is_static_32_byte_leaf_type(ty: &str) -> bool {
         }
     }
 }
+
+/// Read the declared dimensions of a fixed-size array from a variable
+/// declaration's type, outermost dimension first — the AST counterpart of
+/// [`parse_nested_fixed_array_shape`], for locals whose declared type is only
+/// available as a `solang_parser` expression (`uint256[2][3] memory a`).
+///
+/// Solidity source order nests right-to-left, so `uint256[2][3]` is an array
+/// of 3 arrays of 2: walking from the outermost `ArraySubscript` inwards
+/// yields `vec![3, 2]`. Any dimension without a literal bound (`T[]`) or a
+/// non-literal bound makes this `None`, because the value's size is then not
+/// known at compile time.
+pub(crate) fn declared_fixed_array_dims(ty: &Expression) -> Option<Vec<usize>> {
+    let mut dims_outer_first: Vec<usize> = Vec::new();
+    let mut current = ty;
+    while let Expression::ArraySubscript(_, inner, Some(length)) = current {
+        let Expression::NumberLiteral(_, literal, _, _) = length.as_ref() else {
+            return None;
+        };
+        let dim: usize = literal.parse().ok()?;
+        if dim == 0 {
+            return None;
+        }
+        dims_outer_first.push(dim);
+        current = inner.as_ref();
+    }
+
+    if dims_outer_first.is_empty() {
+        return None;
+    }
+    Some(dims_outer_first)
+}
+
+/// Cap on the number of 32-byte words a flat fixed-array encoding may unroll.
+/// A pathological type such as `uint256[1000000000][1000000000]` must not
+/// make the compiler emit billions of instructions; real contracts stay far
+/// below this.
+const MAX_FIXED_ARRAY_LEAVES: usize = 65_536;
+
+/// Emit the EVM-canonical encoding of a fixed-size array whose value is on the
+/// top of the stack: one 32-byte word per leaf, row-major, with **no** offset
+/// word and **no** length prefix.
+///
+/// solc encodes a fixed-size array as a STATIC type, so `abi.encode(uint256[2])`
+/// is the 64-byte concatenation of its elements while `abi.encode(uint256[])`
+/// is `offset || length || elements`. `ValueType::Array` collapses both shapes,
+/// so callers resolve the bounds (`parse_nested_fixed_array_shape` /
+/// [`declared_fixed_array_dims`]) and pass them here.
+///
+/// Returns the number of words left on the stack, or `None` when the shape is
+/// unencodable (empty, above the leaf cap, or a leaf that is not a static ABI
+/// type) — in which case the caller must roll its own emission back.
+pub(crate) fn emit_abi_fixed_array_flat_slots(
+    dims: &[usize],
+    leaf_type: &ValueType,
+    ctx: &mut LoweringContext,
+    instructions: &mut Vec<Instruction>,
+) -> Option<usize> {
+    let total_leaves: usize = dims
+        .iter()
+        .try_fold(1usize, |acc, dim| acc.checked_mul(*dim))
+        .filter(|total| *total > 0 && *total <= MAX_FIXED_ARRAY_LEAVES)?;
+    if dims.is_empty() || !is_static_abi_type_value(leaf_type) {
+        return None;
+    }
+
+    // Stash the array so every leaf traversal can start from the same base.
+    let tmp_id = ctx.next_label();
+    let array_local = ctx.allocate_local(format!("__flat_fixed_arr_{tmp_id}"), None);
+    instructions.push(Instruction::StoreLocal(array_local));
+
+    let mut coordinate = vec![0usize; dims.len()];
+    loop {
+        instructions.push(Instruction::LoadLocal(array_local));
+        for &index in &coordinate {
+            instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+                BigInt::from(index as u64),
+            )));
+            instructions.push(Instruction::ArrayGet);
+        }
+        emit_expr_static_abi_slot_for_value_type(leaf_type, ctx, instructions)?;
+
+        // Advance to the next leaf, incrementing the innermost dimension
+        // first and carrying into the outer ones until all are exhausted.
+        let mut cursor = dims.len();
+        let mut done = true;
+        while cursor > 0 {
+            cursor -= 1;
+            coordinate[cursor] += 1;
+            if coordinate[cursor] < dims[cursor] {
+                done = false;
+                break;
+            }
+            coordinate[cursor] = 0;
+        }
+        if done {
+            break;
+        }
+    }
+
+    Some(total_leaves)
+}

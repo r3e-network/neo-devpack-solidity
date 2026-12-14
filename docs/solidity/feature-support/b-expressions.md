@@ -23,7 +23,7 @@ description: "B. Expressions from Solidity Feature Support."
 | `type(X).min` / `type(X).max`                 |   ✅   | Supported for integer types.                                                                             |
 | `type(T).name`                                |   ✅   | Compile-time string constant.                                                                            |
 | `type(I).interfaceId`                         |   ✅   | Computed from selector XOR of interface methods.                                                         |
-| `abi.encode(...)`                             |   ✅   | Head+tail layout, byte-for-byte with solc; 18 layouts verified on Neo Express, dynamic payloads included.            |
+| `abi.encode(...)`                             |   ✅   | Head+tail layout, byte-for-byte with solc; 23 layouts verified on Neo Express, dynamic payloads and fixed-size arrays included.            |
 | `abi.encodePacked(...)`                       |   ⚠️   | Packed widths. Structs, arrays with a dynamic element and nested arrays are rejected at compile time.                |
 | `abi.encodeWithSignature(...)`                |   ⚠️   | Low-level call payloads rewrite to Neo contract calls; standalone use emits `selector \|\| abi.encode(args)`.          |
 | `abi.encodeWithSelector(...)`                 |   ⚠️   | Low-level call payloads rewrite to Neo contract calls; standalone use emits `selector \|\| abi.encode(args)`.          |
@@ -39,7 +39,7 @@ description: "B. Expressions from Solidity Feature Support."
 
 **Tuple destructuring** — Standard patterns like `(uint a, uint b) = getValues()` work. Deeply nested destructuring targets (e.g., destructuring into struct members or nested tuples in a single statement) may require the compiler to introduce intermediate locals.
 
-**`abi.encode` / `abi.encodePacked` / `abi.encodeWithSignature` / `abi.encodeWithSelector`** — When used as arguments to `address.call()` or `address.staticcall()`, the compiler rewrites them into Neo contract-call lowering. Standalone, `abi.encode` now emits the EVM head+tail layout byte for byte, so dynamic payloads such as `bytes`, `string`, arrays and structs round-trip against solc. `encodeWithSignature` / `encodeWithSelector` emit `selector || abi.encode(args)` and reject a tuple literal argument the way solc does. `abi.encodePacked` keeps its declared widths and rejects the types solc rejects in packed mode, rather than emitting garbage.
+**`abi.encode` / `abi.encodePacked` / `abi.encodeWithSignature` / `abi.encodeWithSelector`** — When used as arguments to `address.call()` or `address.staticcall()`, the compiler rewrites them into Neo contract-call lowering. Standalone, `abi.encode` now emits the EVM head+tail layout byte for byte, so dynamic payloads such as `bytes`, `string`, arrays and structs round-trip against solc. A fixed-size array argument is the static type solc treats it as — inline words, no offset or length — resolved from the declared type of the parameter or local (`uint256[2]`, `uint256[2][3]`), while a struct field declared `T[N]` still takes the dynamic tail. `encodeWithSignature` / `encodeWithSelector` emit `selector || abi.encode(args)` and reject a tuple literal argument the way solc does. `abi.encodePacked` keeps its declared widths and rejects the types solc rejects in packed mode, rather than emitting garbage.
 
 ```solidity
 // ✅ Works — encoding for cross-contract call

@@ -89,6 +89,19 @@ impl<'a> LoweringContext<'a> {
             .and_then(|stack| stack.last().copied())
     }
 
+    /// Declared fixed-size array bounds for a local or parameter, outermost
+    /// dimension first. `None` for dynamic arrays, scalars and unknown names.
+    ///
+    /// A local shadows a parameter of the same name, so a local hit answers on
+    /// its own — only the parameter table is consulted when no local matches.
+    pub(crate) fn fixed_array_dims_for_name(&self, name: &str) -> Option<&[usize]> {
+        if let Some(slot) = self.resolve_local(name) {
+            return self.local_fixed_dims.get(&slot).map(Vec::as_slice);
+        }
+        let index = *self.param_index_map.get(name)?;
+        self.param_fixed_dims.get(&index).map(Vec::as_slice)
+    }
+
     pub(crate) fn ensure_local(&mut self, name: &str) -> usize {
         if let Some(index) = self.resolve_local(name) {
             index

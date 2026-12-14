@@ -48,6 +48,12 @@ const enc = (type, v) => {
   if (type === "bytes") return { tail: Buffer.concat([word(v.length), pad32(v)]) };
   if (type === "string") return { tail: Buffer.concat([word(v.length), pad32(Buffer.from(v, "utf8"))]) };
   if (type === "uint256[]") return { tail: Buffer.concat([word(v.length), ...v.map(word)]) };
+  // A fixed-size array is a static type: its slots are INLINE in the head, with
+  // no offset word and no length prefix.
+  if (type === "uint256[2]") return { inline: Buffer.concat(v.map(word)) };
+  if (type === "uint256[2][3]") {
+    return { inline: Buffer.concat(v.flat().map(word)) };
+  }
   if (type === "bytes[]" || type === "string[]") {
     const n = v.length;
     let off = 32 * n; const offs = [];
@@ -115,6 +121,11 @@ const CASES = [
   ["encTwoDynamic",   [["bytes", Buffer.from("ab")], ["string", Buffer.from("cde")]]],
   ["encDynAndStatic", [["bytes", Buffer.from("ab")], ["uint256", 9]]],
   ["encStructArrDyn", [["tuple[]", [dyn, dyn]]]],
+  ["encFixed2",       [["uint256[2]", [1, 2]]]],
+  ["encFixedNested",  [["uint256[2][3]", [[1, 2], [3, 4], [5, 6]]]]],
+  ["encFixedAndDynamic", [["uint256[2]", [1, 2]], ["bytes", Buffer.from("hi")]]],
+  ["encFixedAndStatic",  [["uint256[2]", [1, 2]], ["uint256", 9]]],
+  ["encFixedLocal",   []],
 ];
 
 (async () => {

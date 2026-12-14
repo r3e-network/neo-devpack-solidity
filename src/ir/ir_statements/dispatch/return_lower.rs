@@ -499,81 +499,31 @@ pub(crate) fn wrap_external_single_array_return_value(
             if let Some(first_ty) = ret_ty_strings.first() {
                 if let Some(dims) = parse_nested_fixed_array_shape(first_ty) {
                     if let Some(leaf_type) = array_leaf_static_value_type(first_ret_type) {
-                        // Cap the unrolled instruction count so a
-                        // pathological return type like
-                        // `uint[1000000000][1000000000] memory`
-                        // (from a malicious source) doesn't OOM /
-                        // time-out the compiler emitting billions
-                        // of `LoadLocal`/`ArrayGet` pairs.
-                        // Real contract returns top out at a few
-                        // hundred leaves; 65_536 is a generous
-                        // cap well above any legitimate use.
-                        const MAX_FIXED_ARRAY_LEAVES: usize = 65_536;
-                        let total_leaves: usize = dims
-                            .iter()
-                            .try_fold(1usize, |acc, d| acc.checked_mul(*d))
-                            .filter(|n| *n <= MAX_FIXED_ARRAY_LEAVES)
-                            .unwrap_or(0);
-                        if total_leaves > 0 {
-                            // Stash the outer array in a temp local
-                            // so each per-leaf traversal can start
-                            // from the same base.
-                            let tmp_id = ctx.next_label();
-                            let array_local =
-                                ctx.allocate_local(format!("__flat_ret_arr_{tmp_id}"), None);
-                            instructions.push(Instruction::StoreLocal(array_local));
-
-                            // Enumerate every leaf coordinate in
-                            // row-major (outer-most first) order so
-                            // the flat output matches the Solidity
-                            // static encoding layout.
-                            let mut coord = vec![0usize; dims.len()];
-                            loop {
-                                // Walk from the stashed array down
-                                // through each dimension: load
-                                // array, PushLiteral(i_k), ArrayGet
-                                // for k in 0..dims.len().
-                                instructions.push(Instruction::LoadLocal(array_local));
-                                for &idx in &coord {
-                                    instructions.push(Instruction::PushLiteral(
-                                        LiteralValue::Integer(BigInt::from(idx as u64)),
-                                    ));
-                                    instructions.push(Instruction::ArrayGet);
-                                }
-                                if !emit_static_abi_slot_for_value_type(
-                                    &leaf_type,
-                                    ctx,
-                                    instructions,
-                                ) {
-                                    ctx.record_error("failed to encode fixed-array return leaf");
-                                    return false;
-                                }
-
-                                // Advance to the next coordinate
-                                // (least-significant dim increments
-                                // first, with carry into outer
-                                // dims) until all coords exhausted.
-                                let mut i = dims.len();
-                                let mut done = true;
-                                while i > 0 {
-                                    i -= 1;
-                                    coord[i] += 1;
-                                    if coord[i] < dims[i] {
-                                        done = false;
-                                        break;
-                                    }
-                                    coord[i] = 0;
-                                }
-                                if done {
-                                    break;
-                                }
+                        // Same flat emitter `abi.encode` uses for a fixed-size
+                        // argument: one 32-byte word per leaf, row-major, with
+                        // no offset and no length prefix. The helper caps the
+                        // unrolled leaf count so a pathological return type
+                        // like `uint[1000000000][1000000000] memory` cannot
+                        // make the compiler emit billions of instructions.
+                        let pre_len = instructions.len();
+                        match emit_abi_fixed_array_flat_slots(
+                            &dims,
+                            &leaf_type,
+                            ctx,
+                            instructions,
+                        ) {
+                            Some(words) => {
+                                instructions.push(Instruction::CallBuiltin {
+                                    builtin: BuiltinCall::BytesConcat,
+                                    arg_count: words,
+                                });
+                                return true;
                             }
-
-                            instructions.push(Instruction::CallBuiltin {
-                                builtin: BuiltinCall::BytesConcat,
-                                arg_count: total_leaves,
-                            });
-                            return true;
+                            None => {
+                                instructions.truncate(pre_len);
+                                ctx.record_error("failed to encode fixed-array return leaf");
+                                return false;
+                            }
                         }
                     }
                 }

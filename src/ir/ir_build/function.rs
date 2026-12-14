@@ -106,6 +106,12 @@ impl Function {
             if param.ty.ends_with("[]") && param.storage.as_deref() == Some("memory") {
                 ctx.dynamic_memory_params.insert(index);
             }
+            // `ValueType::Array` collapses `T[N]` and `T[]`; keep the declared
+            // bounds so `abi.encode(arr)` can emit the static flat layout that
+            // solc produces instead of the dynamic offset+length wrapper.
+            if let Some(dims) = parse_nested_fixed_array_shape(&param.ty) {
+                ctx.param_fixed_dims.insert(index, dims);
+            }
             let ty = param.ty.rsplit('.').next().unwrap_or(&param.ty);
             if ctx.is_address_owner(ty) {
                 ctx.param_address_owners.insert(index, ty.to_string());

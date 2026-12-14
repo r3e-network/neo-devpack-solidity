@@ -105,6 +105,13 @@ CASES = {
     "encTwoDynamic": [byte_array_arg(b"ab"), byte_array_arg(b"cde")],
     "encDynAndStatic": [byte_array_arg(b"ab"), integer_arg(9)],
     "encStructArrDyn": [struct_array_arg([dyn_arg(1, b"abc"), dyn_arg(1, b"abc")])],
+    # Fixed-size arrays are STATIC ABI types: inline words, no offset, no
+    # length prefix. `encArr` is the dynamic contrast for the same values.
+    "encFixed2": [array_arg([1, 2])],
+    "encFixedNested": [{"type": "Array", "value": [array_arg([1, 2]), array_arg([3, 4]), array_arg([5, 6])]}],
+    "encFixedAndDynamic": [array_arg([1, 2]), byte_array_arg(b"hi")],
+    "encFixedAndStatic": [array_arg([1, 2]), integer_arg(9)],
+    "encFixedLocal": [],
 }
 
 

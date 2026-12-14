@@ -125,13 +125,33 @@ pub(crate) fn lower_abi_encode_args_direct_impl(
         return Some(true);
     }
 
-    if let Some(result) = lower_abi_encode_head_tail_direct(args, ctx, instructions) {
+    let arg_dims: Vec<Option<Vec<usize>>> = args
+        .iter()
+        .map(|arg| abi_fixed_array_dims(arg, ctx))
+        .collect();
+
+    if let Some(result) =
+        lower_abi_encode_head_tail_direct(args, ctx, instructions, &arg_dims)
+    {
         return Some(result);
     }
 
     let pre_len = instructions.len();
     let mut slot_count = 0usize;
-    for arg in args {
+    for (arg, dims) in args.iter().zip(arg_dims.iter()) {
+        // A declared fixed-size array is a STATIC ABI type: solc inlines one
+        // word per leaf with no offset and no length prefix. `ValueType` alone
+        // cannot tell it from `T[]`, so the bounds resolved above decide.
+        if let Some(dims) = dims {
+            match lower_abi_fixed_array_flat(arg, dims, ctx, instructions) {
+                Some(slots) => slot_count += slots,
+                None => {
+                    instructions.truncate(pre_len);
+                    return None;
+                }
+            }
+            continue;
+        }
         match lower_static_abi_slots_for_expr(arg, ctx, instructions, flatten_struct_params) {
             Some(slots) => slot_count += slots,
             None => {
@@ -153,22 +173,85 @@ pub(crate) fn lower_abi_encode_args_direct_impl(
     Some(true)
 }
 
+/// Declared `T[N]` / `T[N][M]` bounds of an argument, outermost dimension
+/// first. Only a bare variable reference can be resolved: the bounds live in
+/// the declared type of the parameter or local (`ValueType` collapses fixed
+/// and dynamic arrays), not in the value's inferred type. Anything else — a
+/// call result, a member access, a literal — keeps the dynamic lowering.
+pub(crate) fn abi_fixed_array_dims(
+    expr: &Expression,
+    ctx: &LoweringContext,
+) -> Option<Vec<usize>> {
+    let mut current = expr;
+    while let Expression::Parenthesis(_, inner) = current {
+        current = inner.as_ref();
+    }
+    let Expression::Variable(identifier) = current else {
+        return None;
+    };
+    ctx.fixed_array_dims_for_name(&identifier.name)
+        .map(<[usize]>::to_vec)
+}
+
+/// Lower one argument whose declared type is a fixed-size array and emit its
+/// EVM-canonical flat words (no offset, no length). Returns the word count.
+fn lower_abi_fixed_array_flat(
+    arg: &Expression,
+    dims: &[usize],
+    ctx: &mut LoweringContext,
+    instructions: &mut Vec<Instruction>,
+) -> Option<usize> {
+    let pre_len = instructions.len();
+    let value_type = infer_type_from_expression(arg, ctx)?;
+    let leaf_type = array_leaf_static_value_type(&value_type)?;
+    if !lower_expression(arg, ctx, instructions) {
+        instructions.truncate(pre_len);
+        return None;
+    }
+    materialize_calldata(&value_type, ctx, instructions);
+    match emit_abi_fixed_array_flat_slots(dims, &leaf_type, ctx, instructions) {
+        Some(words) => Some(words),
+        None => {
+            instructions.truncate(pre_len);
+            None
+        }
+    }
+}
+
 pub(crate) fn lower_abi_encode_head_tail_direct(
     args: &[&Expression],
     ctx: &mut LoweringContext,
     instructions: &mut Vec<Instruction>,
+    arg_dims: &[Option<Vec<usize>>],
 ) -> Option<bool> {
     let arg_types: Vec<ValueType> = args
         .iter()
         .map(|arg| infer_type_from_expression(arg, ctx))
         .collect::<Option<Vec<_>>>()?;
 
-    if !arg_types.iter().any(abi_value_type_is_dynamic) {
+    // A declared fixed-size array is a static ABI type even though
+    // `ValueType::Array` is classified as dynamic, so it takes inline head
+    // slots and never an offset word.
+    let is_dynamic: Vec<bool> = arg_types
+        .iter()
+        .zip(arg_dims.iter())
+        .map(|(value_type, dims)| dims.is_none() && abi_value_type_is_dynamic(value_type))
+        .collect();
+
+    if !is_dynamic.iter().any(|dynamic| *dynamic) {
         return None;
     }
 
     let mut head_slot_count = 0usize;
-    for value_type in &arg_types {
+    for (value_type, dims) in arg_types.iter().zip(arg_dims.iter()) {
+        if let Some(dims) = dims {
+            let leaf = array_leaf_static_value_type(value_type)?;
+            head_slot_count += dims
+                .iter()
+                .try_fold(1usize, |acc, dim| acc.checked_mul(*dim))?
+                * abi_static_slot_count(&leaf)?;
+            continue;
+        }
         if abi_value_type_is_dynamic(value_type) {
             if !abi_dynamic_value_type_is_supported(value_type) {
                 return None;
@@ -179,6 +262,7 @@ pub(crate) fn lower_abi_encode_head_tail_direct(
         }
     }
 
+    let entry_len = instructions.len();
     let pre_len = instructions.len();
     let mut value_locals = Vec::with_capacity(args.len());
     for (index, (arg, value_type)) in args.iter().zip(arg_types.iter()).enumerate() {
@@ -196,13 +280,22 @@ pub(crate) fn lower_abi_encode_head_tail_direct(
         value_locals.push(local);
     }
 
-    emit_abi_tuple_locals(
+    match emit_abi_tuple_locals_with_dims(
         &value_locals,
         &arg_types,
+        arg_dims,
         head_slot_count,
         ctx,
         instructions,
-    )
+    ) {
+        Some(result) => Some(result),
+        // Declining here must not leave the evaluated arguments behind: the
+        // caller would then lower the same arguments again on top of them.
+        None => {
+            instructions.truncate(entry_len);
+            None
+        }
+    }
 }
 
 /// Encode previously evaluated arguments so a saved call frame can serve
@@ -210,6 +303,28 @@ pub(crate) fn lower_abi_encode_head_tail_direct(
 pub(crate) fn emit_abi_tuple_locals(
     value_locals: &[usize],
     arg_types: &[ValueType],
+    head_slot_count: usize,
+    ctx: &mut LoweringContext,
+    instructions: &mut Vec<Instruction>,
+) -> Option<bool> {
+    let no_dims = vec![None; value_locals.len()];
+    emit_abi_tuple_locals_with_dims(
+        value_locals,
+        arg_types,
+        &no_dims,
+        head_slot_count,
+        ctx,
+        instructions,
+    )
+}
+
+/// [`emit_abi_tuple_locals`] with declared fixed-size array bounds per
+/// argument. A bound present at index `i` turns argument `i` into a static
+/// inline run of words instead of a dynamic tail.
+pub(crate) fn emit_abi_tuple_locals_with_dims(
+    value_locals: &[usize],
+    arg_types: &[ValueType],
+    arg_dims: &[Option<Vec<usize>>],
     head_slot_count: usize,
     ctx: &mut LoweringContext,
     instructions: &mut Vec<Instruction>,
@@ -224,14 +339,30 @@ pub(crate) fn emit_abi_tuple_locals(
     let mut tail_locals = Vec::new();
     let mut part_count = 0usize;
 
-    for (local, value_type) in value_locals.iter().zip(arg_types.iter()) {
+    for (index, (local, value_type)) in value_locals.iter().zip(arg_types.iter()).enumerate() {
+        if let Some(dims) = arg_dims.get(index).and_then(Option::as_ref) {
+            let Some(leaf) = array_leaf_static_value_type(value_type) else {
+                instructions.truncate(pre_len);
+                return None;
+            };
+            instructions.push(Instruction::LoadLocal(*local));
+            let Some(words) = emit_abi_fixed_array_flat_slots(dims, &leaf, ctx, instructions) else {
+                instructions.truncate(pre_len);
+                return None;
+            };
+            part_count += words;
+            continue;
+        }
         if abi_value_type_is_dynamic(value_type) {
             instructions.push(Instruction::LoadLocal(offset_local));
             emit_abi_u256_slot(ctx, instructions);
             part_count += 1;
 
             instructions.push(Instruction::LoadLocal(*local));
-            emit_abi_dynamic_tail_for_value_type(value_type, 0, ctx, instructions)?;
+            if emit_abi_dynamic_tail_for_value_type(value_type, 0, ctx, instructions).is_none() {
+                instructions.truncate(pre_len);
+                return None;
+            }
             let tail_local = ctx.allocate_local("__abi_tail".to_string(), None);
             instructions.push(Instruction::StoreLocal(tail_local));
 
@@ -242,7 +373,12 @@ pub(crate) fn emit_abi_tuple_locals(
             instructions.push(Instruction::StoreLocal(offset_local));
             tail_locals.push(tail_local);
         } else {
-            let slots = emit_abi_static_slots_from_local(*local, value_type, ctx, instructions)?;
+            let Some(slots) =
+                emit_abi_static_slots_from_local(*local, value_type, ctx, instructions)
+            else {
+                instructions.truncate(pre_len);
+                return None;
+            };
             part_count += slots;
         }
     }

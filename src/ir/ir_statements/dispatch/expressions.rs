@@ -72,6 +72,12 @@ pub(crate) fn lower_variable_definition_statement(
                     }
                 }
             }
+            // The full declared shape, including every outer dimension, so a
+            // later `abi.encode(arr)` can emit the static flat layout solc
+            // produces rather than the dynamic offset+length wrapper.
+            if let Some(dims) = declared_fixed_array_dims(&decl.ty) {
+                ctx.local_fixed_dims.insert(slot, dims);
+            }
 
             if let Expression::Variable(id) | Expression::MemberAccess(_, _, id) = &decl.ty {
                 if ctx.is_address_owner(&id.name) {
