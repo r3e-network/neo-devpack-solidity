@@ -132,7 +132,38 @@ def check(compiler, work, run, xp):
     probe = chain.deploy(compiler, "NestedAbiProbe")
     display = bytes.fromhex(target.removeprefix("0x"))
 
+    def bytes_value(contract, operation):
+        stack = chain.read(contract, operation)
+        item = stack[0]
+        raw = item["value"]
+        if item["type"] in ("ByteString", "ByteArray"):
+            return base64.b64decode(raw)
+        return bytes.fromhex(raw.removeprefix("0x"))
+
+    def hash_value(contract, operation):
+        stack = chain.read(contract, operation)
+        item = stack[0]
+        raw = item["value"]
+        if item["type"] in ("ByteString", "ByteArray"):
+            return base64.b64decode(raw).hex()
+        return raw.lower().removeprefix("0x")
+
     rows = {}
+
+    # Baseline: what the callee records when it is called DIRECTLY, with no
+    # forwarding in between. Comparing against this avoids asserting a byte
+    # order of our own — the forwarded path must simply agree with a plain
+    # invocation of the same method.
+    chain.commit(target, "flat", [integer_arg(7), hash160_arg(target)])
+    direct_last_to = hash_value(target, "lastTo")
+    # A struct parameter travels as a single Neo Array, so the direct call
+    # passes one array argument, not two scalars.
+    chain.commit(
+        target,
+        "dynStruct",
+        [{"type": "Array", "value": [integer_arg(13), byte_array_arg(b"abcd")]}],
+    )
+    direct_blob = bytes_value(target, "lastBlob").hex()
 
     def record(layout, operation, args, expect_dispatch):
         """Run one layout and report what actually happened."""
@@ -144,8 +175,25 @@ def check(compiler, work, run, xp):
             returndata=size,
             calleeReached=after != before,
             expectedDispatch=expect_dispatch,
+            totalBefore=before,
+            totalAfter=after,
+            lastTo=hash_value(target, "lastTo"),
+            lastCount=chain.integer(target, "lastCount"),
+            lastBlob=bytes_value(target, "lastBlob").hex(),
         )
         return ok, size, after
+
+    def expect(layout, *, total, last_to=None, count=None, blob=None):
+        """A dispatch that reached the callee can still carry wrong data."""
+        row = rows[layout]
+        if row["totalAfter"] != total:
+            raise ValueError(f"{layout}: total is {row['totalAfter']}, expected {total}")
+        if last_to is not None and row["lastTo"] != last_to:
+            raise ValueError(f"{layout}: lastTo is {row['lastTo']}, expected {last_to}")
+        if count is not None and row["lastCount"] != count:
+            raise ValueError(f"{layout}: lastCount is {row['lastCount']}, expected {count}")
+        if blob is not None and row["lastBlob"] != blob:
+            raise ValueError(f"{layout}: lastBlob is {row['lastBlob']}, expected {blob}")
 
     # 1. The flat baseline must dispatch: it is the shape already pinned by
     #    scripts/check_yul_payload_call.py.
@@ -156,6 +204,7 @@ def check(compiler, work, run, xp):
     )
     if not ok or size != 32 or after != 7:
         raise ValueError(f"the flat baseline did not dispatch: {rows['flat']}")
+    expect("flat", total=7, last_to=direct_last_to)
 
     # 2. A single static struct. `forwarded_type` builds a flat Struct for a
     #    static tuple, so this is the shape that should already work.
@@ -164,6 +213,7 @@ def check(compiler, work, run, xp):
         [hash160_arg(target), integer_arg(11), hash160_arg(target)],
         expect_dispatch=True,
     )
+    expect("staticStruct", total=11, last_to=direct_last_to)
 
     # 3. A struct nested inside a struct: the head is a flat run of words, so
     #    decoding it needs recursion the current type mapper refuses.
@@ -172,6 +222,7 @@ def check(compiler, work, run, xp):
         [hash160_arg(target), integer_arg(3), hash160_arg(target), integer_arg(5)],
         expect_dispatch=True,
     )
+    expect("nestedStruct", total=8, last_to=direct_last_to)
 
     # 4. A struct with a dynamic member: head holds an offset, tail holds bytes.
     ok, size, after = record(
@@ -179,6 +230,7 @@ def check(compiler, work, run, xp):
         [hash160_arg(target), integer_arg(13), byte_array_arg(b"abcd")],
         expect_dispatch=True,
     )
+    expect("dynStruct", total=13, blob=direct_blob)
 
     # 5. `uint256[]`: a length word followed by element words.
     ok, size, after = record(
@@ -186,6 +238,8 @@ def check(compiler, work, run, xp):
         [hash160_arg(target), array_arg([1, 2, 3])],
         expect_dispatch=True,
     )
+    # `arr` accumulates onto whatever `total` held before the call.
+    expect("array", total=rows["array"]["totalBefore"] + 6, count=3)
 
     # 6. An array of static structs.
     ok, size, after = record(
@@ -193,6 +247,7 @@ def check(compiler, work, run, xp):
         [hash160_arg(target), struct_array_arg([4, 5], display)],
         expect_dispatch=True,
     )
+    expect("structArray", total=rows["structArray"]["totalBefore"] + 9, count=2)
 
     # 7. `bytes[]`: a length word, element offsets and element data.
     ok, size, after = record(
@@ -200,6 +255,7 @@ def check(compiler, work, run, xp):
         [hash160_arg(target), bytes_array_arg([b"ab", b"cde"])],
         expect_dispatch=True,
     )
+    expect("bytesArray", total=rows["bytesArray"]["totalBefore"] + 5, count=2)
 
     return dict(
         probe="NestedAbiProbe",

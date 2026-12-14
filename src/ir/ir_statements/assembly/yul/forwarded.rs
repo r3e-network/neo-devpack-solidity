@@ -252,17 +252,18 @@ pub(super) fn forward(
 }
 
 pub(super) fn supported(decl: &ExternalMethod) -> bool {
-    decl.inputs.iter().all(|s| forwarded_type(s).is_some())
-        && decl.output.as_ref().is_none_or(|ty| {
-            matches!(
-                ValueType::from_neotype(ty),
-                ValueType::Boolean
-                    | ValueType::Integer { .. }
-                    | ValueType::Address
-                    | ValueType::ByteArray { .. }
-                    | ValueType::String
-            )
-        })
+    decl.inputs.iter().all(|s| {
+        super::forwarded_frame::frame_type(s).is_some_and(|ty| super::forwarded_frame::decodable(&ty))
+    }) && decl.output.as_ref().is_none_or(|ty| {
+        matches!(
+            ValueType::from_neotype(ty),
+            ValueType::Boolean
+                | ValueType::Integer { .. }
+                | ValueType::Address
+                | ValueType::ByteArray { .. }
+                | ValueType::String
+        )
+    })
 }
 
 pub(super) fn dispatch(
@@ -309,138 +310,16 @@ pub(super) fn dispatch(
         let types = method
             .inputs
             .iter()
-            .map(|s| forwarded_type(s))
+            .map(|s| super::forwarded_frame::frame_type(s))
             .collect::<Option<Vec<_>>>()?;
-        // ABI stores the fields of static tuples inline. Validate the flat
-        // head first, then build one Neo array per tuple before packing args.
-        let mut words = Vec::new();
-        let mut pack_at = Vec::new();
-        for ty in types {
-            if let ValueType::Struct { fields, .. } = ty {
-                pack_at.push(Some(fields.len()));
-                pack_at.resize(words.len() + fields.len(), None);
-                words.extend(fields.into_iter().map(|f| f.ty));
-            } else {
-                words.push(ty);
-                pack_at.push(None);
-            }
-        }
-        let types = words;
-        let slots = super::forwarded_dynamic::decode(&data, &types, failed, ctx, out);
-        // Validate every word before pushing any arguments. A rejected
-        // frame must leave no partially decoded values on the stack.
-        for (i, ty) in types.iter().enumerate() {
-            let start = 4 + i * 32;
-            let (pos, pad) = match *ty {
-                ValueType::Address => (start, 12),
-                ValueType::Integer { signed: true, bits } if bits < 256 => {
-                    // A signed ABI word has a prefix of all zeroes or all
-                    // ones matching the first significant byte's sign bit.
-                    let pad = 32 - bits as usize / 8;
-                    out.extend([
-                        data.clone(),
-                        int(start),
-                        int(pad),
-                        Substr,
-                        Convert {
-                            target: ConvertTarget::Integer,
-                        },
-                        int(0),
-                        data.clone(),
-                        int(start + pad),
-                        Instruction::ArrayGet,
-                        int(7),
-                        BinaryOp(BinaryOperator::Shr),
-                        BinaryOp(BinaryOperator::Sub),
-                        BinaryOp(BinaryOperator::Eq),
-                        JumpIf { target: failed },
-                    ]);
-                    continue;
-                }
-                ValueType::Boolean => {
-                    out.extend([
-                        data.clone(),
-                        int(start + 31),
-                        Instruction::ArrayGet,
-                        int(2),
-                        BinaryOp(BinaryOperator::Lt),
-                        JumpIf { target: failed },
-                    ]);
-                    (start, 31)
-                }
-                ValueType::ByteArray { fixed_len: Some(n) } => {
-                    (start + n as usize, 32 - n as usize)
-                }
-                ValueType::Integer {
-                    signed: false,
-                    bits,
-                } => (start, 32 - bits as usize / 8),
-                _ => continue,
-            };
-            if pad > 0 {
-                out.extend([
-                    data.clone(),
-                    int(pos),
-                    int(pad),
-                    Substr,
-                    Convert {
-                        target: ConvertTarget::Integer,
-                    },
-                    Instruction::LogicalNot,
-                    JumpIf { target: failed },
-                ]);
-            }
-        }
-        for (i, ty) in types.into_iter().enumerate().rev() {
-            if let Some(slot) = slots[i] {
-                out.push(LoadLocal(slot));
-                continue;
-            }
-            let start = 4 + i * 32;
-            if let ValueType::ByteArray { fixed_len: Some(n) } = ty {
-                out.extend([
-                    data.clone(),
-                    int(start),
-                    int(n as usize),
-                    Substr,
-                    Convert {
-                        target: ConvertTarget::ByteArray,
-                    },
-                ]);
-            } else if ty == ValueType::Boolean {
-                // A Neo Buffer is truthy even if it holds only zero bytes.
-                // The final byte of a validated bool is exactly 0 or 1.
-                out.extend([
-                    data.clone(),
-                    int(start + 31),
-                    Instruction::ArrayGet,
-                    Convert {
-                        target: ConvertTarget::Boolean,
-                    },
-                ]);
-            } else {
-                let padding = if ty == ValueType::Address { 12 } else { 0 };
-                out.extend([
-                    data.clone(),
-                    int(start + padding),
-                    int(32 - padding),
-                    Substr,
-                    Convert {
-                        target: ConvertTarget::Buffer,
-                    },
-                    Dup,
-                    Instruction::ReverseItems,
-                    Convert {
-                        target: match ty {
-                            ValueType::Address => ConvertTarget::ByteArray,
-                            _ => ConvertTarget::Integer,
-                        },
-                    },
-                ]);
-            }
-            if let Some(n) = pack_at[i] {
-                out.extend([int(n), Pack]);
-            }
+        // Validate the whole frame - head, nested regions and every tail -
+        // before any argument reaches the stack, so a rejected frame leaves
+        // the caller's stack balanced.
+        let args = super::forwarded_frame::decode_params(&data, &types, failed, ctx, out);
+        // `System.Contract.Call` takes one argument array, and `PACK` builds
+        // index 0 from the TOP of the stack, so push the arguments last-first.
+        for slot in args.iter().rev() {
+            out.push(LoadLocal(*slot));
         }
         out.extend([int(method.inputs.len()), Pack]);
         invoke(&frame, &method, state, ctx, out)?;
