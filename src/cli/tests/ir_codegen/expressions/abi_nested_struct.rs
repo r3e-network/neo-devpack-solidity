@@ -242,3 +242,79 @@ fn abi_encode_call_flattens_a_static_struct_inside_a_dynamic_struct() {
         "a static member of a dynamic struct must flatten inline in the head"
     );
 }
+
+/// `abi.encodePacked` used to compile these with no diagnostic at all and emit
+/// instruction bytes (or zero-filled words) at runtime. solc rejects every one
+/// of them with "Type not supported in packed mode", so the compiler must
+/// reject them too rather than silently produce a wrong payload.
+#[test]
+fn abi_encode_packed_rejects_types_solc_rejects() {
+    let cases: [(&str, &str); 6] = [
+        ("struct", "struct S { uint256 a; } contract C { function e() public pure returns (bytes memory) { return abi.encodePacked(S(1)); } }"),
+        ("nested struct", "struct I { uint256 a; } struct O { I i; uint256 c; } contract C { function e() public pure returns (bytes memory) { return abi.encodePacked(O(I(1), 2)); } }"),
+        ("bytes[]", "contract C { function e() public pure returns (bytes memory) { bytes[] memory x = new bytes[](2); return abi.encodePacked(x); } }"),
+        ("string[]", "contract C { function e() public pure returns (bytes memory) { string[] memory x = new string[](2); return abi.encodePacked(x); } }"),
+        ("struct[]", "struct S { uint256 a; } contract C { function e() public pure returns (bytes memory) { S[] memory x = new S[](2); return abi.encodePacked(x); } }"),
+        ("nested array", "contract C { function e() public pure returns (bytes memory) { uint256[][] memory x = new uint256[][](2); return abi.encodePacked(x); } }"),
+    ];
+
+    for (name, body) in cases {
+        let source = format!("pragma solidity ^0.8.20; {body}");
+        let err = compile_contracts(&source, false, 2)
+            .err()
+            .unwrap_or_else(|| panic!("{name} should be rejected, but compiled"));
+        let text = format!("{err:?}");
+        assert!(
+            text.contains("not supported in packed mode"),
+            "{name} should report the packed-mode rejection, got: {text}"
+        );
+    }
+}
+
+/// The rejection must not over-reach. Array elements are padded to 32-byte ABI
+/// slots even in packed mode (solc emits 64 bytes for a two-element `uint8[]`),
+/// while a top-level scalar keeps its declared width — `address` is 20 bytes.
+#[test]
+fn abi_encode_packed_still_encodes_accepted_shapes() {
+    let cases: [(&str, &str, Vec<u8>); 4] = [
+        (
+            "uint256[]",
+            "uint256[] memory x = new uint256[](2); x[0]=1; x[1]=2; return abi.encodePacked(x);",
+            {
+                let mut e = uint_word(1).to_vec();
+                e.extend_from_slice(&uint_word(2));
+                e
+            },
+        ),
+        (
+            "uint8[]",
+            "uint8[] memory x = new uint8[](2); x[0]=1; x[1]=2; return abi.encodePacked(x);",
+            {
+                let mut e = uint_word(1).to_vec();
+                e.extend_from_slice(&uint_word(2));
+                e
+            },
+        ),
+        (
+            "address[]",
+            "address[] memory x = new address[](1); x[0]=address(0x1111111111111111111111111111111111111111); return abi.encodePacked(x);",
+            address_word().to_vec(),
+        ),
+        (
+            "scalars",
+            "return abi.encodePacked(uint256(7), address(0x1111111111111111111111111111111111111111));",
+            {
+                let mut e = uint_word(7).to_vec();
+                e.extend_from_slice(&ADDRESS);
+                e
+            },
+        ),
+    ];
+
+    for (name, body, expected) in cases {
+        let source = format!(
+            "pragma solidity ^0.8.20; contract C {{ function e() public pure returns (bytes memory) {{ {body} }} }}"
+        );
+        assert_eq!(encode(&source), expected, "{name} must keep its solc encoding");
+    }
+}

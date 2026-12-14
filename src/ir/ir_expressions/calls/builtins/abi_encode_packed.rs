@@ -43,6 +43,17 @@ pub(crate) fn lower_packed_abi_bytes_for_expr(
     instructions: &mut Vec<Instruction>,
 ) -> Option<bool> {
     let value_type = infer_type_from_expression(expr, ctx)?;
+    // Packed mode has no offsets, so it can only concatenate types whose
+    // encoding is a plain fixed-width run. Reject the rest up front instead of
+    // falling through to the generic runtime handler, which used to emit
+    // instruction bytes or zero-filled words for them.
+    if let Some(what) = packed_mode_rejection(&value_type) {
+        ctx.record_error_with_suggestion(
+            format!("Type not supported in packed mode: `abi.encodePacked` cannot encode {what}"),
+            "pass the fields individually, or use `abi.encode` which emits the head+tail layout",
+        );
+        return Some(false);
+    }
     // An integer-backed `bytesN` literal/constant packs as exactly its N
     // big-endian bytes — not the little-endian integer backing (which would be
     // reversed and the wrong width). Canonicalize before the generic path.
@@ -87,4 +98,38 @@ pub(crate) fn lower_packed_abi_bytes_for_expr(
         instructions.truncate(pre_len);
     }
     lowered
+}
+
+/// What `abi.encodePacked` cannot encode, phrased for a diagnostic. `None`
+/// means the type packs as a plain fixed-width concatenation.
+///
+/// solc 0.8.30 rejects every one of these with "Type not supported in packed
+/// mode": a struct (even all-static), an array whose element needs an offset
+/// (`bytes[]`, `string[]`, `T[][]`, `T[][N]`) and an array of structs. It
+/// accepts scalars, `bytes` / `string`, and arrays of fixed-width elements
+/// (`uint256[]`, `bytes32[]`, `uint256[2][]`).
+///
+/// `ValueType::Array` does not record a fixed length, so `uint256[2][]` — which
+/// solc accepts — is indistinguishable from `uint256[][]`, which it rejects.
+/// Rejecting both is the safe side: the packed emitter cannot produce correct
+/// bytes for either.
+fn packed_mode_rejection(ty: &ValueType) -> Option<String> {
+    match ty {
+        ValueType::Struct { name, .. } => Some(format!("struct `{name}`")),
+        ValueType::Array(element) => packed_element_rejection(element),
+        ValueType::Mapping { .. } => Some("a mapping".to_string()),
+        _ => None,
+    }
+}
+
+fn packed_element_rejection(element: &ValueType) -> Option<String> {
+    match element {
+        ValueType::Struct { name, .. } => Some(format!("an array of struct `{name}`")),
+        ValueType::String | ValueType::ByteArray { fixed_len: None } => {
+            Some("an array with a dynamic element".to_string())
+        }
+        ValueType::Array(_) => Some("a nested array".to_string()),
+        ValueType::Mapping { .. } => Some("an array of mappings".to_string()),
+        _ => None,
+    }
 }
