@@ -50,6 +50,34 @@
 - Solidity 0.8.29+ feature additions (function types, fixed/ufixed) — feature work
 
 ## Version History
+- **Unreleased** (2026-12-14): Fixed-size arrays encode as STATIC ABI types
+  - `abi.encode(uint256[2])` used to emit the dynamic `offset || length || elements`
+    wrapper, because `ValueType::Array` collapses `T[N]` and `T[]` and
+    `abi_value_type_is_dynamic` classified both as dynamic. solc emits inline words.
+  - Fix keeps the declared bounds in `LoweringContext`: `param_fixed_dims` (from the
+    parameter type string) + `local_fixed_dims` (from the declaration AST), resolved by
+    `fixed_array_dims_for_name` (local shadows parameter). Shared emitter
+    `emit_abi_fixed_array_flat_slots` (row-major leaves, 65_536 cap) is also used by the
+    fixed-array RETURN path. `abi.encode` treats bounded args as static in all three
+    paths (all-static, head+tail, mixed with dynamic).
+  - Head+tail and `emit_abi_tuple_locals` now truncate their own emission on every
+    failure, so a declined lowering can't leave evaluated args for the fallback to
+    lower a second time (same class as the earlier encodePacked fix).
+  - Verified: `scripts/abi_ref/enc.js` gained 5 probes → enc.json 23 layouts;
+    `scripts/check_abi_encode.py` 23/23 byte-for-byte against solc 0.8.30 on Neo Express.
+    Full `cargo test --locked` 2279 passed. Docs registry/matrix/pages synced.
+  - KNOWN GAP: a struct FIELD declared `T[N]` (`struct S { uint256[2] b; }`) still takes
+    the dynamic tail; solc inlines it. `ctx.struct_fixed_array_bound(name, field)` already
+    has the data — `emit_abi_dynamic_struct_tail` / `try_flatten_struct_arg_for_abi_encode`
+    need to consult it.
+- **Unreleased** (2026-12-14): Support docs were out of sync (commit a208358f)
+  - `e088e0d7` flipped `abi.encode` / `address.call` / `address.staticcall` to ✅ in
+    `docs/SOLIDITY_SUPPORT_MATRIX.md` but not in the canonical
+    `docs/data/solidity_support_matrix.json`. The generator only renders the Summary
+    block + README checklist; per-row status icons are hand-written. docs:check failed
+    with 14 issues that the pre-push baseline (742a0d95) did not have.
+  - Rule: when asking "is this a pre-existing failure?", run the check on BOTH trees
+    (e.g. `git worktree add --detach /tmp/x <baseline>`); don't reason about it.
 - **Unreleased** (2026-12-14): Self-delegating `delegatecall` / `callcode`
   - New `src/ir/ir_expressions/calls/self_delegate.rs` — runtime self-check; self target →
     same-frame internal dispatch (preserves `msg.sender` + storage context); non-self still
