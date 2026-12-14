@@ -2,6 +2,48 @@
 //! an opaque byte key, including the same field hashes as a typed access.
 use super::*;
 use solang_parser::pt::YulExpression as Expr;
+use solang_parser::pt::CodeLocation;
+
+/// Resolve a Yul operand to the storage reference it names.
+///
+/// A `.slot` suffix may sit on a library storage pointer (registered as an
+/// alias) or directly on a state variable of the contract being lowered, so
+/// resolve through `storage_argument` rather than the alias table alone.
+/// Yul-locals shadow state variables of the same name.
+///
+/// `storage_argument` deliberately resolves only aggregate state variables —
+/// a scalar `x` is a plain value in Solidity, so `resolve_storage_reference`
+/// must not treat it as a storage base. Inline assembly is the one place
+/// where `x.slot` does address the variable's slot, so the scalar root is
+/// built here instead of widening the shared resolver.
+pub(super) fn reference_of(
+    base: &Expr,
+    state: &YulLoweringState,
+    ctx: &LoweringContext,
+) -> Option<StorageReference> {
+    let name = arrays::variable(base)?;
+    if state.yul_locals.contains_key(name) {
+        return None;
+    }
+    let identifier = Identifier {
+        loc: base.loc(),
+        name: name.to_owned(),
+    };
+    if let Some(reference) = storage_argument(&Expression::Variable(identifier.clone()), ctx) {
+        return Some(reference);
+    }
+    let index = *ctx.state_index_for(&identifier)?;
+    let ty = ctx.state_type(index)?;
+    // A one-word slot. Dynamic `bytes`/`string` keep their own layout.
+    matches!(
+        ty,
+        ValueType::Address
+            | ValueType::Boolean
+            | ValueType::Integer { .. }
+            | ValueType::ByteArray { fixed_len: Some(_) }
+    )
+    .then(|| StorageReference::root(index, ty.clone()))
+}
 
 /// Neo stores a Hash160 as 20 little-endian bytes. A high bit in byte
 /// 19 must not sign-extend into the upper 96 bits of an EVM storage word.
@@ -10,13 +52,7 @@ fn address_key(expr: &Expr, state: &YulLoweringState, ctx: &LoweringContext) -> 
     match expr {
         Expr::Variable(id) => state.address_slots.contains(&id.name),
         Expr::SuffixAccess(_, base, suffix) if suffix.name == "slot" => {
-            let Some(name) = arrays::variable(base) else {
-                return false;
-            };
-            if state.yul_locals.contains_key(name) {
-                return false;
-            }
-            match ctx.storage_alias(name).map(|r| &r.value_type) {
+            match reference_of(base, state, ctx).map(|r| r.value_type) {
                 Some(ValueType::Struct { fields, .. }) => {
                     fields.len() == 1 && fields[0].ty == ValueType::Address
                 }
@@ -47,11 +83,7 @@ pub(super) fn key(
     ctx: &mut LoweringContext,
     out: &mut Vec<Instruction>,
 ) -> Option<()> {
-    let name = arrays::variable(base)?;
-    if state.yul_locals.contains_key(name) {
-        return None;
-    }
-    let mut reference = ctx.storage_alias(name)?.clone();
+    let mut reference = reference_of(base, state, ctx)?;
     if let ValueType::Struct { fields, .. } = &reference.value_type {
         // Neo addresses struct members individually. Only a one-word
         // wrapper has an unambiguous correspondence to a Solidity slot.
@@ -62,7 +94,11 @@ pub(super) fn key(
     }
     if !matches!(
         reference.value_type,
-        ValueType::Address | ValueType::Boolean | ValueType::Integer { .. } | ValueType::Array(_)
+        ValueType::Address
+            | ValueType::Boolean
+            | ValueType::Integer { .. }
+            | ValueType::Array(_)
+            | ValueType::ByteArray { fixed_len: Some(_) }
     ) {
         return None;
     }

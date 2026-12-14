@@ -253,15 +253,23 @@ pub(crate) fn lower_yul_function_call_as_statement(
             let Expr::Variable(id) = base.as_ref() else {
                 return false;
             };
-            let Some(reference) = ctx.storage_alias(&id.name).cloned() else {
-                return false;
-            };
             if suffix.name != "slot" || state.yul_locals.contains_key(&id.name) {
                 return false;
             }
-            if !matches!(reference.value_type, ValueType::Array(_)) {
+            // A plain `sstore(x.slot, v)` goes through the generic slot path,
+            // which resolves both library storage pointers and the contract's
+            // own state variables. Only an array root needs the typed
+            // element store below.
+            let reference = slots::reference_of(base, state, ctx);
+            if !matches!(
+                reference.as_ref().map(|r| &r.value_type),
+                Some(ValueType::Array(_))
+            ) {
                 return slots::store(&call.arguments, state, ctx, instructions);
             }
+            let Some(reference) = reference else {
+                return false;
+            };
             if !lower_yul_expression(value, state, ctx, instructions) {
                 return false;
             }
