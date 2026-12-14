@@ -1,4 +1,5 @@
 include!("expressions/abi.rs");
+include!("expressions/abi_nested_struct.rs");
 include!("expressions/low_level.rs");
 include!("expressions/self_delegate.rs");
 include!("expressions/yul_storage_slots.rs");

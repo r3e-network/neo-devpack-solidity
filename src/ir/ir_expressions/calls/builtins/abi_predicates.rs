@@ -92,11 +92,15 @@ pub(crate) fn is_static_abi_type_value(ty: &ValueType) -> bool {
         ValueType::String => false,
         ValueType::Array(_) => false,
         ValueType::Mapping { .. } => false,
-        // Nested structs: conservative — keep at single-level and treat as
-        // dynamic (so the outer encode uses the existing StackItem::Array
-        // fallback path for nested structs). Nested-struct flattening is
-        // a follow-up if harnesses need it.
-        ValueType::Struct { .. } => false,
+        // A struct is static iff every field is, recursively — solc's tuple
+        // rule, and the same rule `abi_value_type_is_dynamic` already applies.
+        // Answering `false` here made a nested all-static struct fall out of
+        // the static-slot path entirely, so its fields reached the runtime
+        // `AbiEncode` handler and were serialised as a Neo `Array` instead of
+        // ABI words.
+        ValueType::Struct { fields, .. } => {
+            !fields.is_empty() && fields.iter().all(|field| is_static_abi_type_value(&field.ty))
+        }
         ValueType::Any => false,
     }
 }
@@ -135,14 +139,12 @@ pub(crate) fn abi_dynamic_decode_value_type_is_supported(value_type: &ValueType)
 
 pub(crate) fn abi_static_slot_count(value_type: &ValueType) -> Option<usize> {
     match value_type {
-        ValueType::Struct { fields, .. }
-            if !fields.is_empty()
-                && fields
-                    .iter()
-                    .all(|field| is_static_abi_type_value(&field.ty)) =>
-        {
-            Some(fields.len())
-        }
+        // A nested field occupies its own flattened run of words, so the count
+        // is the SUM over fields, not the field count.
+        ValueType::Struct { fields, .. } if !fields.is_empty() => fields
+            .iter()
+            .map(|field| abi_static_slot_count(&field.ty))
+            .sum::<Option<usize>>(),
         other if is_static_abi_type_value(other) => Some(1),
         _ => None,
     }

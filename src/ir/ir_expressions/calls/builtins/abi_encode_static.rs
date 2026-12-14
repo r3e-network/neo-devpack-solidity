@@ -25,11 +25,7 @@ pub(crate) fn lower_static_abi_slots_for_expr(
     let value_type = infer_type_from_expression(expr, ctx)?;
     match value_type {
         ValueType::Struct { ref fields, .. } => {
-            if fields.is_empty()
-                || !fields
-                    .iter()
-                    .all(|field| is_static_abi_type_value(&field.ty))
-            {
+            if fields.is_empty() {
                 return None;
             }
 
@@ -41,12 +37,13 @@ pub(crate) fn lower_static_abi_slots_for_expr(
                     }
                     // The struct param arrives as a single `Array` (one arg
                     // slot); read field `index` by indexing into it (PICKITEM).
+                    let mut slots = 0usize;
                     for (index, field) in fields.iter().enumerate() {
                         instructions.push(Instruction::LoadParameter(param_slot));
                         calldata_field(&value_type, index, ctx, instructions);
-                        emit_expr_static_abi_slot_for_value_type(&field.ty, ctx, instructions)?;
+                        slots += emit_static_slots_for_stack_value(&field.ty, ctx, instructions)?;
                     }
-                    return Some(fields.len());
+                    return Some(slots);
                 }
             }
 
@@ -58,15 +55,7 @@ pub(crate) fn lower_static_abi_slots_for_expr(
             materialize_calldata(&value_type, ctx, instructions);
             instructions.push(Instruction::StoreLocal(struct_local));
 
-            for (index, field) in fields.iter().enumerate() {
-                instructions.push(Instruction::LoadLocal(struct_local));
-                instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
-                    BigInt::from(index as u64),
-                )));
-                instructions.push(Instruction::ArrayGet);
-                emit_expr_static_abi_slot_for_value_type(&field.ty, ctx, instructions)?;
-            }
-            Some(fields.len())
+            emit_static_struct_slots_from_local(struct_local, &value_type, ctx, instructions)
         }
         other if is_static_abi_type_value(&other) => {
             // A `bytesN` argument that is INTEGER-backed (a hex literal or a
@@ -140,6 +129,59 @@ pub(crate) fn emit_expr_static_abi_slot_for_value_type(
     }
 }
 
+/// Emit the inline words of an all-static struct whose `Array` sits in `local`.
+///
+/// Recurses through nested structs: a field that is itself a struct arrives as
+/// another `Array` on the stack, so it is stored in its own local and walked
+/// the same way. Returns the flattened word count, which is the sum over
+/// fields rather than the field count.
+fn emit_static_struct_slots_from_local(
+    local: usize,
+    value_type: &ValueType,
+    ctx: &mut LoweringContext,
+    instructions: &mut Vec<Instruction>,
+) -> Option<usize> {
+    let ValueType::Struct { fields, .. } = value_type else {
+        return None;
+    };
+    if fields.is_empty() {
+        return None;
+    }
+    let mut slots = 0usize;
+    for (index, field) in fields.iter().enumerate() {
+        instructions.push(Instruction::LoadLocal(local));
+        instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+            BigInt::from(index as u64),
+        )));
+        instructions.push(Instruction::ArrayGet);
+        slots += emit_static_slots_for_stack_value(&field.ty, ctx, instructions)?;
+    }
+    Some(slots)
+}
+
+/// Encode one already-lowered value sitting on the stack into inline words.
+///
+/// A struct value is an `Array`, so it is moved into a local and expanded
+/// field by field; every other static type emits a single slot.
+fn emit_static_slots_for_stack_value(
+    value_type: &ValueType,
+    ctx: &mut LoweringContext,
+    instructions: &mut Vec<Instruction>,
+) -> Option<usize> {
+    match value_type {
+        ValueType::Struct { .. } => {
+            let tmp_id = ctx.next_label();
+            let local = ctx.allocate_local(format!("__abi_static_nested_{tmp_id}"), None);
+            instructions.push(Instruction::StoreLocal(local));
+            emit_static_struct_slots_from_local(local, value_type, ctx, instructions)
+        }
+        other => {
+            emit_expr_static_abi_slot_for_value_type(other, ctx, instructions)?;
+            Some(1)
+        }
+    }
+}
+
 pub(crate) fn emit_abi_static_slots_from_local(
     local: usize,
     value_type: &ValueType,
@@ -147,21 +189,8 @@ pub(crate) fn emit_abi_static_slots_from_local(
     instructions: &mut Vec<Instruction>,
 ) -> Option<usize> {
     match value_type {
-        ValueType::Struct { fields, .. }
-            if !fields.is_empty()
-                && fields
-                    .iter()
-                    .all(|field| is_static_abi_type_value(&field.ty)) =>
-        {
-            for (index, field) in fields.iter().enumerate() {
-                instructions.push(Instruction::LoadLocal(local));
-                instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
-                    BigInt::from(index as u64),
-                )));
-                instructions.push(Instruction::ArrayGet);
-                emit_expr_static_abi_slot_for_value_type(&field.ty, ctx, instructions)?;
-            }
-            Some(fields.len())
+        ValueType::Struct { .. } => {
+            emit_static_struct_slots_from_local(local, value_type, ctx, instructions)
         }
         other if is_static_abi_type_value(other) => {
             instructions.push(Instruction::LoadLocal(local));
@@ -177,32 +206,10 @@ pub(crate) fn emit_abi_static_slots_for_stack_value(
     ctx: &mut LoweringContext,
     instructions: &mut Vec<Instruction>,
 ) -> Option<usize> {
-    match value_type {
-        ValueType::Struct { fields, .. }
-            if !fields.is_empty()
-                && fields
-                    .iter()
-                    .all(|field| is_static_abi_type_value(&field.ty)) =>
-        {
-            let tmp_id = ctx.next_label();
-            let struct_local = ctx.allocate_local(format!("__abi_stack_struct_{tmp_id}"), None);
-            instructions.push(Instruction::StoreLocal(struct_local));
-            for (index, field) in fields.iter().enumerate() {
-                instructions.push(Instruction::LoadLocal(struct_local));
-                instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
-                    BigInt::from(index as u64),
-                )));
-                instructions.push(Instruction::ArrayGet);
-                emit_expr_static_abi_slot_for_value_type(&field.ty, ctx, instructions)?;
-            }
-            Some(fields.len())
-        }
-        other if is_static_abi_type_value(other) => {
-            emit_expr_static_abi_slot_for_value_type(other, ctx, instructions)?;
-            Some(1)
-        }
-        _ => None,
+    if !is_static_abi_type_value(value_type) {
+        return None;
     }
+    emit_static_slots_for_stack_value(value_type, ctx, instructions)
 }
 
 pub(crate) fn emit_abi_packed_static_array(
