@@ -50,6 +50,7 @@ fn lower_emit_pushes_event_name_before_args() {
     let using_function_list_scope_targets: Vec<Option<String>> = Vec::new();
     let function_param_names: HashMap<(String, usize), Vec<String>> = HashMap::new();
     let void_functions = HashSet::new();
+    let multi_return_functions = HashSet::new();
     let externally_callable_functions: HashSet<(String, usize)> = HashSet::new();
     let state_types: Vec<ValueType> = Vec::new();
     let value_types = HashMap::new();
@@ -90,6 +91,7 @@ fn lower_emit_pushes_event_name_before_args() {
         &using_function_list_scope_targets,
         &function_param_names,
         &void_functions,
+        &multi_return_functions,
         &externally_callable_functions,
         &super_method_map,
         &library_storage_bodies,

@@ -178,10 +178,12 @@ pub(crate) fn try_lower_low_level_address_call(
             };
             if let Some((method, output, saved, inputs)) = resolved {
                 use Instruction::{
-                    CallBuiltin, Convert, EndTry, GetSize, JumpIf, Label, LoadLocal, NewArray,
-                    Pack, PushLiteral, StoreLocal, Try,
+                    CallBuiltin, Convert, EndTry, GetSize, IsType, JumpIf, Label, LoadLocal,
+                    NewArray, Pack, PushLiteral, StoreLocal, Try,
                 };
                 let int = |n: usize| PushLiteral(LiteralValue::int(n));
+                // Read before `method` is moved into the literal below.
+                let output_is_encoded = low_level_output_is_encoded(&method, ctx);
                 if !lower_expression(inner, ctx, instructions) {
                     return Some(false);
                 }
@@ -257,19 +259,51 @@ pub(crate) fn try_lower_low_level_address_call(
                 if let Some(ty) = output {
                     let empty = ctx.next_label();
                     instructions.extend([LoadLocal(data), GetSize, JumpIf { target: empty }]);
-                    emit_reencoded_low_level_return_data(data, &ty, ctx, instructions);
+                    emit_reencoded_low_level_return_data(
+                        data,
+                        &ty,
+                        output_is_encoded,
+                        ctx,
+                        instructions,
+                    );
                     instructions.push(Label(empty));
                 }
                 // Reverts already carry their own bytes. Keep them intact for
                 // both the Solidity tuple and later Yul returndata reads.
+                //
+                // A bare `revert()` lowers to `PUSHNULL; THROW`, so the caught
+                // item is null, and `CONVERT` leaves it typed `Any` on a real
+                // node — the caller's `bytes` encoding then faults with
+                // "Invalid type for SIZE: Any". Solidity's bare revert has
+                // EMPTY returndata, so normalise anything that is not already
+                // a ByteString to an empty one instead of converting it.
+                let not_bytes = ctx.next_label();
+                let stored = ctx.next_label();
                 instructions.extend([
                     PushLiteral(LiteralValue::Boolean(true)),
                     StoreLocal(ok),
                     EndTry { target: done },
                     Label(catch),
+                    // `Convert` keeps a revert's own payload as a ByteString
+                    // (that is how `revert("boom")` arrives). It cannot turn a
+                    // bare `revert()`'s null into one on a real node — the
+                    // result stays typed `Any` and the caller's `bytes`
+                    // encoding faults with "Invalid type for SIZE: Any".
                     Convert {
                         target: ConvertTarget::ByteArray,
                     },
+                    Instruction::Dup,
+                    IsType {
+                        target: ConvertTarget::ByteArray,
+                    },
+                    // IR `JumpIf` branches when the condition is FALSE, so
+                    // this jumps on "not a ByteString".
+                    JumpIf { target: not_bytes },
+                    Instruction::Jump { target: stored },
+                    Label(not_bytes),
+                    Instruction::Drop(ValueType::Any),
+                    PushLiteral(LiteralValue::ByteArray(Vec::new())),
+                    Label(stored),
                     StoreLocal(data),
                     PushLiteral(LiteralValue::Boolean(false)),
                     StoreLocal(ok),

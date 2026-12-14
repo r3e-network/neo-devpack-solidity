@@ -210,6 +210,13 @@ impl<'a> LoweringContext<'a> {
         self.void_functions.contains(name)
     }
 
+    /// Returns true if the named function declares more than one return
+    /// parameter. Such a call's on-chain result is ONE ABI-encoded ByteString,
+    /// not a value of the first member's type.
+    pub(crate) fn is_multi_return_function(&self, name: &str) -> bool {
+        self.multi_return_functions.contains(name)
+    }
+
     /// The declared type of the `index`-th parameter of a call to `name` with
     /// `arg_count` arguments, when it is UNAMBIGUOUS across overloads. Returns
     /// `None` if the function is unknown (e.g. an external method on a contract

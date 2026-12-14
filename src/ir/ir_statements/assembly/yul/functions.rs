@@ -353,6 +353,7 @@ fn emit(binding: &Binding, outer: &mut YulLoweringState, parent: &mut LoweringCo
         parent.using_function_list_scope_targets,
         parent.function_param_names,
         parent.void_functions,
+        parent.multi_return_functions,
         parent.externally_callable_functions,
         parent.super_method_map,
         parent.library_storage_bodies,

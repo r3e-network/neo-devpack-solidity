@@ -294,5 +294,26 @@ pub(crate) fn emit_abi_encode_single_stack_value_for_type(
         return Some(());
     }
 
+    // A static type occupying MORE than one slot — an all-static struct —
+    // flattens into an inline run of words. Handling only the single-slot case
+    // made callers fall back to keeping whatever was on the stack, which for a
+    // low-level call's returndata meant Neo serialization instead of ABI words
+    // (`address.call` on a callee returning `struct {uint256 a; bool b;}`
+    // produced 9 bytes of Array/Integer tags where solc produces 64).
+    //
+    // The slot emitter leaves one word per slot on the stack, so concatenate
+    // them into the single byte string this function must leave behind —
+    // otherwise the caller sees an extra stack item and faults.
+    if let Some(slots) = abi_static_slot_count(value_type) {
+        emit_abi_static_slots_for_stack_value(value_type, ctx, instructions)?;
+        if slots > 1 {
+            instructions.push(Instruction::CallBuiltin {
+                builtin: BuiltinCall::BytesConcat,
+                arg_count: slots,
+            });
+        }
+        return Some(());
+    }
+
     None
 }

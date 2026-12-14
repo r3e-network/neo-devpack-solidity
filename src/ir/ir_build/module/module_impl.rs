@@ -191,6 +191,19 @@ impl Module {
             .flat_map(|method| [method.name.clone(), method.neo_name.clone()])
             .collect();
 
+        // Multi-value returns are ABI-encoded into ONE ByteString by the
+        // callee's epilogue, so a caller must not treat the result as a single
+        // value of the first member's type. `function_return_types` can only
+        // hold one `ValueType`, and it stores the FIRST member — which made a
+        // low-level call's returndata re-encoder try to read an already-encoded
+        // 64-byte frame as a `uint256` and fault.
+        let multi_return_functions: HashSet<String> = metadata
+            .methods
+            .iter()
+            .filter(|method| method.return_parameters.len() > 1)
+            .flat_map(|method| [method.name.clone(), method.neo_name.clone()])
+            .collect();
+
         // Bug-hunt #9 — externally-callable (Public/External) functions keyed by
         // (name, arity). Their body ABI-encodes a single dynamic-array/bytes/
         // string return, so a plain internal call to one must decode the blob.
@@ -453,6 +466,7 @@ impl Module {
                 &using_function_list_scope_targets,
                 &function_param_names,
                 &void_functions,
+                &multi_return_functions,
                 &externally_callable_functions,
                 &metadata.super_method_map,
                 &library_storage_bodies,
@@ -534,6 +548,7 @@ impl Module {
                 &using_function_list_scope_targets,
                 &function_param_names,
                 &void_functions,
+                &multi_return_functions,
                 &externally_callable_functions,
                 &metadata.super_method_map,
                 &library_storage_bodies,

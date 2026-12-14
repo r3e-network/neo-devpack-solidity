@@ -153,6 +153,11 @@ pub(crate) struct LoweringContext<'a> {
     /// Functions that return void (empty return_parameters). Used to avoid
     /// emitting DROP after calling a void internal function as a statement.
     pub(crate) void_functions: &'a HashSet<String>,
+    /// Functions declaring MORE than one return parameter. Their epilogue
+    /// ABI-encodes every member into a single ByteString, so the on-chain
+    /// result is already an ABI frame — `function_return_types` stores only
+    /// the FIRST member, which is not a usable description of that frame.
+    pub(crate) multi_return_functions: &'a HashSet<String>,
     /// Bug-hunt #9 — same-contract functions that are externally callable
     /// (Public/External), keyed by (name, arity). Their body ABI-encodes a
     /// single dynamic-array/`bytes`/`string` return (the external calling
@@ -312,6 +317,7 @@ impl<'a> LoweringContext<'a> {
         using_function_list_scope_targets: &'a [Option<String>],
         function_param_names: &'a HashMap<(String, usize), Vec<String>>,
         void_functions: &'a HashSet<String>,
+        multi_return_functions: &'a HashSet<String>,
         externally_callable_functions: &'a HashSet<(String, usize)>,
         super_method_map: &'a HashMap<String, String>,
         library_storage_bodies: &'a HashMap<(String, usize), LibraryStorageBody>,
@@ -353,6 +359,7 @@ impl<'a> LoweringContext<'a> {
             using_function_list_scope_targets,
             function_param_names,
             void_functions,
+            multi_return_functions,
             externally_callable_functions,
             super_method_map,
             library_storage_bodies,

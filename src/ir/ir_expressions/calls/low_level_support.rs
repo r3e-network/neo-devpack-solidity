@@ -346,6 +346,19 @@ pub(crate) fn low_level_output(
     ctx.get_function_return_type(method, arity).cloned()
 }
 
+/// Whether the callee's on-chain result is ALREADY an ABI frame, so a
+/// low-level call's returndata must be passed through rather than re-encoded.
+///
+/// True for a multi-value return (the epilogue encodes every member into one
+/// ByteString) and for a single ARRAY return (`manifest/build.rs` declares
+/// `returntype: "ByteArray"` for both). `low_level_output` cannot express
+/// this: `function_return_types` holds one `ValueType`, and for a multi-return
+/// it stores the FIRST member — which made the re-encoder read an already
+/// encoded 64-byte frame as a `uint256` and fault.
+pub(crate) fn low_level_output_is_encoded(method: &str, ctx: &LoweringContext) -> bool {
+    ctx.is_multi_return_function(method)
+}
+
 pub(crate) fn resolve_call_data_local(
     expr: &Expression,
     ctx: &LoweringContext,
@@ -671,9 +684,27 @@ pub(crate) fn emit_precompile_staticcall(
     Some(true)
 }
 
+/// Re-encode a low-level call's return value into EVM ABI returndata.
+///
+/// `ContractCall` always wraps the callee's result with `StdLib.serialize`
+/// (see `codegen/bytecode_builtins/builtin_call/contract_calls.rs`), so the
+/// stored value must be deserialized first. What comes out is NOT always a
+/// raw value:
+///
+/// * a single ARRAY return (`T[]` / `T[N]`) and any multi-value return are
+///   already ABI-encoded into one ByteString by the callee's epilogue (see
+///   `manifest/build.rs`, which declares `returntype: "ByteArray"` for exactly
+///   those), and
+/// * a struct return arrives as a Neo `Array`, while scalars, `bytes` and
+///   `string` arrive as raw values.
+///
+/// Re-encoding an already-encoded shape corrupted it: `address.call` on a
+/// callee returning `uint256[]` produced 5184 bytes where solc produces 160.
+/// So deserialize always, but only encode the raw-value shapes.
 pub(crate) fn emit_reencoded_low_level_return_data(
     data_local: usize,
     return_type: &ValueType,
+    already_encoded: bool,
     ctx: &mut LoweringContext,
     instructions: &mut Vec<Instruction>,
 ) {
@@ -689,6 +720,12 @@ pub(crate) fn emit_reencoded_low_level_return_data(
         BigInt::zero(),
     )));
     instructions.push(Instruction::ArrayGet);
+
+    // Already ABI-encoded by the callee — store the deserialized bytes as-is.
+    if already_encoded || matches!(return_type, ValueType::Array(_)) {
+        instructions.push(Instruction::StoreLocal(data_local));
+        return;
+    }
     if emit_abi_encode_single_stack_value_for_type(return_type, ctx, instructions).is_some() {
         instructions.push(Instruction::StoreLocal(data_local));
     } else {
