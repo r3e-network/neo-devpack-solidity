@@ -23,6 +23,8 @@ description: "F. Storage and Memory from Solidity Feature Support."
 | `new T[](n)`                     |   ✅   | Dynamic array allocation via `NEWARRAY`.                               |
 | `new Contract(...)`              |   ⚠️   | Deploys a linked child NEF with positional constructor arguments and separate storage. Requires zero value and a generated _deploy method. |
 | `new X{salt: s}()`               |   ⚠️   | Salt, child NEF, factory and constructor arguments distinguish deployments. Returns a Neo hash. Duplicate creation reverts. |
+| `Neo.predictChildAddress(...)`    |   ✅   | Predicts the hash a salted creation or linked Yul `create2` returns, before anything is deployed. |
+| Yul `create2` with appended arguments |   ✅   | `abi.encodePacked(type(X).creationCode, abi.encode(args))` decodes one static ABI word per constructor argument. |
 
 ## Contract creation via `new`
 
@@ -53,7 +55,7 @@ Each child owns its storage, events, methods and static fields. Constructor argu
 
 Use the returned hash. Neo derives the address from the transaction sender, NEF checksum and manifest name, so Ethereum address prediction does not apply. The factory NEF includes the child image and manifest. Check both deployment size and GAS, including any further creations in the constructor. Nonzero value, unsupported call options, an explicit child `_deploy` and circular code dependencies are rejected. Neo can abort a transaction when a native deployment faults.
 
-The [Yul creation path](../../additional-material/yul.md#linked-child-contracts) additionally checks the runtime image against the linked NEF and currently requires a zero-argument constructor.
+The [Yul creation path](../../additional-material/yul.md#linked-child-contracts) additionally checks the runtime image against the linked NEF and requires zero value. Constructor arguments may be appended to the image as ABI words — `abi.encodePacked(type(X).creationCode, abi.encode(args))` — in which case the linked deployer verifies the buffer length and the image prefix, and returns the zero address without deploying when either check fails. Dynamic constructor arguments are rejected at compile time.
 
 ## Storage key derivation
 

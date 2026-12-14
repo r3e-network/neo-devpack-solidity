@@ -12,14 +12,14 @@ description: "Category Summary from Solidity Feature Support."
 | Category            |      ✅ |     ⚠️ |    ❌ |    🚫 |
 | ------------------- | ------: | -----: | ----: | ----: |
 | A. Types            |      17 |      2 |     1 |     0 |
-| B. Expressions      |      16 |      5 |     0 |     0 |
+| B. Expressions      |      17 |      4 |     0 |     0 |
 | C. Statements       |      17 |      1 |     0 |     0 |
 | D. Functions        |      10 |      4 |     0 |     0 |
 | E. OOP Features     |      11 |      1 |     0 |     0 |
-| F. Storage & Memory |      12 |      3 |     0 |     0 |
+| F. Storage & Memory |      14 |      3 |     0 |     0 |
 | G. Error Handling   |      11 |      0 |     0 |     0 |
-| H. EVM-Specific     |      22 |     11 |     0 |     1 |
+| H. EVM-Specific     |      24 |      9 |     0 |     1 |
 | I. ERC-NEP Mapping  |       3 |      4 |     0 |     0 |
-| **Total**           | **119** | **31** | **1** | **1** |
+| **Total**           | **124** | **28** | **1** | **1** |
 
 ---

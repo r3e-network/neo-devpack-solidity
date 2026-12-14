@@ -31,8 +31,8 @@ These features reference EVM runtime concepts. The compiler maps them to Neo equ
 | `sha256(...)`                           |   ✅   | `CryptoLib.sha256`.                                                                                                  |
 | `ecrecover(...)`                        |   ✅   | `CryptoLib.recoverSecp256K1`, followed by `keccak256` and rightmost-20-byte address derivation.                      |
 | `selfdestruct(addr)`                    |   ✅   | Auto-mapped to `ContractManagement.destroy()` with warning.                                                          |
-| `address.call(...)`                     |   ⚠️   | `System.Contract.Call`; return wrapping and ABI payload parity differ from EVM and need Neo-Express validation.      |
-| `address.staticcall(...)`               |   ⚠️   | `System.Contract.Call` with read-only flag; return wrapping and ABI payload parity differ from EVM.                  |
+| `address.call(...)`                     |   ✅   | `System.Contract.Call`. `(bool, bytes)` wrapping and returndata bytes verified against solc 0.8.30 across 14 probes. |
+| `address.staticcall(...)`               |   ✅   | `System.Contract.Call` with read-only flag. Same 14-probe solc comparison, including reverting callees.              |
 | `address.delegatecall(...)` / `callcode(...)` |   🚫   | Default mode warns and emits a runtime trap. Strict mode rejects these calls. Neo N3 has no equivalent caller-storage execution context. |
 | `address.transfer(amount)`              |   ✅   | Auto-mapped to `GAS.transfer(from,to,amount,data)`; aborts on transfer failure.                                      |
 | `address.send(amount)`                  |   ✅   | Auto-mapped to `GAS.transfer(from,to,amount,data)`; returns bool.                                                    |

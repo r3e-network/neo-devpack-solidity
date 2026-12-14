@@ -253,8 +253,8 @@ Neo N3 uses the `onNEP17Payment(address from, uint256 amount, bytes data)` callb
 
 | Status | Count |
 | --- | ---: |
-| ✅ supported | 121 |
-| ⚠️ approximate | 31 |
+| ✅ supported | 124 |
+| ⚠️ approximate | 28 |
 | 🔁 manual_migration | 0 |
 | ❌ unsupported | 1 |
 | 🚫 blocked | 1 |

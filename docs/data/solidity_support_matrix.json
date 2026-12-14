@@ -519,16 +519,16 @@
       "id": "b_abi_encode",
       "category": "B. Expressions",
       "syntax": "`abi.encode(...)`",
-      "status": "approximate",
+      "status": "supported",
       "diagnosticCode": null,
-      "alternative": "See notes and migration guidance.",
+      "alternative": null,
       "sourceRefs": [
         "docs/SOLIDITY_SUPPORT_MATRIX.md"
       ],
-      "notes": "Supported for selected compiler/runtime paths; dynamic payloads and standalone production use need Neo-Express validation",
-      "compileStatus": "approximate",
-      "runtimeStatus": "approximate",
-      "strictCompileStatus": "approximate"
+      "notes": "Head+tail layout, byte-for-byte with solc. `scripts/check_abi_encode.py` verifies 18 layouts against solc 0.8.30 on Neo Express, covering dynamic payloads: `bytes` / `string`, `uint256[]`, struct arrays, `bytes[]` / `string[]`, `uint256[][]`, a struct with a dynamic member, an array of such structs, and mixed static+dynamic heads.",
+      "compileStatus": "supported",
+      "runtimeStatus": "supported",
+      "strictCompileStatus": "supported"
     },
     {
       "id": "b_abi_encodepacked",
@@ -2019,31 +2019,31 @@
       "id": "h_address_call",
       "category": "H. EVM-Specific Features (with Neo Alternatives)",
       "syntax": "`address.call(...)`",
-      "status": "approximate",
+      "status": "supported",
       "diagnosticCode": null,
-      "alternative": "See notes and migration guidance.",
+      "alternative": null,
       "sourceRefs": [
         "docs/SOLIDITY_SUPPORT_MATRIX.md"
       ],
-      "notes": "Maps to `System.Contract.Call`; return wrapping and ABI payload parity differ from EVM and need Neo-Express validation",
-      "compileStatus": "approximate",
-      "runtimeStatus": "approximate",
-      "strictCompileStatus": "approximate"
+      "notes": "Maps to `System.Contract.Call`. `scripts/check_low_level_call.py` verifies the `(bool, bytes)` wrapping and the returndata bytes against solc 0.8.30 on Neo Express across 14 probes: scalar / `bytes` / `string` / array / struct / multi-value returns, a void callee, and revert-with-reason vs bare revert.",
+      "compileStatus": "supported",
+      "runtimeStatus": "supported",
+      "strictCompileStatus": "supported"
     },
     {
       "id": "h_address_staticcall",
       "category": "H. EVM-Specific Features (with Neo Alternatives)",
       "syntax": "`address.staticcall(...)`",
-      "status": "approximate",
+      "status": "supported",
       "diagnosticCode": null,
-      "alternative": "See notes and migration guidance.",
+      "alternative": null,
       "sourceRefs": [
         "docs/SOLIDITY_SUPPORT_MATRIX.md"
       ],
-      "notes": "Maps to `System.Contract.Call` (read-only flag); return wrapping and ABI payload parity differ from EVM",
-      "compileStatus": "approximate",
-      "runtimeStatus": "approximate",
-      "strictCompileStatus": "approximate"
+      "notes": "Maps to `System.Contract.Call` (read-only flag). Same 14-probe solc comparison as `address.call`, including the reverting-callee paths.",
+      "compileStatus": "supported",
+      "runtimeStatus": "supported",
+      "strictCompileStatus": "supported"
     },
     {
       "id": "h_address_delegatecall_callcode",

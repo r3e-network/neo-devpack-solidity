@@ -23,10 +23,10 @@ description: "B. Expressions from Solidity Feature Support."
 | `type(X).min` / `type(X).max`                 |   ✅   | Supported for integer types.                                                                             |
 | `type(T).name`                                |   ✅   | Compile-time string constant.                                                                            |
 | `type(I).interfaceId`                         |   ✅   | Computed from selector XOR of interface methods.                                                         |
-| `abi.encode(...)`                             |   ⚠️   | Supported in context of `address.call`/`staticcall`. Standalone use is limited.                          |
-| `abi.encodePacked(...)`                       |   ⚠️   | Same as `abi.encode` — used for Neo contract call encoding.                                              |
-| `abi.encodeWithSignature(...)`                |   ⚠️   | Low-level call payloads rewrite to Neo contract calls; standalone use approximates calldata as `selector \|\| abi.encode(args)`. |
-| `abi.encodeWithSelector(...)`                 |   ⚠️   | Low-level call payloads rewrite to Neo contract calls; standalone use approximates calldata as `selector \|\| abi.encode(args)`. |
+| `abi.encode(...)`                             |   ✅   | Head+tail layout, byte-for-byte with solc; 18 layouts verified on Neo Express, dynamic payloads included.            |
+| `abi.encodePacked(...)`                       |   ⚠️   | Packed widths. Structs, arrays with a dynamic element and nested arrays are rejected at compile time.                |
+| `abi.encodeWithSignature(...)`                |   ⚠️   | Low-level call payloads rewrite to Neo contract calls; standalone use emits `selector \|\| abi.encode(args)`.          |
+| `abi.encodeWithSelector(...)`                 |   ⚠️   | Low-level call payloads rewrite to Neo contract calls; standalone use emits `selector \|\| abi.encode(args)`.          |
 | `abi.encodeCall(...)`                         |   ✅   | Maps to `StdLib.serialize`.                                                                              |
 | `abi.decode(...)`                             |   ✅   | Maps to `StdLib.deserialize`. Type tuple parsed from second argument.                                    |
 | Named function call args `f({x: 1})`          |   ✅   | Named args reordered to positional order at IR level.                                                    |
@@ -39,13 +39,13 @@ description: "B. Expressions from Solidity Feature Support."
 
 **Tuple destructuring** — Standard patterns like `(uint a, uint b) = getValues()` work. Deeply nested destructuring targets (e.g., destructuring into struct members or nested tuples in a single statement) may require the compiler to introduce intermediate locals.
 
-**`abi.encode` / `abi.encodePacked` / `abi.encodeWithSignature` / `abi.encodeWithSelector`** — These functions are primarily designed for cross-contract call encoding on Neo, not for producing Ethereum-ABI-compatible byte sequences. When used as arguments to `address.call()` or `address.staticcall()`, the compiler rewrites them into Neo contract-call lowering. Standalone use now returns a Neo-side approximation: `abi.encode*` emits `StdLib.serialize(...)`, while `encodeWithSignature` / `encodeWithSelector` emit `selector || abi.encode(args)`. These byte sequences are useful on Neo, but not guaranteed to be EVM-identical raw calldata.
+**`abi.encode` / `abi.encodePacked` / `abi.encodeWithSignature` / `abi.encodeWithSelector`** — When used as arguments to `address.call()` or `address.staticcall()`, the compiler rewrites them into Neo contract-call lowering. Standalone, `abi.encode` now emits the EVM head+tail layout byte for byte, so dynamic payloads such as `bytes`, `string`, arrays and structs round-trip against solc. `encodeWithSignature` / `encodeWithSelector` emit `selector || abi.encode(args)` and reject a tuple literal argument the way solc does. `abi.encodePacked` keeps its declared widths and rejects the types solc rejects in packed mode, rather than emitting garbage.
 
 ```solidity
 // ✅ Works — encoding for cross-contract call
 address(target).call(abi.encodeWithSignature("transfer(address,uint256)", to, amount));
 
-// ⚠️ Limited — standalone encoding may differ from EVM ABI
+// ✅ Works — standalone encoding matches the EVM ABI layout
 bytes memory encoded = abi.encode(a, b, c);
 bytes memory payload = abi.encodeWithSignature("transfer(address,uint256)", to, amount);
 ```

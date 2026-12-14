@@ -11,9 +11,9 @@ description: "Summary from Solidity Feature Support."
 
 | Metric                 | Count | Percentage |
 | ---------------------- | ----: | ---------: |
-| Total audited features |   152 |       100% |
-| Fully supported        |   119 |        78% |
-| Partial support        |    31 |        20% |
+| Total audited features |   154 |       100% |
+| Fully supported        |   124 |        81% |
+| Partial support        |    28 |        18% |
 | Not supported          |     1 |         1% |
 | Intentionally blocked  |     1 |         1% |
 

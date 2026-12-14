@@ -112,7 +112,7 @@ Checked items are supported within the [documented NeoVM scope](docs/SOLIDITY_SU
 - [x] `type(X).min` / `type(X).max`
 - [x] `type(T).name`
 - [x] `type(I).interfaceId`
-- [ ] **Partial** `abi.encode(...)`
+- [x] `abi.encode(...)`
 - [ ] **Partial** `abi.encodePacked(...)`
 - [ ] **Partial** `abi.encodeWithSignature(...)`
 - [ ] **Partial** `abi.encodeWithSelector(...)`
@@ -230,8 +230,8 @@ Checked items are supported within the [documented NeoVM scope](docs/SOLIDITY_SU
 - [x] `sha256(...)`
 - [x] `ecrecover(...)`
 - [x] `selfdestruct(addr)`
-- [ ] **Partial** `address.call(...)`
-- [ ] **Partial** `address.staticcall(...)`
+- [x] `address.call(...)`
+- [x] `address.staticcall(...)`
 - [ ] **Blocked** `address.delegatecall(...)` / `callcode(...)`
 - [x] `address.transfer(amount)`
 - [x] `address.send(amount)`
