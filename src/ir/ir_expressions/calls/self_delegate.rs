@@ -622,13 +622,15 @@ fn emit_decode_array(
         ]);
         emit_read_index(data, Instruction::LoadLocal(pos), failed, out);
         out.extend([
-            // Element offsets are relative to the start of the array encoding,
-            // which is the length word — one word before `base`.
+            // An array is a length word followed by a tuple of its elements,
+            // so an element offset is measured from the element head area —
+            // `base`, one word past the length word. Measured against solc
+            // 0.8.30: `bytes[]` of two payloads encodes
+            // `length || 64 || 128 || ...`, with the first payload at
+            // `base + 64`.
             Instruction::LoadLocal(run),
             Instruction::LoadLocal(base),
             Instruction::BinaryOp(BinaryOperator::Sub),
-            int(32),
-            Instruction::BinaryOp(BinaryOperator::Add),
             Instruction::BinaryOp(BinaryOperator::Eq),
             Instruction::JumpIf { target: failed },
         ]);
@@ -682,6 +684,22 @@ fn emit_decode_array(
             Instruction::StoreLocal(run),
         ]);
     }
+    // Allocate the result up front and fill it in place, the way
+    // `abi_decode_dynamic` builds a decoded array. Pushing one element per
+    // iteration and `PACK`ing at the end grows the evaluation stack on every
+    // lap, and the manifest permission dataflow joins abstract states by stack
+    // depth, so it never converges on such a loop.
+    let array = ctx.allocate_local(
+        format!("#array_{id}"),
+        Some(ValueType::Array(Box::new(element.clone()))),
+    );
+    out.extend([
+        Instruction::LoadLocal(count),
+        Instruction::NewArray {
+            element_type: element.clone(),
+        },
+        Instruction::StoreLocal(array),
+    ]);
     let walk = ctx.next_label();
     let walked = ctx.next_label();
     out.extend([
@@ -690,6 +708,9 @@ fn emit_decode_array(
         Instruction::LoadLocal(count),
         Instruction::BinaryOp(BinaryOperator::Lt),
         Instruction::JumpIf { target: walked },
+        // `SETITEM` pops the item, then the key, then the collection.
+        Instruction::LoadLocal(array),
+        Instruction::LoadLocal(index),
     ]);
     if element_is_dynamic {
         emit_materialize_bytes_tail(data, run, ctx, out);
@@ -705,23 +726,14 @@ fn emit_decode_array(
         emit_static_word(data, Instruction::LoadLocal(pos), element, out);
     }
     out.extend([
+        Instruction::ArraySet,
         Instruction::LoadLocal(index),
         int(1),
         Instruction::BinaryOp(BinaryOperator::Add),
         Instruction::StoreLocal(index),
         Instruction::Jump { target: walk },
         Instruction::Label(walked),
-    ]);
-
-    // Elements were pushed in declaration order, so `PACK` (which builds index
-    // 0 from the TOP of the stack) yields the reversed array. `REVERSEITEMS`
-    // pops its operand and reverses it in place through the shared handle, so
-    // a `DUP` first keeps the array on the stack.
-    out.extend([
-        Instruction::LoadLocal(count),
-        Instruction::Pack,
-        Instruction::Dup,
-        Instruction::ReverseItems,
+        Instruction::LoadLocal(array),
         Instruction::StoreLocal(arg),
     ]);
 }

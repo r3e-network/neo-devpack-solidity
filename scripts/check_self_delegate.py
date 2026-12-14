@@ -125,13 +125,16 @@ def static_array_tail(values) -> bytes:
 def dynamic_array_tail(payloads) -> bytes:
     """ABI tail of a `bytes[]` / `string[]`: length, element offsets, element data.
 
-    Element offsets are relative to the start of this tail, which is where the
-    decoder starts walking after consuming the head offset word.
+    An array is a length word followed by a tuple of its elements, so an
+    element offset is measured from the ELEMENT HEAD AREA — one word past the
+    length word. Measured against solc 0.8.30: `bytes[]` of two payloads
+    encodes `length || 64 || 128 || ...`, with the first payload at
+    `base + 64`, i.e. offsets start at `32 * count`, not `32 + 32 * count`.
     """
     count = len(payloads)
     offsets, data = [], b""
     for payload in payloads:
-        offsets.append(32 + 32 * count + len(data))
+        offsets.append(32 * count + len(data))
         padded = (len(payload) + 31) // 32 * 32
         data += word(len(payload)) + payload + b"\x00" * (padded - len(payload))
     return word(count) + b"".join(word(o) for o in offsets) + data
@@ -415,6 +418,27 @@ def check_self_contained(compiler, work, run, xp):
     if chain.integer(probe, "order") != 121:
         raise ValueError(f"nested batch order: {chain.integer(probe, 'order')}")
 
+    # 11. Solidity builds the frame itself with `abi.encodeCall` and
+    #     self-delegates it, so the encoder and the frame decoder have to agree
+    #     with each other AND with solc. The hand-built frames above only
+    #     exercise the decoder, which is how a wrong offset anchor could hide.
+    probe = fresh("encode-and-delegate")
+    state, stack, exc = chain.commit(
+        probe, "encodeAndDelegate", [bytes_array_arg([b"ab", b"cde"])]
+    )
+    if state != "HALT":
+        raise ValueError(f"encodeAndDelegate faulted: {exc}")
+    if int(stack[0]["value"]) != 5:
+        raise ValueError(f"encodeAndDelegate total: got {stack[0]['value']}, want 5")
+
+    state, stack, exc = chain.commit(
+        probe, "encodeAndDelegateEdges", [bytes_array_arg([b"ab", b"x", b"cde"])]
+    )
+    if state != "HALT":
+        raise ValueError(f"encodeAndDelegateEdges faulted: {exc}")
+    if int(stack[0]["value"]) != 2003:
+        raise ValueError(f"encodeAndDelegateEdges: got {stack[0]['value']}, want 2003")
+
     return dict(
         probe="SelfDelegateProbe",
         deployments=len(deployed),
@@ -426,6 +450,7 @@ def check_self_contained(compiler, work, run, xp):
         noPerCallRollback=True,
         arrayArgumentsDecoded=True,
         malformedArrayRejected=True,
+        encodeAndDelegateAgrees=True,
     )
 
 

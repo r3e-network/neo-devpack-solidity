@@ -135,4 +135,23 @@ contract SelfDelegateProbe {
     {
         (ok, ret) = target.delegatecall(data);
     }
+
+    /// End to end: Solidity itself builds the frame with `abi.encodeCall` and
+    /// self-delegates it, so the encoder and the frame decoder must agree with
+    /// each other AND with what solc emits. The hand-built frames elsewhere in
+    /// the probe only exercise the decoder.
+    function encodeAndDelegate(bytes[] calldata parts) external returns (uint256 total) {
+        (bool ok, bytes memory ret) =
+            address(this).delegatecall(abi.encodeCall(this.totalSize, (parts)));
+        require(ok, "delegate failed");
+        total = abi.decode(ret, (uint256));
+    }
+
+    /// Same, routed at `edges`, whose result is order-sensitive.
+    function encodeAndDelegateEdges(bytes[] calldata parts) external returns (uint256) {
+        (bool ok, bytes memory ret) =
+            address(this).delegatecall(abi.encodeCall(this.edges, (parts)));
+        require(ok, "delegate failed");
+        return abi.decode(ret, (uint256));
+    }
 }
