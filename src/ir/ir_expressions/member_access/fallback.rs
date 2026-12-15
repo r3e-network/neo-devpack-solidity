@@ -88,6 +88,12 @@ pub(crate) fn lower_generic_member_access(
     }
 
     if let Some(reference) = resolve_storage_reference(expr, ctx) {
+        // Reading a storage aggregate (`s.b` for a fixed/dynamic array field,
+        // or a storage-array value) as an expression must materialize the
+        // aggregate value, not read a single scalar/length slot.
+        if matches!(reference.value_type, ValueType::Array(_)) {
+            return emit_storage_value_load(&reference, ctx, instructions);
+        }
         return emit_storage_load(&reference, ctx, instructions);
     }
 

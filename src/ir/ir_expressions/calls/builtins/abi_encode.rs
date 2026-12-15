@@ -190,11 +190,28 @@ pub(crate) fn abi_fixed_array_dims(
     while let Expression::Parenthesis(_, inner) = current {
         current = inner.as_ref();
     }
-    let Expression::Variable(identifier) = current else {
-        return None;
-    };
-    ctx.fixed_array_dims_for_name(&identifier.name)
-        .map(<[usize]>::to_vec)
+    match current {
+        Expression::Variable(identifier) => ctx
+            .fixed_array_dims_for_name(&identifier.name)
+            .map(<[usize]>::to_vec),
+        // Struct field declared `T[N]` / `bytes[2]` etc.
+        Expression::MemberAccess(_, base, member) => {
+            let base_type = infer_type_from_expression(base, ctx).or_else(|| {
+                resolve_storage_reference(base, ctx).map(|reference| reference.value_type)
+            })?;
+            let ValueType::Struct { name, .. } = base_type else {
+                return None;
+            };
+            ctx.struct_field_fixed_dims(&name, &member.name)
+        }
+        // Indexing a fixed nested array drops its outermost dimension
+        // (`bytes[2][2]` indexed once is `bytes[2]`).
+        Expression::ArraySubscript(_, base, Some(_)) => {
+            let dims = abi_fixed_array_dims(base, ctx)?;
+            (dims.len() >= 2).then(|| dims[1..].to_vec())
+        }
+        _ => None,
+    }
 }
 
 /// Lower one argument whose declared type is a fixed-size array and emit its

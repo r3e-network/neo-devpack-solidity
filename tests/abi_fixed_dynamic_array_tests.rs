@@ -108,3 +108,34 @@ fn struct_with_fixed_dynamic_array_field_roundtrips() {
         num_bigint::BigInt::from(10224)
     );
 }
+
+#[test]
+fn fixed_dynamic_array_expressions_resolve_declared_dims() {
+    let expected = hex::decode(
+        "0000000000000000000000000000000000000000000000000000000000000020\
+         0000000000000000000000000000000000000000000000000000000000000040\
+         0000000000000000000000000000000000000000000000000000000000000080\
+         0000000000000000000000000000000000000000000000000000000000000001\
+         aa00000000000000000000000000000000000000000000000000000000000000\
+         0000000000000000000000000000000000000000000000000000000000000002\
+         bbcc000000000000000000000000000000000000000000000000000000000000",
+    )
+    .expect("hex");
+    let src = r#"contract C {
+        struct S { bytes[2] b; }
+        S s;
+        function field() external returns (bytes memory) {
+            s.b[0] = hex"aa"; s.b[1] = hex"bbcc";
+            return abi.encode(s.b);
+        }
+        function subArray() external pure returns (uint256) {
+            bytes[2][2] memory a;
+            a[0][0] = hex"aa"; a[0][1] = hex"bbcc";
+            bytes memory enc = abi.encode(a[0]);
+            bytes[2] memory b = abi.decode(enc, (bytes[2]));
+            return uint256(b[0].length) * 100 + uint256(b[1].length);
+        }
+    }"#;
+    assert_eq!(run(src, "field"), expected);
+    assert_eq!(run_u256(src, "subArray"), num_bigint::BigInt::from(102));
+}
