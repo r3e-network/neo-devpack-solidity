@@ -253,7 +253,7 @@ pub(crate) fn lower_abi_encode_head_tail_direct(
             head_slot_count += dims
                 .iter()
                 .try_fold(1usize, |acc, dim| acc.checked_mul(*dim))?
-                * abi_static_slot_count(&leaf)?;
+                * abi_static_slot_count_ctx(&leaf, ctx)?;
             continue;
         }
         if abi_value_type_is_dynamic_ctx(value_type, ctx) {

@@ -275,47 +275,23 @@ impl Function {
                         // Mirror the explicit `return;` path in
                         // return_revert.rs: load each declared return local
                         // (or a default for unnamed slots) and hand the
-                        // sequence to `abiEncode` so the main-frame RET
+                        // sequence to the shared encoder so the main-frame RET
                         // emits EVM-canonical BE-packed bytes rather than
                         // a serde_json-serialised StackItem::Array.
                         //
                         // Guarded on `is_externally_callable` — internal
                         // functions keep the Array shape so intra-contract
                         // callers can still destructure via `ArrayGet`.
-                        let static_slot_return = returns.iter().all(is_static_abi_slot_value_type);
-                        for (slot, value_type) in return_slots.iter().zip(returns.iter()) {
-                            if let Some(local_index) = slot {
-                                instructions.push(Instruction::LoadLocal(*local_index));
-                            } else {
-                                push_default_for_value_type(
-                                    value_type,
-                                    &mut ctx,
-                                    &mut instructions,
-                                );
-                            }
-                            if static_slot_return
-                                && !emit_static_abi_slot_for_value_type(
-                                    value_type,
-                                    &mut ctx,
-                                    &mut instructions,
-                                )
-                            {
-                                ctx.record_error("failed to encode static ABI return slot");
-                                break;
-                            }
-                        }
-                        if static_slot_return {
-                            instructions.push(Instruction::CallBuiltin {
-                                builtin: BuiltinCall::BytesConcat,
-                                arg_count: returns.len(),
-                            });
+                        if emit_external_multi_return(
+                            &returns,
+                            &return_slots,
+                            &mut ctx,
+                            &mut instructions,
+                        ) {
+                            instructions.push(Instruction::Return);
                         } else {
-                            instructions.push(Instruction::CallBuiltin {
-                                builtin: BuiltinCall::AbiEncode,
-                                arg_count: returns.len(),
-                            });
+                            instructions.push(Instruction::ReturnVoid);
                         }
-                        instructions.push(Instruction::Return);
                     } else {
                         // Legacy Array-packed shape for internal/private multi-return.
                         let tmp_id = ctx.next_label();

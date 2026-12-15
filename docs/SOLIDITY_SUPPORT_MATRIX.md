@@ -89,7 +89,7 @@ see `docs/internals/parity-and-limitations.md`.
 | `return`                  | ✅     | Single and multi-value returns                                                                              |
 | `emit Event(...)`         | ✅     | Maps to `Runtime.Notify`; indexed params supported                                                          |
 | `revert(...)`             | ✅     | Maps to NeoVM `ABORT` with message                                                                          |
-| `revert CustomError(...)` | ✅     | Named revert with args; `RevertNamedArgs` also handled                                                      |
+| `revert CustomError(...)` | ✅     | Named revert with args; `RevertNamedArgs` also handled. The selector renders declared fixed-array struct fields (`uint256[2]`) and inlines static struct args |
 | Variable declaration      | ✅     | Local variable definitions with optional initializer                                                        |
 | Block `{ ... }`           | ✅     | Scoped statement blocks                                                                                     |
 | `unchecked { ... }`       | ✅     | Suppresses Solidity 0.8 checked-arithmetic guards inside the block; fixed-width arithmetic wraps, including `int256` add/sub/mul two's-complement wrap mod 2^256 (`type(int256).max + 1 == type(int256).min`). Checked mode still panics (0x11) |
@@ -111,7 +111,7 @@ see `docs/internals/parity-and-limitations.md`.
 | `view` / `pure`                  | ✅     | State mutability tracked and enforced at IR level                                                                                               |
 | `payable`                        | ⚠️     | Parsed; `payable` on non-receive functions warns (Neo has no native gas payment)                                                                |
 | `returns (T)`                    | ✅     | Single return type                                                                                                                              |
-| `returns (T1, T2, ...)`          | ✅     | Multi-return via NeoVM arrays                                                                                                                   |
+| `returns (T1, T2, ...)`          | ✅     | Externally-callable multi-returns encode canonical ABI words (static structs inline their fields, including `T[N]` fields); internal callers keep NeoVM arrays |
 | Function overloading             | ⚠️     | Supported with `neo_name` mangling; one canonical ABI name is preserved and non-primary overloads are exported under generated Neo method names |
 | `modifier`                       | ✅     | Full modifier expansion with `_` placeholder substitution                                                                                       |
 | `receive()`                      | ⚠️     | **Silently remapped** to `onNEP17Payment(address,uint256,bytes)` in the manifest when no explicit `onNEP17Payment` is declared (NEP-17 convention, see `src/solidity/convert/functions.rs:32`). Ethereum devs: the body is preserved but exported under a new ABI name. See "receive()/fallback() remapping" note below. |

@@ -15,7 +15,7 @@ description: "D. Functions from Solidity Feature Support."
 | `view` / `pure`                  |   ✅   | State mutability tracked and enforced at IR level.                                                                      |
 | `payable`                        |   ⚠️   | Parsed. `payable` on non-receive functions warns — Neo has no native gas payment in function calls.                     |
 | `returns (T)`                    |   ✅   | Single return type.                                                                                                     |
-| `returns (T1, T2, ...)`          |   ✅   | Multi-return via NeoVM arrays.                                                                                          |
+| `returns (T1, T2, ...)`          |   ✅   | Externally-callable multi-returns encode canonical ABI words (static structs inline their fields, including `T[N]` fields); internal callers keep NeoVM arrays. |
 | Function overloading             |   ⚠️   | Supported with Neo overload mangling. One canonical ABI name is kept; other overloads use generated `neo_name` entries. |
 | `modifier`                       |   ✅   | Full modifier expansion with `_` placeholder substitution.                                                              |
 | `receive()`                      |   ⚠️   | **Silently remapped** to `onNEP17Payment(address,uint256,bytes)` in the manifest when no explicit `onNEP17Payment` is declared. See detail below. |

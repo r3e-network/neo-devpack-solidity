@@ -63,9 +63,20 @@
   - `push_default_for_value_type` now allocates fixed-array struct fields as nested
     default arrays of the declared shape (an empty NEWARRAY 0 faulted on `s.b[0] = x`).
   - Decode helpers rebuild the nested Array shape for fixed-array struct fields.
+  - Follow-ups: custom-error canonical selector renders declared struct fields
+    `T[N]` (`Mixed(((uint256,uint256[2]),uint256),string)`); flatten path counts
+    static multi-slot fields via `emit_abi_struct_field_static_slots_ctx`;
+    externally-callable implicit multi-value returns expand static structs inline
+    (shared `emit_external_multi_return` used by `lower_implicit_return` and the
+    function fall-off epilogue); `infer_type_from_expression` recognizes
+    user-defined array type names (`S[2] memory arr;` now records `Array(Struct)`,
+    so `arr[0].field` reads/writes work); head+tail fixed array leaf slot count
+    uses the ctx-aware predicate.
   - Verified: `scripts/abi_ref/Enc.sol` 31 layouts, `scripts/check_abi_encode.py`
     31/31 byte-for-byte vs solc 0.8.30 on Neo Express (incl. `abi.decode` round-trips);
-    new IR runtime test; full `cargo test --locked` 2280 passed; docs synced.
+    new IR runtime tests (encode/decode round-trip, custom-error selector+payload,
+    implicit multi-return, fixed struct array head count); full `cargo test --locked`
+    2283 passed; docs synced.
 - **Unreleased** (2026-12-14): Fixed-size arrays encode as STATIC ABI types
   - `abi.encode(uint256[2])` used to emit the dynamic `offset || length || elements`
     wrapper, because `ValueType::Array` collapses `T[N]` and `T[]` and

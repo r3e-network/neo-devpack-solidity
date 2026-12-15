@@ -489,3 +489,191 @@ fn abi_encode_and_decode_round_trip_fixed_array_struct_fields() {
         "a fixed array of static struct fields expands to its inline words"
     );
 }
+
+/// A struct declaration can put a fixed-size array field anywhere in its
+/// nesting, and the ABI canonical type must render the declared bound:
+/// `Outer{ FixedS inner; uint256 z }` with `FixedS.b` declared `uint256[2]`
+/// hashes as `((uint256,uint256[2]),uint256)`, not `((uint256,uint256[]),...)`.
+/// The payload must inline every static word (including the nested struct's
+/// fixed-array field) and point the dynamic string at its tail.
+#[test]
+fn custom_error_nested_struct_fixed_array_selector_and_payload() {
+    use neo_devpack_solidity::runtime::types::StackItem;
+    use neo_devpack_solidity::runtime::{NeoRuntime, RuntimeConfig};
+
+    let source = r#"
+    pragma solidity ^0.8.20;
+
+    contract RevertNested {
+        struct FixedS { uint256 a; uint256[2] b; }
+        struct Outer { FixedS inner; uint256 z; }
+        error Mixed(Outer o, string msg);
+
+        function fail(string memory m) external pure {
+            revert Mixed(Outer(FixedS(1, [uint256(2), uint256(3)]), 4), m);
+        }
+    }
+    "#;
+
+    let artifacts = compile_contracts(source, false, 2).expect("compilation failed");
+    let art = artifacts
+        .iter()
+        .find(|artifact| artifact.metadata.name == "RevertNested")
+        .expect("RevertNested artifact");
+    let mut runtime = NeoRuntime::new(RuntimeConfig::default()).expect("runtime");
+    let result = runtime
+        .call_method(
+            &art.bytecode,
+            &art.tokens,
+            &art.manifest,
+            "fail",
+            &[StackItem::byte_array(b"hi".to_vec())],
+        )
+        .expect("fail call");
+    assert!(!result.is_success(), "fail() must revert");
+
+    // solc 0.8.30: keccak256("Mixed(((uint256,uint256[2]),uint256),string)")[..4]
+    // followed by [1, 2, 3, 4, offset=0xa0, len=2, "hi" padded].
+    let mut expected = Vec::new();
+    expected.extend_from_slice(&[0x51, 0xbc, 0xf4, 0xb7]);
+    for value in [1u64, 2, 3, 4] {
+        let mut slot = [0u8; 32];
+        slot[24..].copy_from_slice(&value.to_be_bytes());
+        expected.extend_from_slice(&slot);
+    }
+    let mut offset = [0u8; 32];
+    offset[31] = 0xa0;
+    expected.extend_from_slice(&offset);
+    let mut len = [0u8; 32];
+    len[31] = 2;
+    expected.extend_from_slice(&len);
+    let mut data = [0u8; 32];
+    data[0] = b'h';
+    data[1] = b'i';
+    expected.extend_from_slice(&data);
+
+    assert_eq!(
+        result.return_data, expected,
+        "custom error payload must match solc (selector with uint256[2] and inline struct words)"
+    );
+}
+
+/// Implicit named returns with a static multi-slot struct must inline the
+/// struct's words (including a `uint256[2]` field) beside the other return
+/// value, exactly as solc encodes the tuple.
+#[test]
+fn implicit_multi_return_inlines_static_struct_fields() {
+    use neo_devpack_solidity::runtime::types::StackItem;
+    use neo_devpack_solidity::runtime::{NeoRuntime, RuntimeConfig};
+
+    let source = r#"
+    pragma solidity ^0.8.20;
+
+    contract ImplicitStructTuple {
+        struct FixedS { uint256 a; uint256[2] b; }
+
+        function values() public pure returns (FixedS memory s, uint256 x) {
+            s.a = 1;
+            s.b[0] = 2;
+            s.b[1] = 3;
+            x = 4;
+        }
+    }
+    "#;
+
+    let artifacts = compile_contracts(source, false, 2).expect("compilation failed");
+    let art = artifacts
+        .iter()
+        .find(|artifact| artifact.metadata.name == "ImplicitStructTuple")
+        .expect("ImplicitStructTuple artifact");
+    let mut runtime = NeoRuntime::new(RuntimeConfig::default()).expect("runtime");
+    let result = runtime
+        .call_method(
+            &art.bytecode,
+            &art.tokens,
+            &art.manifest,
+            "values",
+            &[] as &[StackItem],
+        )
+        .expect("values call");
+    assert!(
+        result.is_success(),
+        "values() must succeed: {:?}",
+        result.exception
+    );
+
+    let mut expected = vec![0u8; 128];
+    for (slot, value) in [1u64, 2, 3, 4].iter().enumerate() {
+        expected[slot * 32 + 24..slot * 32 + 32].copy_from_slice(&value.to_be_bytes());
+    }
+    assert_eq!(
+        result.return_data, expected,
+        "implicit return tuple must inline the struct's 3 words followed by x"
+    );
+}
+
+/// `abi.encode(arr, "hi")` where `arr` is a fixed-size array of a struct that
+/// itself has a fixed-size array field: the head section must count the
+/// struct leaf's bytes through the context-aware slot count, so the array's
+/// 6 inline words precede the string offset (`0xe0`), matching solc.
+#[test]
+fn abi_encode_fixed_struct_array_head_counts_nested_slots() {
+    use neo_devpack_solidity::runtime::types::StackItem;
+    use neo_devpack_solidity::runtime::{NeoRuntime, RuntimeConfig};
+
+    let source = r#"
+    pragma solidity ^0.8.20;
+
+    contract EncodeFixedStructArray {
+        struct FixedS { uint256 a; uint256[2] b; }
+
+        function enc() public pure returns (bytes memory) {
+            FixedS[2] memory arr;
+            arr[0].a = 1;
+            arr[0].b[0] = 2;
+            arr[0].b[1] = 3;
+            arr[1].a = 4;
+            arr[1].b[0] = 5;
+            arr[1].b[1] = 6;
+            return abi.encode(arr, "hi");
+        }
+    }
+    "#;
+
+    let artifacts = compile_contracts(source, false, 2).expect("compilation failed");
+    let art = artifacts
+        .iter()
+        .find(|artifact| artifact.metadata.name == "EncodeFixedStructArray")
+        .expect("EncodeFixedStructArray artifact");
+    let mut runtime = NeoRuntime::new(RuntimeConfig::default()).expect("runtime");
+    let result = runtime
+        .call_method(
+            &art.bytecode,
+            &art.tokens,
+            &art.manifest,
+            "enc",
+            &[] as &[StackItem],
+        )
+        .expect("enc call");
+    assert!(
+        result.is_success(),
+        "enc() must succeed: {:?}",
+        result.exception
+    );
+
+    // The `bytes memory` return value itself is handed back verbatim (no
+    // outer offset/len wrapper), so the bytes are the ABI body solc produces:
+    // 6 inline words, the string offset 0xe0, length 2, "hi" padded.
+    let mut expected = vec![0u8; 288];
+    for (slot, value) in [1u64, 2, 3, 4, 5, 6].iter().enumerate() {
+        expected[slot * 32 + 24..slot * 32 + 32].copy_from_slice(&value.to_be_bytes());
+    }
+    expected[6 * 32 + 31] = 0xe0;
+    expected[7 * 32 + 31] = 2;
+    expected[8 * 32] = b'h';
+    expected[8 * 32 + 1] = b'i';
+    assert_eq!(
+        result.return_data, expected,
+        "fixed array of struct leaves must inline 6 words with the tail offset at 0xe0"
+    );
+}

@@ -9,7 +9,7 @@ use super::*;
 /// IR's `ValueType` tree (which already carries resolved field types) so
 /// the revert-selector path doesn't need the solang-level string→fields map
 /// that `solidity_analyse.rs` built for Task #106.
-pub(crate) fn value_type_canonical_abi(ty: &ValueType) -> String {
+pub(crate) fn value_type_canonical_abi(ty: &ValueType, ctx: &LoweringContext) -> String {
     match ty {
         ValueType::Integer { signed: true, bits } => format!("int{bits}"),
         ValueType::Integer {
@@ -23,11 +23,28 @@ pub(crate) fn value_type_canonical_abi(ty: &ValueType) -> String {
             fixed_len: Some(len),
         } => format!("bytes{len}"),
         ValueType::ByteArray { fixed_len: None } => "bytes".to_string(),
-        ValueType::Array(inner) => format!("{}[]", value_type_canonical_abi(inner)),
-        ValueType::Struct { fields, .. } => {
+        ValueType::Array(inner) => format!("{}[]", value_type_canonical_abi(inner, ctx)),
+        ValueType::Struct { name, fields } => {
             let parts: Vec<String> = fields
                 .iter()
-                .map(|f| value_type_canonical_abi(&f.ty))
+                .map(|f| {
+                    // `ValueType::Array` collapses `T[N]` into `T[]`; the
+                    // declared bound lives in the context. Render it back so
+                    // the selector hashes `uint256[2]`, not `uint256[]`.
+                    if let Some(dims) = ctx.struct_field_fixed_dims(name, &f.name) {
+                        let mut leaf = &f.ty;
+                        while let ValueType::Array(inner) = leaf {
+                            leaf = inner.as_ref();
+                        }
+                        let base = value_type_canonical_abi(leaf, ctx);
+                        // Dimensions are stored outermost-first; the Solidity
+                        // spelling writes them innermost-first (`uint[2][3]`).
+                        let suffix: String = dims.iter().rev().map(|d| format!("[{d}]")).collect();
+                        format!("{base}{suffix}")
+                    } else {
+                        value_type_canonical_abi(&f.ty, ctx)
+                    }
+                })
                 .collect();
             format!("({})", parts.join(","))
         }
@@ -96,7 +113,7 @@ pub(crate) fn revert_arg_canonical_type(expr: &Expression, ctx: &LoweringContext
     // infer) AND the constructor-call path (`Actor(...)`) which has no
     // inference rule but resolves via `resolve_struct_type_by_name`.
     if let Some(struct_ty) = resolve_struct_type_for_revert_arg(expr, ctx) {
-        return value_type_canonical_abi(&struct_ty);
+        return value_type_canonical_abi(&struct_ty, ctx);
     }
     match infer_type_from_expression(expr, ctx) {
         Some(ValueType::Integer { signed: true, bits }) => format!("int{bits}"),
@@ -111,7 +128,7 @@ pub(crate) fn revert_arg_canonical_type(expr: &Expression, ctx: &LoweringContext
             fixed_len: Some(len),
         }) => format!("bytes{len}"),
         Some(ValueType::ByteArray { fixed_len: None }) => "bytes".to_string(),
-        Some(ValueType::Array(inner)) => format!("{}[]", value_type_canonical_abi(&inner)),
+        Some(ValueType::Array(inner)) => format!("{}[]", value_type_canonical_abi(&inner, ctx)),
         _ => "bytes".to_string(),
     }
 }
@@ -161,23 +178,15 @@ pub(crate) fn lower_and_flatten_revert_arg(
                         BigInt::from(i as u64),
                     )));
                     instructions.push(Instruction::ArrayGet);
-                    // A fixed-size array field is static in the ABI: expand it
-                    // to its inline words so the runtime `AbiEncode` sees the
-                    // same scalar slots as any other static field.
-                    if let Some(dims) = ctx.struct_field_fixed_dims(name, &field.name) {
-                        if let Some(leaf) = array_leaf_static_value_type_ctx(&field.ty, ctx) {
-                            if let Some(words) = emit_abi_fixed_array_flat_slots(
-                                &dims,
-                                &leaf,
-                                ctx,
-                                instructions,
-                            ) {
-                                flat_count += words;
-                                continue;
-                            }
-                        }
+                    // A static field is an inline run of ABI words, not one
+                    // stack item: a fixed-size array expands to its leaves and
+                    // a nested all-static struct expands recursively. Count the
+                    // words actually emitted so `AbiEncode` sees the same
+                    // scalar slots solc does.
+                    match emit_abi_struct_field_static_slots_ctx(name, field, ctx, instructions) {
+                        Some(slots) => flat_count += slots,
+                        None => return 0,
                     }
-                    flat_count += 1;
                 }
                 return flat_count;
             }
@@ -237,10 +246,10 @@ pub(crate) fn declared_error_param_canonical(raw: &str, ctx: &LoweringContext) -
                 .get(other)
                 .or_else(|| ctx.value_types.get(name))
             {
-                return value_type_canonical_abi(alias);
+                return value_type_canonical_abi(alias, ctx);
             }
             if let Some(struct_ty) = resolve_struct_type_by_name(ctx, name) {
-                return value_type_canonical_abi(&struct_ty);
+                return value_type_canonical_abi(&struct_ty, ctx);
             }
             other.to_string()
         }

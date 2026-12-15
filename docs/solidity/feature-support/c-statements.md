@@ -18,7 +18,7 @@ description: "C. Statements from Solidity Feature Support."
 | `return`                  |   ✅   | Single and multi-value returns.                                                                              |
 | `emit Event(...)`         |   ✅   | Maps to `Runtime.Notify`. Indexed params supported.                                                          |
 | `revert(...)`             |   ✅   | Maps to NeoVM `ABORT` with message.                                                                          |
-| `revert CustomError(...)` |   ✅   | Named revert with args.                                                                                      |
+| `revert CustomError(...)` |   ✅   | Named revert with args. The selector renders declared fixed-array struct fields (`uint256[2]`) and inlines static struct args.                    |
 | Variable declaration      |   ✅   | Local variable definitions with optional initializer.                                                        |
 | Block `{ ... }`           |   ✅   | Scoped statement blocks.                                                                                     |
 | `unchecked { ... }`       |   ✅   | Suppresses Solidity 0.8 checked-arithmetic guards inside the block; wrapping semantics are preserved for supported integer arithmetic. |

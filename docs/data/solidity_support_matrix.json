@@ -765,7 +765,7 @@
       "sourceRefs": [
         "docs/SOLIDITY_SUPPORT_MATRIX.md"
       ],
-      "notes": "Named revert with args; `RevertNamedArgs` also handled",
+      "notes": "Named revert with args; `RevertNamedArgs` also handled. The selector renders declared fixed-array struct fields (`uint256[2]`) and inlines static struct args.",
       "compileStatus": "supported",
       "runtimeStatus": "supported",
       "strictCompileStatus": "supported"
@@ -990,7 +990,7 @@
       "sourceRefs": [
         "docs/SOLIDITY_SUPPORT_MATRIX.md"
       ],
-      "notes": "Multi-return via NeoVM arrays",
+      "notes": "Externally-callable multi-returns encode canonical ABI words (static structs inline their fields, including `T[N]` fields); internal callers keep NeoVM arrays",
       "compileStatus": "supported",
       "runtimeStatus": "supported",
       "strictCompileStatus": "supported"

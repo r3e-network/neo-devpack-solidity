@@ -173,6 +173,33 @@ pub(crate) fn is_type_expression(expr: &Expression) -> bool {
     }
 }
 
+/// True when `expr` names a declared type (struct, enum, contract or
+/// user-defined value type) rather than a value binding.
+///
+/// `solang_parser` parses a user-defined array type such as `FixedS[2]` with a
+/// bare `Variable("FixedS")` base, which the structural
+/// [`is_type_expression`] check misses. Without this, a local declaration of
+/// `FixedS[2] memory arr;` inferred no type at all, so `arr[0].field` both read
+/// and wrote the wrong value.
+fn is_named_type_expression(expr: &Expression, ctx: &LoweringContext) -> bool {
+    match expr {
+        Expression::Variable(id) => {
+            ctx.resolve_local(&id.name).is_none()
+                && !ctx.param_index_map.contains_key(&id.name)
+                && !ctx.state_index_map.contains_key(&id.name)
+                && (ctx.enum_variant_map.contains_key(&id.name)
+                    || ctx.is_contract_type_name(&id.name)
+                    || ctx.value_types.contains_key(&id.name)
+                    || infer_defined_struct_type_by_name(ctx, &id.name).is_some())
+        }
+        // Qualified type name `Lib.Struct`.
+        Expression::MemberAccess(_, _, id) => {
+            infer_defined_struct_type_by_name(ctx, &id.name).is_some()
+        }
+        _ => false,
+    }
+}
+
 // `stacker::maybe_grow` wrapper — this function recurses through
 // `Parenthesis`, `Conditional`, and `MemberAccess` arms. Deeply nested
 // sources (e.g. 30k-paren chains, 10k-long `a.b.c.d...` selectors) would
@@ -496,7 +523,7 @@ pub(crate) fn infer_type_from_expression_inner(
                 // `EQUAL(ByteString, Integer)` is false on a real node) and keeps
                 // cast / abi-encode paths consistent with the runtime type.
                 Some(ValueType::ByteArray { fixed_len: Some(1) })
-            } else if is_type_expression(array) {
+            } else if is_type_expression(array) || is_named_type_expression(array, ctx) {
                 // Task #185: Fixed-size array type expression `T[N]` (e.g. the outer
                 // element type of a multi-dim declaration `uint[3][2] memory a;`).
                 // solang-parser represents this as `ArraySubscript(T, Some(N))` in type

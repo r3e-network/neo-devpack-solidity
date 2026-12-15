@@ -543,6 +543,123 @@ pub(crate) fn wrap_external_single_array_return_value(
     true
 }
 
+/// Emit the EVM-canonical ABI encoding of an externally-callable function's
+/// multi-value return, leaving the encoded bytes on the stack. Shared by the
+/// implicit `return;` path and the fall-off-end epilogue in the function
+/// builder so both produce the same bytes for identical signatures.
+///
+/// * All-static returns (including all-static structs and struct fields
+///   declared `T[N]`) expand each value into its inline words and concatenate
+///   them.
+/// * A mixed tuple containing a static multi-slot value routes the values
+///   through the shared head+tail tuple encoder, because the runtime
+///   `AbiEncode` handler would classify a struct `Array` as dynamic.
+/// * Everything else keeps the legacy single-slot/dynamic shape.
+///
+/// Returns `false` (already recorded on `ctx`) on a fatal lowering error.
+pub(crate) fn emit_external_multi_return(
+    return_types: &[ValueType],
+    return_slots: &[Option<usize>],
+    ctx: &mut LoweringContext,
+    instructions: &mut Vec<Instruction>,
+) -> bool {
+    let static_counts: Option<Vec<usize>> = return_types
+        .iter()
+        .map(|ty| abi_static_slot_count_ctx(ty, ctx))
+        .collect();
+    if let Some(counts) = static_counts {
+        let mut total = 0usize;
+        for ((slot, value_type), expected) in return_slots
+            .iter()
+            .zip(return_types.iter())
+            .zip(counts.iter())
+        {
+            if let Some(local_index) = slot {
+                instructions.push(Instruction::LoadLocal(*local_index));
+            } else {
+                push_default_for_value_type(value_type, ctx, instructions);
+            }
+            match emit_abi_static_slots_for_stack_value(value_type, ctx, instructions) {
+                Some(emitted) if emitted == *expected => total += emitted,
+                _ => {
+                    ctx.record_error("failed to encode static ABI return slot");
+                    return false;
+                }
+            }
+        }
+        instructions.push(Instruction::CallBuiltin {
+            builtin: BuiltinCall::BytesConcat,
+            arg_count: total,
+        });
+        return true;
+    }
+
+    let needs_inline_static = return_types
+        .iter()
+        .any(|ty| abi_static_slot_count_ctx(ty, ctx).is_some_and(|n| n > 1));
+    let tuple_encodable = return_types.iter().all(|ty| {
+        abi_static_slot_count_ctx(ty, ctx).is_some()
+            || abi_dynamic_value_type_is_supported_ctx(ty, ctx)
+    });
+    if needs_inline_static && tuple_encodable {
+        let mut locals = Vec::with_capacity(return_types.len());
+        for (slot, value_type) in return_slots.iter().zip(return_types.iter()) {
+            if let Some(local_index) = slot {
+                locals.push(*local_index);
+            } else {
+                let tmp_id = ctx.next_label();
+                let local = ctx.allocate_local(
+                    format!("#implicit_return_{tmp_id}"),
+                    Some(value_type.clone()),
+                );
+                push_default_for_value_type(value_type, ctx, instructions);
+                instructions.push(Instruction::StoreLocal(local));
+                locals.push(local);
+            }
+        }
+        let head_slot_count: usize = return_types
+            .iter()
+            .map(|ty| abi_static_slot_count_ctx(ty, ctx).unwrap_or(1))
+            .sum();
+        if emit_abi_tuple_locals(&locals, return_types, head_slot_count, ctx, instructions)
+            != Some(true)
+        {
+            ctx.record_error("failed to encode ABI return tuple");
+            return false;
+        }
+        return true;
+    }
+
+    // Legacy single-slot/dynamic shape: hand the loaded values to the runtime
+    // `AbiEncode` handler.
+    let static_slot_return = return_types.iter().all(is_static_abi_slot_value_type);
+    for (slot, value_type) in return_slots.iter().zip(return_types.iter()) {
+        if let Some(local_index) = slot {
+            instructions.push(Instruction::LoadLocal(*local_index));
+        } else {
+            push_default_for_value_type(value_type, ctx, instructions);
+        }
+        if static_slot_return
+            && !emit_static_abi_slot_for_value_type(value_type, ctx, instructions)
+        {
+            ctx.record_error("failed to encode static ABI return slot");
+            return false;
+        }
+    }
+    if static_slot_return {
+        instructions.push(Instruction::CallBuiltin {
+            builtin: BuiltinCall::BytesConcat,
+            arg_count: return_types.len(),
+        });
+    } else {
+        instructions.push(Instruction::CallBuiltin {
+            builtin: BuiltinCall::AbiEncode,
+            arg_count: return_types.len(),
+        });
+    }
+    true
+}
+
 /// Implicit `return;` (and the fall-off-end epilogue) for functions with
 /// named return variables: load each declared return slot and emit the
 /// shape matching the explicit-return path for the same signature.
@@ -588,30 +705,8 @@ pub(crate) fn lower_implicit_return(
         // internal/private functions, preserve the legacy Array shape so
         // intra-contract callers can destructure via `ArrayGet`.
         if ctx.is_externally_callable() {
-            let static_slot_return = return_types.iter().all(is_static_abi_slot_value_type);
-            for (slot, value_type) in return_slots.iter().zip(return_types.iter()) {
-                if let Some(local_index) = slot {
-                    instructions.push(Instruction::LoadLocal(*local_index));
-                } else {
-                    push_default_for_value_type(value_type, ctx, instructions);
-                }
-                if static_slot_return
-                    && !emit_static_abi_slot_for_value_type(value_type, ctx, instructions)
-                {
-                    ctx.record_error("failed to encode static ABI return slot");
-                    return false;
-                }
-            }
-            if static_slot_return {
-                instructions.push(Instruction::CallBuiltin {
-                    builtin: BuiltinCall::BytesConcat,
-                    arg_count: return_types.len(),
-                });
-            } else {
-                instructions.push(Instruction::CallBuiltin {
-                    builtin: BuiltinCall::AbiEncode,
-                    arg_count: return_types.len(),
-                });
+            if !emit_external_multi_return(return_types, return_slots, ctx, instructions) {
+                return false;
             }
             instructions.push(Instruction::Return);
             return true;
