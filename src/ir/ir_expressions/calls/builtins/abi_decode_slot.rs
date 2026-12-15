@@ -98,8 +98,50 @@ pub(crate) fn emit_abi_decode_u256_at(
     });
 }
 
-/// Read the u256 stored at the runtime byte offset held in `offset_local`.
-/// Same low-8-bytes shortcut as [`emit_abi_decode_u256_at`].
+/// Validate a decoded `bool` word and convert it to a Neo `Boolean`.
+///
+/// Consumes an Integer pushed by [`emit_abi_decode_u256_at`] /
+/// [`emit_abi_decode_u256_at_runtime`] (whose high-24-byte guard already
+/// rejected oversized slots). Solidity's ABI decoder rejects any value other
+/// than 0 or 1; previously `2` silently decoded as `true`.
+pub(crate) fn emit_abi_decode_bool_value(
+    ctx: &mut LoweringContext,
+    instructions: &mut Vec<Instruction>,
+) {
+    let tmp = ctx.allocate_local("__abi_decode_bool_tmp".to_string(), None);
+    let check_one = ctx.next_label();
+    let ok = ctx.next_label();
+    let panic = ctx.next_label();
+    let done = ctx.next_label();
+    instructions.push(Instruction::StoreLocal(tmp));
+    let zero = Instruction::PushLiteral(LiteralValue::Integer(BigInt::zero()));
+    let one = Instruction::PushLiteral(LiteralValue::Integer(BigInt::one()));
+    // value == 0: Eq true, JumpIf falls through -> ok; value != 0: jump to
+    // check_one to distinguish 1 from anything else.
+    instructions.extend([
+        Instruction::LoadLocal(tmp),
+        zero,
+        Instruction::BinaryOp(BinaryOperator::Eq),
+        Instruction::JumpIf { target: check_one },
+        Instruction::Jump { target: ok },
+        Instruction::Label(check_one),
+        Instruction::LoadLocal(tmp),
+        one,
+        Instruction::BinaryOp(BinaryOperator::Eq),
+        Instruction::JumpIf { target: panic },
+        Instruction::Label(ok),
+        Instruction::LoadLocal(tmp),
+        Instruction::Convert {
+            target: ConvertTarget::Boolean,
+        },
+        Instruction::Jump { target: done },
+        Instruction::Label(panic),
+    ]);
+    emit_panic(0x41, instructions);
+    instructions.push(Instruction::Label(done));
+}
+
+/// Read the u256 stored at the runtime byte offset held in `offset_local`. Same low-8-bytes shortcut as [`emit_abi_decode_u256_at`].
 pub(crate) fn emit_abi_decode_u256_at_runtime(
     buffer_local: usize,
     offset_local: usize,

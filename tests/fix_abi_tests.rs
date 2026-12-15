@@ -801,3 +801,56 @@ fn dynamic_errors_preserve_multibyte_lengths_and_padding() {
         }
     }
 }
+
+#[test]
+fn abi_decode_fixed_size_array_uses_declared_bound() {
+    assert_returns_true(
+        r#"// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+contract DecodeFixedArray {
+    function check() public pure returns (bool) {
+        uint256[2] memory a = [uint256(4), 5];
+        bytes memory enc = abi.encode(a);
+        uint256[2] memory b = abi.decode(enc, (uint256[2]));
+        return b[0] == 4 && b[1] == 5;
+    }
+}"#,
+    );
+}
+
+#[test]
+fn abi_decode_fixed_size_array_in_mixed_tuple_stays_inline() {
+    assert_returns_true(
+        r#"// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+contract DecodeFixedMixed {
+    function check() public pure returns (bool) {
+        uint256[2] memory a = [uint256(1), 2];
+        bytes memory enc = abi.encode(a, "hi");
+        (uint256[2] memory c, string memory s) =
+            abi.decode(enc, (uint256[2], string));
+        return c[0] == 1 && c[1] == 2 && keccak256(bytes(s)) == keccak256("hi");
+    }
+}"#,
+    );
+}
+
+#[test]
+fn abi_decode_rejects_non_boolean_word() {
+    let result = compile_and_execute(
+        r#"// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+contract C {
+    function check() public pure returns (bool) {
+        bytes memory enc = new bytes(32);
+        enc[31] = 0x02;
+        return abi.decode(enc, (bool));
+    }
+}"#,
+    );
+    assert!(
+        !result.success,
+        "abi.decode of 2 as bool must revert like solc, got {:?}",
+        result.return_data
+    );
+}

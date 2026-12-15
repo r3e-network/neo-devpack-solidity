@@ -104,6 +104,16 @@ pub(crate) fn try_lower_length_property(
     // catches in batch68_rr4.
     if let Some(reference) = resolve_storage_reference(inner, ctx) {
         if matches!(reference.value_type, ValueType::Array(_)) {
+            // A fixed-size array value (`m[k]` for `mapping(K => T[N])`, or a
+            // direct `T[N]` state variable) stores no runtime length, so
+            // reading its base slot yielded 0. Answer with the declared bound
+            // instead; dynamic arrays keep loading their length slot below.
+            if let Some(bound) = storage_reference_fixed_array_outer_bound(&reference, ctx) {
+                instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+                    BigInt::from(bound as u64),
+                )));
+                return Some(true);
+            }
             if !emit_storage_load(&reference, ctx, instructions) {
                 return Some(false);
             }
@@ -263,4 +273,34 @@ pub(crate) fn emit_external_code(ctx: &mut LoweringContext, out: &mut Vec<Instru
         },
         Instruction::Label(done),
     ]);
+}
+
+/// Declared outer bound of a fixed-size storage array reference, if known.
+///
+/// Walks the state variable's declared type string through the mapping layers
+/// named by `reference.key_expressions` (simple mapping-value arrays like
+/// `mapping(K => T[N])` have one key per mapping layer and no field path) and
+/// returns the outermost fixed dimension. `None` for dynamic arrays and for
+/// paths whose type string cannot be peeled (struct field paths), which keep
+/// their existing length-slot behavior.
+fn storage_reference_fixed_array_outer_bound(
+    reference: &StorageReference,
+    ctx: &LoweringContext,
+) -> Option<usize> {
+    if !reference.field_path.is_empty()
+        || !reference.trailing_key_expressions.is_empty()
+        || matches!(reference.value_type, ValueType::Mapping { .. })
+    {
+        return None;
+    }
+    let mut ty = ctx
+        .state_metadata(reference.state_index)?
+        .ty
+        .trim()
+        .to_string();
+    for _ in 0..reference.key_expressions.len() {
+        ty = mapping_value_type_str(&ty)?;
+    }
+    let (dims, _leaf) = parse_fixed_array_dim_string_with_leaf(&ty)?;
+    dims.first().copied()
 }

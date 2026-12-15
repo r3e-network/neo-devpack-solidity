@@ -32,8 +32,8 @@ pub(crate) fn lower_abi_decode_direct(
         return None;
     }
 
-    let types = abi_decode_value_types(&args[1], ctx)?;
-    if types.is_empty() {
+    let entries = abi_decode_type_entries(&args[1], ctx)?;
+    if entries.is_empty() {
         return None;
     }
 
@@ -48,9 +48,15 @@ pub(crate) fn lower_abi_decode_direct(
     // asymmetry for all-static structs: `abi.encode(S(7,9))` produces 64
     // canonical bytes, so `abi.decode(buf, (S))` must walk those slots
     // instead of handing raw ABI bytes to `StdLib.deserialize`.
-    let supported = types.iter().all(|value_type| {
-        abi_static_slot_count_ctx(value_type, ctx).is_some()
-            || abi_dynamic_decode_value_type_is_supported_ctx(value_type, ctx)
+    //
+    // A fixed-size array declared in the decode type (`abi.decode(buf,
+    // (uint256[2]))`) is static: the AST carries the bound even though
+    // `ValueType::Array` collapses `T[N]` and `T[]`. Without the per-entry
+    // dims it was taken for a dynamic array and read a bogus offset/length.
+    let supported = entries.iter().all(|(value_type, dims)| {
+        abi_decode_static_slots_for_entry(value_type, dims.as_deref(), ctx).is_some()
+            || (dims.is_none()
+                && abi_dynamic_decode_value_type_is_supported_ctx(value_type, ctx))
     });
     if !supported {
         return None;
@@ -65,17 +71,20 @@ pub(crate) fn lower_abi_decode_direct(
     let buffer_local = ctx.allocate_local("__abi_decode_buf".to_string(), None);
     instructions.push(Instruction::StoreLocal(buffer_local));
 
-    let any_dynamic = types
-        .iter()
-        .any(|value_type| abi_dynamic_decode_value_type_is_supported_ctx(value_type, ctx));
+    let any_dynamic = entries.iter().any(|(value_type, dims)| {
+        dims.is_none() && abi_dynamic_decode_value_type_is_supported_ctx(value_type, ctx)
+    });
 
     if !any_dynamic {
         // All declared types are static; total payload size is the SUM of
         // each type's slot count × 32 (multi-slot structs occupy one slot
         // per field, mirroring the encode side). Mismatches panic 0x41.
-        let expected_bytes: usize = types
+        let expected_bytes: usize = entries
             .iter()
-            .map(|value_type| abi_static_slot_count_ctx(value_type, ctx).unwrap_or(1) * 32)
+            .map(|(value_type, dims)| {
+                abi_decode_static_slots_for_entry(value_type, dims.as_deref(), ctx).unwrap_or(1)
+                    * 32
+            })
             .sum();
         let decode_ok_label = ctx.next_label();
         instructions.push(Instruction::LoadLocal(buffer_local));
@@ -95,9 +104,20 @@ pub(crate) fn lower_abi_decode_direct(
     // For the dynamic case we cannot statically know the total size; the
     // per-slot decoders bound-check the length / offset reads themselves.
 
-    if types.len() == 1 {
-        let value_type = &types[0];
-        if abi_dynamic_decode_value_type_is_supported_ctx(value_type, ctx) {
+    if entries.len() == 1 {
+        let (value_type, dims) = &entries[0];
+        if let Some(dims) = dims {
+            let leaf = array_leaf_static_value_type_ctx(value_type, ctx)
+                .expect("fixed decode array leaf is static");
+            let _ = emit_abi_decode_fixed_array_at_slot(
+                buffer_local,
+                0,
+                dims,
+                &leaf,
+                ctx,
+                instructions,
+            );
+        } else if abi_dynamic_decode_value_type_is_supported_ctx(value_type, ctx) {
             emit_abi_decode_dynamic_top_level(buffer_local, value_type, ctx, instructions);
         } else {
             emit_abi_decode_static_slot(buffer_local, 0, value_type, ctx, instructions);
@@ -110,7 +130,7 @@ pub(crate) fn lower_abi_decode_direct(
         Some(ValueType::Array(Box::new(ValueType::Any))),
     );
     instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
-        BigInt::from(types.len() as u64),
+        BigInt::from(entries.len() as u64),
     )));
     instructions.push(Instruction::NewArray {
         element_type: ValueType::Any,
@@ -121,12 +141,29 @@ pub(crate) fn lower_abi_decode_direct(
     // multi-slot static member (all-static struct) consumes one head slot
     // per field, shifting every subsequent member's slot position.
     let mut head_slot = 0usize;
-    for (index, value_type) in types.iter().enumerate() {
+    for (index, (value_type, dims)) in entries.iter().enumerate() {
         instructions.push(Instruction::LoadLocal(tuple_local));
         instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
             BigInt::from(index as u64),
         )));
-        if abi_dynamic_decode_value_type_is_supported_ctx(value_type, ctx) {
+        if let Some(dims) = dims {
+            let leaf = array_leaf_static_value_type_ctx(value_type, ctx)
+                .expect("fixed decode array leaf is static");
+            let _ = emit_abi_decode_fixed_array_at_slot(
+                buffer_local,
+                head_slot,
+                dims,
+                &leaf,
+                ctx,
+                instructions,
+            );
+            head_slot += abi_decode_static_slots_for_entry(
+                value_type,
+                Some(dims.as_slice()),
+                ctx,
+            )
+            .unwrap_or(1);
+        } else if abi_dynamic_decode_value_type_is_supported_ctx(value_type, ctx) {
             // Tuple member is dynamic: head slot at index `head_slot` is a
             // u256 byte-offset (relative to the start of the encoded
             // buffer) pointing at the value's tail. Walk that offset to
@@ -151,22 +188,52 @@ pub(crate) fn lower_abi_decode_direct(
     Some(true)
 }
 
+/// Number of 32-byte head slots a declared decode type occupies, honouring a
+/// fixed-size array bound carried by the decode type expression.
+fn abi_decode_static_slots_for_entry(
+    value_type: &ValueType,
+    fixed_dims: Option<&[usize]>,
+    ctx: &LoweringContext,
+) -> Option<usize> {
+    let Some(dims) = fixed_dims else {
+        return abi_static_slot_count_ctx(value_type, ctx);
+    };
+    if dims.is_empty() {
+        return None;
+    }
+    let leaf = array_leaf_static_value_type_ctx(value_type, ctx)?;
+    let leaf_slots = abi_static_slot_count_ctx(&leaf, ctx)?;
+    dims.iter()
+        .try_fold(leaf_slots, |acc, dim| acc.checked_mul(*dim))
+        .filter(|total| *total > 0)
+}
+
+/// One entry per type in the `abi.decode(buf, (T1, ...))` type argument: the
+/// inferred value type plus the declared fixed-array dimensions (outermost
+/// first) when the type expression is `T[N]` / `T[N][M]`.
+fn abi_decode_type_entries(
+    types_expr: &Expression,
+    ctx: &LoweringContext,
+) -> Option<Vec<(ValueType, Option<Vec<usize>>)>> {
+    let entry_for_type = |ty_expr: &Expression| -> Option<(ValueType, Option<Vec<usize>>)> {
+        let ty = infer_type_from_expression(ty_expr, ctx)?;
+        let dims = declared_fixed_array_dims(ty_expr);
+        Some((ty, dims))
+    };
+    match types_expr {
+        Expression::List(_, params) => params
+            .iter()
+            .map(|(_, param)| entry_for_type(&param.as_ref()?.ty))
+            .collect(),
+        Expression::Parenthesis(_, inner) => entry_for_type(inner).map(|entry| vec![entry]),
+        other => entry_for_type(other).map(|entry| vec![entry]),
+    }
+}
+
 pub(crate) fn abi_decode_value_types(
     types_expr: &Expression,
     ctx: &LoweringContext,
 ) -> Option<Vec<ValueType>> {
-    match types_expr {
-        Expression::List(_, params) => params
-            .iter()
-            .map(|(_, param)| {
-                param
-                    .as_ref()
-                    .and_then(|parameter| infer_type_from_expression(&parameter.ty, ctx))
-            })
-            .collect(),
-        Expression::Parenthesis(_, inner) => {
-            infer_type_from_expression(inner, ctx).map(|ty| vec![ty])
-        }
-        other => infer_type_from_expression(other, ctx).map(|ty| vec![ty]),
-    }
+    abi_decode_type_entries(types_expr, ctx)
+        .map(|entries| entries.into_iter().map(|(ty, _)| ty).collect())
 }

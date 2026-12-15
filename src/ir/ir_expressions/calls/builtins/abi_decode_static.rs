@@ -74,7 +74,7 @@ pub(crate) fn emit_abi_decode_static_slot_at_runtime_offset(
             materialize_byte_array_buffer(ctx, instructions, true);
             emit_le_buffer_to_unsigned_integer(ctx, instructions);
         }
-        ValueType::Integer { signed: true, .. } | ValueType::Boolean => {
+        ValueType::Integer { signed: true, .. } => {
             instructions.push(Instruction::LoadLocal(buffer_local));
             instructions.push(Instruction::LoadLocal(offset_local));
             instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
@@ -88,17 +88,10 @@ pub(crate) fn emit_abi_decode_static_slot_at_runtime_offset(
             instructions.push(Instruction::Convert {
                 target: ConvertTarget::Integer,
             });
-            // A `bool` value must be a real Boolean stack item, not an Integer.
-            // `decoded == true` lowers to NeoVM `EQUAL`, which distinguishes
-            // Integer(1) from Boolean(true) and would be false even though the
-            // value is 1. (The simulator masks this with a lenient EQUAL; on a
-            // real node it breaks `abi.decode(..,(bool)) == true`.) Also makes
-            // the returned item match the manifest's declared Boolean type.
-            if matches!(value_type, ValueType::Boolean) {
-                instructions.push(Instruction::Convert {
-                    target: ConvertTarget::Boolean,
-                });
-            }
+        }
+        ValueType::Boolean => {
+            emit_abi_decode_u256_at_runtime(buffer_local, offset_local, ctx, instructions);
+            emit_abi_decode_bool_value(ctx, instructions);
         }
         // All-static struct element: decode each field from its consecutive
         // 32-byte slot into a fresh `StackItem::Array` (the Array-of-fields
@@ -241,7 +234,7 @@ pub(crate) fn emit_abi_decode_static_slot(
         }
         // Signed intN: the canonical slot is sign-extended big-endian, so
         // the signed-LE CONVERT after the reversal is exactly right.
-        ValueType::Integer { signed: true, .. } | ValueType::Boolean => {
+        ValueType::Integer { signed: true, .. } => {
             emit_abi_decode_slot_slice(buffer_local, index, 0, 32, instructions);
             instructions.push(Instruction::Convert {
                 target: ConvertTarget::ByteArray,
@@ -250,14 +243,10 @@ pub(crate) fn emit_abi_decode_static_slot(
             instructions.push(Instruction::Convert {
                 target: ConvertTarget::Integer,
             });
-            // See the runtime-offset Boolean arm: a decoded `bool` must be a
-            // real Boolean stack item so `decoded == true` (NeoVM `EQUAL`)
-            // matches on a real node and the return matches the manifest type.
-            if matches!(value_type, ValueType::Boolean) {
-                instructions.push(Instruction::Convert {
-                    target: ConvertTarget::Boolean,
-                });
-            }
+        }
+        ValueType::Boolean => {
+            emit_abi_decode_u256_at(buffer_local, index * 32, ctx, instructions);
+            emit_abi_decode_bool_value(ctx, instructions);
         }
         // All-static struct: decode each field from consecutive head slots
         // starting at `index` into a fresh `StackItem::Array` (the

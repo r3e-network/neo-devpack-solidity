@@ -271,6 +271,14 @@ pub(crate) fn mapping_terminal_hits_array(
         .state_metadata(mapping.state_index)
         .map(|m| m.ty.as_str())
         .unwrap_or("");
+    // Type string of the current level of the walk. Starting from the declared
+    // state type, each mapping layer peels to its value type string so a
+    // terminal array can be classified as fixed or dynamic from its own
+    // bracket suffix. Without this a `mapping(K => T[N])` value string still
+    // carried the enclosing `mapping(... => ...)`, whose trailing `)` never
+    // parsed as `[N]`, so the fixed array was mistaken for a dynamic one and
+    // its (nonexistent) length slot read as 0 — every `m[k][i]` panicked 0x32.
+    let mut current_ty_str = state_ty.trim().to_string();
     for step in 0..total_keys {
         let is_terminal = step + 1 == total_keys;
         match &current {
@@ -283,7 +291,9 @@ pub(crate) fn mapping_terminal_hits_array(
                     // brackets right-to-left. We only need the
                     // outermost bracket at `step` depth-from-the-end
                     // for fixed-size detection of THIS access level.
-                    if let Some(fixed_n) = extract_fixed_array_bound_at_depth(state_ty, step) {
+                    if let Some(fixed_n) =
+                        extract_fixed_array_bound_at_depth(&current_ty_str, step)
+                    {
                         return Some(StorageArrayBound::FixedSizeKnown(fixed_n));
                     }
                     if head_key_types.is_empty() {
@@ -312,12 +322,50 @@ pub(crate) fn mapping_terminal_hits_array(
                 }
                 head_key_types.push(mapping.key_types.get(step)?.clone());
                 head_key_expr_indices.push(step);
+                if let Some(value_ty) = mapping_value_type_str(&current_ty_str) {
+                    current_ty_str = value_ty;
+                }
                 current = (**value).clone();
             }
             _ => return None,
         }
     }
     None
+}
+
+/// Parse the value type out of a Solidity mapping type string
+/// (`mapping(K => V)` → `V`, with nested mapping values preserved).
+pub(crate) fn mapping_value_type_str(ty: &str) -> Option<String> {
+    let rest = ty.trim().strip_prefix("mapping")?.trim_start();
+    let rest = rest.strip_prefix('(')?;
+    let bytes = rest.as_bytes();
+    let mut depth = 1usize;
+    let mut close = None;
+    for (index, &byte) in bytes.iter().enumerate() {
+        match byte {
+            b'(' => depth += 1,
+            b')' => {
+                depth -= 1;
+                if depth == 0 {
+                    close = Some(index);
+                    break;
+                }
+            }
+            _ => {}
+        }
+    }
+    let close = close?;
+    // Only a plain `mapping(...)` type is handled; a trailing array bracket
+    // means the mapping is itself nested inside an array.
+    if !bytes[close + 1..]
+        .iter()
+        .all(|byte| byte.is_ascii_whitespace())
+    {
+        return None;
+    }
+    let inner = &rest[..close];
+    let arrow = inner.find("=>")?;
+    Some(inner[arrow + 2..].trim().to_string())
 }
 
 /// Task #199 — Extract the numeric bound `N` from a fixed-size array
