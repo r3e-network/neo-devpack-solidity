@@ -66,12 +66,113 @@ pub(crate) fn emit_abi_decode_slot_high_bits_guard(
     instructions.push(Instruction::Label(ok));
 }
 
+/// Panic with ABI-decode error 0x41 unless `offset >= 0` and
+/// `buffer.len() >= offset + width`. `offset_push` pushes the byte offset
+/// (a constant literal or a runtime local).
+///
+/// Every slice read at a runtime-determined offset has to be bounded first:
+/// without this, a crafted payload such as `uint256[]` with an offset past
+/// the buffer reached `Substr` and raised a NeoVM `Fault` (or a huge length
+/// word reached `NewArray` and overflowed the max stack size) instead of
+/// reverting the way solc's decoder does.
+pub(crate) fn emit_abi_decode_offset_range_guard(
+    buffer_local: usize,
+    offset_push: &[Instruction],
+    width: usize,
+    ctx: &mut LoweringContext,
+    instructions: &mut Vec<Instruction>,
+) {
+    let nonneg_ok = ctx.next_label();
+    instructions.extend(offset_push.iter().cloned());
+    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+        BigInt::zero(),
+    )));
+    instructions.push(Instruction::BinaryOp(BinaryOperator::Lt)); // offset < 0
+    instructions.push(Instruction::JumpIf {
+        target: nonneg_ok,
+    });
+    emit_panic(0x41, instructions);
+    instructions.push(Instruction::Label(nonneg_ok));
+
+    let fits_ok = ctx.next_label();
+    instructions.push(Instruction::LoadLocal(buffer_local));
+    instructions.push(Instruction::GetSize);
+    instructions.extend(offset_push.iter().cloned());
+    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+        BigInt::from(width as u64),
+    )));
+    instructions.push(Instruction::BinaryOp(BinaryOperator::Add));
+    instructions.push(Instruction::BinaryOp(BinaryOperator::Lt)); // size < offset + width
+    instructions.push(Instruction::JumpIf { target: fits_ok });
+    emit_panic(0x41, instructions);
+    instructions.push(Instruction::Label(fits_ok));
+}
+
+/// Panic with ABI-decode error 0x41 unless the length word held in
+/// `length_local` is non-negative and its payload fits in the buffer:
+/// `length <= (buffer.len() - (offset_local + 32)) / element_bytes`.
+///
+/// The caller must already have verified the 32-byte length word itself is
+/// in bounds (via [`emit_abi_decode_u256_at_runtime`]), so the remaining
+/// space is non-negative. Divide rather than multiply so a huge length
+/// cannot overflow the comparison.
+pub(crate) fn emit_abi_decode_length_guard(
+    buffer_local: usize,
+    offset_local: usize,
+    length_local: usize,
+    element_bytes: usize,
+    ctx: &mut LoweringContext,
+    instructions: &mut Vec<Instruction>,
+) {
+    let nonneg_ok = ctx.next_label();
+    instructions.push(Instruction::LoadLocal(length_local));
+    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+        BigInt::zero(),
+    )));
+    instructions.push(Instruction::BinaryOp(BinaryOperator::Lt)); // length < 0
+    instructions.push(Instruction::JumpIf {
+        target: nonneg_ok,
+    });
+    emit_panic(0x41, instructions);
+    instructions.push(Instruction::Label(nonneg_ok));
+
+    let fits_ok = ctx.next_label();
+    instructions.push(Instruction::LoadLocal(buffer_local));
+    instructions.push(Instruction::GetSize);
+    instructions.push(Instruction::LoadLocal(offset_local));
+    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+        BigInt::from(32u8),
+    )));
+    instructions.push(Instruction::BinaryOp(BinaryOperator::Add));
+    instructions.push(Instruction::BinaryOp(BinaryOperator::Sub));
+    if element_bytes > 1 {
+        instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+            BigInt::from(element_bytes as u64),
+        )));
+        instructions.push(Instruction::BinaryOp(BinaryOperator::Div));
+    }
+    instructions.push(Instruction::LoadLocal(length_local));
+    instructions.push(Instruction::BinaryOp(BinaryOperator::Lt)); // max_len < length
+    instructions.push(Instruction::JumpIf { target: fits_ok });
+    emit_panic(0x41, instructions);
+    instructions.push(Instruction::Label(fits_ok));
+}
+
 pub(crate) fn emit_abi_decode_u256_at(
     buffer_local: usize,
     byte_offset: usize,
     ctx: &mut LoweringContext,
     instructions: &mut Vec<Instruction>,
 ) {
+    emit_abi_decode_offset_range_guard(
+        buffer_local,
+        &[Instruction::PushLiteral(LiteralValue::Integer(
+            BigInt::from(byte_offset as u64),
+        ))],
+        32,
+        ctx,
+        instructions,
+    );
     emit_abi_decode_slot_high_bits_guard(
         buffer_local,
         Instruction::PushLiteral(LiteralValue::Integer(BigInt::from(byte_offset as u64))),
@@ -148,6 +249,13 @@ pub(crate) fn emit_abi_decode_u256_at_runtime(
     ctx: &mut LoweringContext,
     instructions: &mut Vec<Instruction>,
 ) {
+    emit_abi_decode_offset_range_guard(
+        buffer_local,
+        std::slice::from_ref(&Instruction::LoadLocal(offset_local)),
+        32,
+        ctx,
+        instructions,
+    );
     emit_abi_decode_slot_high_bits_guard(
         buffer_local,
         Instruction::LoadLocal(offset_local),
@@ -189,6 +297,13 @@ fn emit_abi_decode_bytes_equal_guard(
     if expected.is_empty() {
         return;
     }
+    emit_abi_decode_offset_range_guard(
+        buffer_local,
+        offset_push,
+        relative + expected.len(),
+        ctx,
+        instructions,
+    );
     let ok = ctx.next_label();
     instructions.push(Instruction::LoadLocal(buffer_local));
     instructions.extend(offset_push.iter().cloned());

@@ -100,9 +100,37 @@ pub(crate) fn lower_abi_decode_direct(
         });
         emit_panic(0x41, instructions);
         instructions.push(Instruction::Label(decode_ok_label));
+    } else {
+        // A dynamic tuple still has a fixed-size head section (static slots
+        // inline, one offset word per dynamic member). Validate the whole
+        // head up front so a truncated buffer panics before any static slot
+        // slice can run past the end.
+        let head_bytes: usize = entries
+            .iter()
+            .map(|(value_type, dims)| {
+                if let Some(dims) = dims {
+                    abi_decode_static_slots_for_entry(value_type, Some(dims.as_slice()), ctx)
+                        .unwrap_or(1)
+                } else if abi_dynamic_decode_value_type_is_supported_ctx(value_type, ctx) {
+                    1
+                } else {
+                    abi_static_slot_count_ctx(value_type, ctx).unwrap_or(1)
+                }
+            })
+            .sum::<usize>()
+            * 32;
+        emit_abi_decode_offset_range_guard(
+            buffer_local,
+            &[Instruction::PushLiteral(LiteralValue::Integer(
+                BigInt::zero(),
+            ))],
+            head_bytes,
+            ctx,
+            instructions,
+        );
     }
-    // For the dynamic case we cannot statically know the total size; the
-    // per-slot decoders bound-check the length / offset reads themselves.
+    // For the dynamic case the per-tail decoders bound-check every length /
+    // offset read themselves.
 
     if entries.len() == 1 {
         let (value_type, dims) = &entries[0];

@@ -143,6 +143,7 @@ pub(crate) fn emit_abi_decode_bytes_tail_runtime(
 
     emit_abi_decode_u256_at_runtime(buffer_local, offset_local, ctx, instructions);
     instructions.push(Instruction::StoreLocal(len_local));
+    emit_abi_decode_length_guard(buffer_local, offset_local, len_local, 1, ctx, instructions);
 
     instructions.push(Instruction::LoadLocal(buffer_local));
     // payload starts at offset_local + 32.
@@ -179,6 +180,14 @@ pub(crate) fn emit_abi_decode_static_element_array_tail_runtime(
 
     emit_abi_decode_u256_at_runtime(buffer_local, offset_local, ctx, instructions);
     instructions.push(Instruction::StoreLocal(len_local));
+    emit_abi_decode_length_guard(
+        buffer_local,
+        offset_local,
+        len_local,
+        element_byte_len,
+        ctx,
+        instructions,
+    );
 
     // base = offset_local + 32 (first element).
     instructions.push(Instruction::LoadLocal(offset_local));
@@ -267,6 +276,8 @@ pub(crate) fn emit_abi_decode_nested_array_tail_runtime(
     // n = length word at the tail offset.
     emit_abi_decode_u256_at_runtime(buffer_local, offset_local, ctx, instructions);
     instructions.push(Instruction::StoreLocal(len_local));
+    // The element head entries (n × 32-byte offsets) must fit.
+    emit_abi_decode_length_guard(buffer_local, offset_local, len_local, 32, ctx, instructions);
 
     // base = offset_local + 32 (start of the head section; element offsets are
     // relative to here).
@@ -356,6 +367,26 @@ pub(crate) fn emit_abi_decode_dynamic_struct_tail_runtime(
     let tmp_id = ctx.next_label();
     let struct_local = ctx.allocate_local(format!("__abi_dec_dstruct_{tmp_id}"), None);
     let field_off_local = ctx.allocate_local(format!("__abi_dec_dstruct_foff_{tmp_id}"), None);
+
+    // The whole head section (static fields inline + one offset word per
+    // dynamic field) must lie inside the buffer before any field is read.
+    let head_bytes: usize = fields
+        .iter()
+        .map(|field| {
+            if abi_struct_field_is_dynamic_ctx(ctx, struct_name, field) {
+                32
+            } else {
+                abi_struct_field_static_slots_ctx(ctx, struct_name, field).unwrap_or(1) * 32
+            }
+        })
+        .sum();
+    emit_abi_decode_offset_range_guard(
+        buffer_local,
+        std::slice::from_ref(&Instruction::LoadLocal(offset_local)),
+        head_bytes,
+        ctx,
+        instructions,
+    );
 
     instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
         BigInt::from(fields.len() as u64),

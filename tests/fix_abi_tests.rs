@@ -941,3 +941,125 @@ contract C {
 }"#,
     );
 }
+
+#[test]
+fn abi_decode_rejects_malformed_dynamic_offsets_and_lengths() {
+    // Uint array whose head offset is unaligned: the 32-byte length word at
+    // byte 4 decodes to 0x0400000000. Solc reverts on the out-of-bounds
+    // length; previously we reached NewArray and raised a NeoVM Fault.
+    assert_decode_reverts(
+        r#"// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+contract C {
+    function check() public pure returns (uint256) {
+        bytes memory raw = abi.encode(uint256(4), uint256(1), uint256(2));
+        return abi.decode(raw, (uint256[])).length;
+    }
+}"#,
+        "unaligned array offset",
+    );
+    assert_decode_reverts(
+        r#"// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+contract C {
+    function check() public pure returns (uint256) {
+        bytes memory raw = abi.encode(uint256(1024), uint256(1), uint256(2));
+        return abi.decode(raw, (uint256[])).length;
+    }
+}"#,
+        "out-of-bounds array offset",
+    );
+    assert_decode_reverts(
+        r#"// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+contract C {
+    function check() public pure returns (uint256) {
+        bytes memory raw = abi.encode(uint256(32), uint256(1000000), uint256(1));
+        return abi.decode(raw, (uint256[])).length;
+    }
+}"#,
+        "array length past the buffer",
+    );
+    assert_decode_reverts(
+        r#"// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+contract C {
+    function check() public pure returns (uint256) {
+        bytes memory raw = abi.encode(uint256(32), uint256(1000000));
+        return bytes(abi.decode(raw, (string))).length;
+    }
+}"#,
+        "string length past the buffer",
+    );
+    assert_decode_reverts(
+        r#"// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+contract C {
+    function check() public pure returns (uint256) {
+        bytes memory raw = abi.encode(uint256(32), uint256(1), uint256(0x40), uint256(1));
+        return abi.decode(raw, (string[])).length;
+    }
+}"#,
+        "string[] element offset past the buffer",
+    );
+    assert_decode_reverts(
+        r#"// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+contract C {
+    function check() public pure returns (uint256) {
+        bytes memory raw = abi.encode(uint256(32), uint256(1), uint256(0x1000));
+        return abi.decode(raw, (string[])).length;
+    }
+}"#,
+        "string[] element offset far out of bounds",
+    );
+    assert_decode_reverts(
+        r#"// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+contract C {
+    function check() public pure returns (uint256) {
+        // Head claims offset 64 but only 96 bytes exist; reading the length
+        // word at 64 succeeds (value 2) and the two elements are missing.
+        bytes memory raw = abi.encode(uint256(64), uint256(1), uint256(2));
+        (uint256[] memory a, ) = abi.decode(raw, (uint256[], uint256));
+        return a.length;
+    }
+}"#,
+        "tuple tail truncated",
+    );
+    assert_decode_reverts(
+        r#"// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+contract C {
+    struct D { uint256 a; bytes data; }
+    function check() public pure returns (uint256) {
+        // Dynamic struct head says the bytes tail is at relative 0x400,
+        // which lies past this 64-byte payload.
+        bytes memory raw = abi.encode(uint256(1), uint256(0x400));
+        D memory d = abi.decode(raw, (D));
+        return d.data.length;
+    }
+}"#,
+        "dynamic struct tail offset past the buffer",
+    );
+}
+
+#[test]
+fn abi_decode_accepts_noncanonical_but_in_bounds_offsets() {
+    // solc honours whatever in-bounds offset the head carries: offset 0 is
+    // legal (length word read from the head itself) and offset 64 skips a
+    // word. Both must decode rather than revert.
+    assert_returns_true(
+        r#"// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+contract C {
+    function check() public pure returns (bool) {
+        bytes memory zero = abi.encode(uint256(0), uint256(1), uint256(2));
+        uint256[] memory a = abi.decode(zero, (uint256[]));
+        bytes memory skip = abi.encode(uint256(64), uint256(1), uint256(2), uint256(1), uint256(5));
+        uint256[] memory b = abi.decode(skip, (uint256[]));
+        return a.length == 0 && b.length == 2 && b[0] == 1 && b[1] == 5;
+    }
+}"#,
+    );
+}
