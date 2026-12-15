@@ -216,3 +216,65 @@ contract C {
     assert_eq!(run_u256(src, "nestedDynamicCopy"), expect(229));
     assert_eq!(run_u256(src, "storageToStorage"), expect(508));
 }
+
+#[test]
+fn array_assignments_to_storage_targets_write_element_slots() {
+    let src = r#"// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+contract C {
+    struct S { uint256 x; uint256[2] b; uint256[] d; }
+    S[] dynStructs;
+    S[2] fixedStructs;
+    mapping(uint256 => uint256[2]) fixedMap;
+    mapping(uint256 => uint256[]) dynMap;
+    S s;
+    uint256[2][] dynOfFixed;
+
+    function dynStructAssign() external returns (uint256) {
+        S[] memory m = new S[](2);
+        m[0].x = 7; m[0].b[1] = 8; m[1].x = 9;
+        m[1].d = new uint256[](1); m[1].d[0] = 6;
+        dynStructs = m;
+        return dynStructs.length * 10000 + dynStructs[0].x * 1000
+            + dynStructs[0].b[1] * 100 + dynStructs[1].d[0];
+    }
+    function fixedStructAssign() external returns (uint256) {
+        S[2] memory m;
+        m[0].x = 7; m[0].b[1] = 8; m[1].x = 9; m[1].b[0] = 6;
+        fixedStructs = m;
+        return fixedStructs[0].x * 1000 + fixedStructs[0].b[1] * 100
+            + fixedStructs[1].x * 10 + fixedStructs[1].b[0];
+    }
+    function mappingFixedAssign() external returns (uint256) {
+        uint256[2] memory m; m[0] = 7; m[1] = 8;
+        fixedMap[1] = m;
+        return fixedMap[1][0] * 100 + fixedMap[1][1];
+    }
+    function mappingDynamicShrink() external returns (uint256) {
+        dynMap[1].push(1); dynMap[1].push(2); dynMap[1].push(3);
+        uint256[] memory n = new uint256[](1); n[0] = 9;
+        dynMap[1] = n;
+        return dynMap[1].length * 1000 + dynMap[1][0];
+    }
+    function structFieldsAssign() external returns (uint256) {
+        uint256[2] memory b; b[0] = 7; b[1] = 8;
+        s.b = b;
+        uint256[] memory d = new uint256[](2); d[0] = 5; d[1] = 6;
+        s.d = d;
+        return s.b[0] * 10000 + s.b[1] * 1000 + s.d.length * 100 + s.d[1];
+    }
+    function nestedFixedArrayAssign() external returns (uint256) {
+        uint256[2][] memory n = new uint256[2][](2);
+        n[0][0] = 7; n[0][1] = 8; n[1][0] = 9; n[1][1] = 6;
+        dynOfFixed = n;
+        return dynOfFixed.length * 10000 + dynOfFixed[0][1] * 1000
+            + dynOfFixed[1][1];
+    }
+}"#;
+    assert_eq!(run_u256(src, "dynStructAssign"), expect(27806));
+    assert_eq!(run_u256(src, "fixedStructAssign"), expect(7896));
+    assert_eq!(run_u256(src, "mappingFixedAssign"), expect(708));
+    assert_eq!(run_u256(src, "mappingDynamicShrink"), expect(1009));
+    assert_eq!(run_u256(src, "structFieldsAssign"), expect(78206));
+    assert_eq!(run_u256(src, "nestedFixedArrayAssign"), expect(28006));
+}
