@@ -196,6 +196,20 @@ pub(crate) fn abi_fixed_array_dims(
                 return Some(dims.to_vec());
             }
         }
+        // Direct internal call returning a fixed-size array; the declared
+        // return type string preserves bounds erased by `ValueType::Array`.
+        Expression::FunctionCall(_, func, args) => {
+            if let Expression::Variable(id) = func.as_ref() {
+                if let Some(return_ty) = ctx
+                    .function_return_type_strings
+                    .get(&(id.name.clone(), args.len()))
+                {
+                    if let Some((dims, _)) = parse_fixed_array_dim_string_with_leaf(return_ty) {
+                        return Some(dims);
+                    }
+                }
+            }
+        }
         _ => {}
     }
     // State-variable arrays, mapping values, struct fields and storage array

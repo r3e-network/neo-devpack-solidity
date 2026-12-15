@@ -349,6 +349,7 @@ fn emit(binding: &Binding, outer: &mut YulLoweringState, parent: &mut LoweringCo
         parent.function_overloads,
         parent.function_first_param_types,
         parent.function_return_types,
+        parent.function_return_type_strings,
         parent.using_target_types,
         parent.using_function_list_targets,
         parent.using_function_list_scope_targets,

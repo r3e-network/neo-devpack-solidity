@@ -241,6 +241,7 @@ impl Module {
         // alongside `function_first_param_types` so that call-site type
         // inference (e.g. `c.inc().value`) can resolve the struct field index.
         let mut function_return_types: HashMap<(String, usize), ValueType> = HashMap::new();
+        let mut function_return_type_strings: HashMap<(String, usize), String> = HashMap::new();
         let mut function_param_names: HashMap<(String, usize), Vec<String>> = HashMap::new();
         for method in &metadata.methods {
             let key = (method.name.clone(), method.parameters.len());
@@ -264,10 +265,15 @@ impl Module {
             }
             if let Some(first_return) = method.return_parameters.first() {
                 function_return_types.insert(key.clone(), ValueType::from_parameter(first_return));
+                function_return_type_strings.insert(key.clone(), first_return.ty.clone());
                 if method.neo_name != method.name {
                     function_return_types.insert(
                         (method.neo_name.clone(), method.parameters.len()),
                         ValueType::from_parameter(first_return),
+                    );
+                    function_return_type_strings.insert(
+                        (method.neo_name.clone(), method.parameters.len()),
+                        first_return.ty.clone(),
                     );
                 }
             }
@@ -500,6 +506,7 @@ impl Module {
                 &function_overloads,
                 &function_first_param_types,
                 &function_return_types,
+                &function_return_type_strings,
                 &metadata.using_for_libraries,
                 &using_target_types,
                 &using_function_list_targets,
@@ -584,6 +591,7 @@ impl Module {
                 &function_overloads,
                 &function_first_param_types,
                 &function_return_types,
+                &function_return_type_strings,
                 &using_target_types,
                 &using_function_list_targets,
                 &using_function_list_scope_targets,

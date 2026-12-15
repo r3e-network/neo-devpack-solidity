@@ -187,3 +187,33 @@ fn state_and_mapping_fixed_arrays_encode_like_solc() {
     }"#;
     assert_eq!(run(mapping_src, "go"), expected_dynamic);
 }
+
+#[test]
+fn fixed_array_returning_call_keeps_declared_dims_in_encode() {
+    let static_src = r#"contract C {
+        function makeArr() internal pure returns (uint256[2] memory) {
+            uint256[2] memory a; a[0] = 1; a[1] = 2; return a;
+        }
+        function go() external pure returns (bytes memory) {
+            return abi.encode(makeArr());
+        }
+    }"#;
+    let expected_static = hex::decode(
+        "0000000000000000000000000000000000000000000000000000000000000001\
+         0000000000000000000000000000000000000000000000000000000000000002",
+    )
+    .expect("hex");
+    assert_eq!(run(static_src, "go"), expected_static);
+
+    let dynamic_src = r#"contract C {
+        function makeArr() internal pure returns (bytes[2] memory) {
+            bytes[2] memory a; a[0] = hex"aa"; a[1] = hex"bb"; return a;
+        }
+        function go() external pure returns (uint256) {
+            bytes memory enc = abi.encode(makeArr());
+            bytes[2] memory b = abi.decode(enc, (bytes[2]));
+            return uint256(b[0].length) * 100 + uint256(b[1].length);
+        }
+    }"#;
+    assert_eq!(run_u256(dynamic_src, "go"), num_bigint::BigInt::from(101));
+}

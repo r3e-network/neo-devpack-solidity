@@ -45,6 +45,7 @@ fn lower_emit_pushes_event_name_before_args() {
     let function_overloads: FunctionOverloadTable = HashMap::new();
     let function_first_param_types: HashMap<(String, usize), Vec<ValueType>> = HashMap::new();
     let function_return_types: HashMap<(String, usize), ValueType> = HashMap::new();
+    let function_return_type_strings: HashMap<(String, usize), String> = HashMap::new();
     let using_target_types: Vec<Option<String>> = Vec::new();
     let using_function_list_targets: HashMap<String, Vec<Option<String>>> = HashMap::new();
     let using_function_list_scope_targets: Vec<Option<String>> = Vec::new();
@@ -88,6 +89,7 @@ fn lower_emit_pushes_event_name_before_args() {
         &function_overloads,
         &function_first_param_types,
         &function_return_types,
+        &function_return_type_strings,
         &using_target_types,
         &using_function_list_targets,
         &using_function_list_scope_targets,

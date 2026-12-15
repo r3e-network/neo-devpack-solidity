@@ -141,6 +141,9 @@ pub(crate) struct LoweringContext<'a> {
     /// recorded because member access on a multi-return function call is
     /// not valid Solidity — `(a, b) = f()` uses tuple destructuring.
     pub(crate) function_return_types: &'a HashMap<(String, usize), ValueType>,
+    /// Declared first-return type string per `(name, arity)` — preserves
+    /// fixed-array bounds (`uint256[2]`) that `ValueType::Array` erases.
+    pub(crate) function_return_type_strings: &'a HashMap<(String, usize), String>,
     /// Normalized target types from parsed `using` directives.
     ///
     /// `None` means wildcard target (`for *`).
@@ -324,6 +327,7 @@ impl<'a> LoweringContext<'a> {
         function_overloads: &'a FunctionOverloadTable,
         function_first_param_types: &'a HashMap<(String, usize), Vec<ValueType>>,
         function_return_types: &'a HashMap<(String, usize), ValueType>,
+        function_return_type_strings: &'a HashMap<(String, usize), String>,
         using_target_types: &'a [Option<String>],
         using_function_list_targets: &'a HashMap<String, Vec<Option<String>>>,
         using_function_list_scope_targets: &'a [Option<String>],
@@ -367,6 +371,7 @@ impl<'a> LoweringContext<'a> {
             function_overloads,
             function_first_param_types,
             function_return_types,
+            function_return_type_strings,
             using_target_types,
             using_function_list_targets,
             using_function_list_scope_targets,
