@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Bounds-check `bytes`/`string` calldata and `T[] calldata` slices like solc: inverted or out-of-range bounds now revert with empty returndata instead of being clamped to a truncated or empty slice. Slicing `string calldata` also produces the contiguous ByteString rather than an element-wise Integer array, and the dead slice-clamping helper is removed.
 - Decode a delegated `address` argument without reversing its bytes. The integer path reverses a word to read it big-endian; applying that to an address produced the byte-reversed hash, so a delegated method saw the wrong account. The 20 significant bytes now keep the order `System.Runtime.GetExecutingScriptHash` returns.
 - Throw a whole `bytes memory` payload for `revert(add(32, ptr), mload(ptr))` instead of emitting EVM pointer arithmetic. NeoVM holds such a value as one ByteString, so `add` faulted with `Can not convert ByteString to an integer`. This is the shape OpenZeppelin's `Address._revert` uses to forward a callee's revert reason, and it became reachable once self-delegation stopped trapping.
 

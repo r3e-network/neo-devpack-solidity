@@ -8,7 +8,7 @@ use super::*;
 pub(crate) fn is_bytes_slice_target(array: &Expression, ctx: &LoweringContext) -> bool {
     matches!(
         infer_type_from_expression(array, ctx),
-        Some(ValueType::ByteArray { .. })
+        Some(ValueType::ByteArray { .. }) | Some(ValueType::String)
     )
 }
 
@@ -16,11 +16,12 @@ pub(crate) fn is_bytes_slice_target(array: &Expression, ctx: &LoweringContext) -
 /// NeoVM SUBSTR (opcode 0x8C). SUBSTR stack order (bottom -> top):
 /// `[bytes, index, count]` → `[bytes.sub(index, count)]`.
 ///
-/// Both `start` and `end` are clamped to `[0, len(bytes)]` and `end` is
-/// further clamped to `>= start` so out-of-range slices yield an empty
-/// ByteString instead of trapping — matches Solidity's saturating
-/// semantics on `bytes` views and avoids a NeoVM "SUBSTR: out of bounds"
-/// fault for degenerate ranges.
+/// Solidity array slices are bounds-checked and revert (`revert(0, 0)`, empty
+/// returndata — verified against solc 0.8.30) when `start > end`, `end > len`
+/// or either bound is negative / past the end. Previously this lowering
+/// clamped both bounds into `[0, len]`, so `b[2:9]` on a 6-byte value silently
+/// returned the truncated tail and `b[4:2]` returned empty instead of
+/// reverting — a semantic divergence reachable from calldata.
 pub(crate) fn lower_bytes_slice_expression(
     array: &Expression,
     start: Option<&Expression>,
@@ -45,7 +46,7 @@ pub(crate) fn lower_bytes_slice_expression(
     instructions.push(Instruction::GetSize);
     instructions.push(Instruction::StoreLocal(size_local));
 
-    // Evaluate `start` (default 0) and clamp to [0, len].
+    // Evaluate `start` (default 0).
     let start_local = ctx.allocate_local("__bytes_slice_start".to_string(), None);
     if let Some(start_expr) = start {
         if !lower_expression(start_expr, ctx, instructions) {
@@ -58,50 +59,7 @@ pub(crate) fn lower_bytes_slice_expression(
     }
     instructions.push(Instruction::StoreLocal(start_local));
 
-    // NOTE on branch shape: IR `JumpIf { target }` jumps when the cond on
-    // the stack is FALSE (lowers to JMPIFNOT_L). So the pattern
-    //     push <cond>; JumpIf clamp; Jump done; Label clamp; <fix-up>; Label done
-    // runs <fix-up> iff <cond> is false.
-
-    // start < 0 → start = 0
-    let start_clamp_lo = ctx.next_label();
-    let start_clamp_lo_done = ctx.next_label();
-    instructions.push(Instruction::LoadLocal(start_local));
-    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
-        BigInt::zero(),
-    )));
-    instructions.push(Instruction::BinaryOp(BinaryOperator::Ge));
-    instructions.push(Instruction::JumpIf {
-        target: start_clamp_lo,
-    });
-    instructions.push(Instruction::Jump {
-        target: start_clamp_lo_done,
-    });
-    instructions.push(Instruction::Label(start_clamp_lo));
-    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
-        BigInt::zero(),
-    )));
-    instructions.push(Instruction::StoreLocal(start_local));
-    instructions.push(Instruction::Label(start_clamp_lo_done));
-
-    // start > len → start = len
-    let start_clamp_hi = ctx.next_label();
-    let start_clamp_hi_done = ctx.next_label();
-    instructions.push(Instruction::LoadLocal(start_local));
-    instructions.push(Instruction::LoadLocal(size_local));
-    instructions.push(Instruction::BinaryOp(BinaryOperator::Le));
-    instructions.push(Instruction::JumpIf {
-        target: start_clamp_hi,
-    });
-    instructions.push(Instruction::Jump {
-        target: start_clamp_hi_done,
-    });
-    instructions.push(Instruction::Label(start_clamp_hi));
-    instructions.push(Instruction::LoadLocal(size_local));
-    instructions.push(Instruction::StoreLocal(start_local));
-    instructions.push(Instruction::Label(start_clamp_hi_done));
-
-    // Evaluate `end` (default = len) and clamp to [start, len].
+    // Evaluate `end` (default = len).
     let end_local = ctx.allocate_local("__bytes_slice_end".to_string(), None);
     if let Some(end_expr) = end {
         if !lower_expression(end_expr, ctx, instructions) {
@@ -112,40 +70,15 @@ pub(crate) fn lower_bytes_slice_expression(
     }
     instructions.push(Instruction::StoreLocal(end_local));
 
-    // end > len → end = len
-    let end_clamp_hi = ctx.next_label();
-    let end_clamp_hi_done = ctx.next_label();
-    instructions.push(Instruction::LoadLocal(end_local));
-    instructions.push(Instruction::LoadLocal(size_local));
-    instructions.push(Instruction::BinaryOp(BinaryOperator::Le));
-    instructions.push(Instruction::JumpIf {
-        target: end_clamp_hi,
-    });
-    instructions.push(Instruction::Jump {
-        target: end_clamp_hi_done,
-    });
-    instructions.push(Instruction::Label(end_clamp_hi));
-    instructions.push(Instruction::LoadLocal(size_local));
-    instructions.push(Instruction::StoreLocal(end_local));
-    instructions.push(Instruction::Label(end_clamp_hi_done));
+    // NOTE on branch shape: IR `JumpIf { target }` jumps when the cond on
+    // the stack is FALSE (lowers to JMPIFNOT_L). So the pattern
+    //     push <cond>; JumpIf ok; <revert>; Label(ok)
+    // reverts iff <cond> is false.
 
-    // end < start → end = start (produces a zero-length slice rather than
-    // a negative count that would trap SUBSTR).
-    let end_clamp_lo = ctx.next_label();
-    let end_clamp_lo_done = ctx.next_label();
-    instructions.push(Instruction::LoadLocal(end_local));
-    instructions.push(Instruction::LoadLocal(start_local));
-    instructions.push(Instruction::BinaryOp(BinaryOperator::Ge));
-    instructions.push(Instruction::JumpIf {
-        target: end_clamp_lo,
-    });
-    instructions.push(Instruction::Jump {
-        target: end_clamp_lo_done,
-    });
-    instructions.push(Instruction::Label(end_clamp_lo));
-    instructions.push(Instruction::LoadLocal(start_local));
-    instructions.push(Instruction::StoreLocal(end_local));
-    instructions.push(Instruction::Label(end_clamp_lo_done));
+    // Reject negative bounds first so the remaining comparisons are on
+    // non-negative integers (negative values are what an unchecked cast to
+    // uint256 would represent as a huge number and revert on in solc).
+    emit_slice_bounds_guards(start_local, end_local, size_local, ctx, instructions);
 
     // SUBSTR expects [bytes, index, count] on the stack.
     instructions.push(Instruction::LoadLocal(bytes_local));
@@ -160,4 +93,74 @@ pub(crate) fn lower_bytes_slice_expression(
         target: ConvertTarget::ByteArray,
     });
     true
+}
+
+/// Revert with empty returndata — matching solc's slice bounds-check revert
+/// (`b[s:e]` with `s > e`, `s > len` or `e > len` yields a bare revert, not
+/// `Panic(0x32)`; verified against solc 0.8.30).
+fn emit_slice_oob_revert(instructions: &mut Vec<Instruction>) {
+    instructions.push(Instruction::PushLiteral(LiteralValue::Null));
+    instructions.push(Instruction::Throw);
+}
+
+/// Bounds-check a slice `[start_local, end_local)` over a value whose length
+/// is `size_local`: revert (empty returndata) unless
+/// `0 <= start <= end <= size`. Shared by the `bytes`/`string` SUBSTR lowering
+/// and the calldata `T[]` element-copy lowering so both reject inverted and
+/// out-of-range slices exactly like solc.
+pub(crate) fn emit_slice_bounds_guards(
+    start_local: usize,
+    end_local: usize,
+    size_local: usize,
+    ctx: &mut LoweringContext,
+    instructions: &mut Vec<Instruction>,
+) {
+    guard_slice_nonnegative(start_local, ctx, instructions);
+    guard_slice_nonnegative(end_local, ctx, instructions);
+
+    // start > len → revert; end > len → revert.
+    guard_slice_le_len(start_local, size_local, ctx, instructions);
+    guard_slice_le_len(end_local, size_local, ctx, instructions);
+
+    // end < start → revert.
+    let order_ok = ctx.next_label();
+    instructions.push(Instruction::LoadLocal(end_local));
+    instructions.push(Instruction::LoadLocal(start_local));
+    instructions.push(Instruction::BinaryOp(BinaryOperator::Lt));
+    instructions.push(Instruction::JumpIf { target: order_ok });
+    emit_slice_oob_revert(instructions);
+    instructions.push(Instruction::Label(order_ok));
+}
+
+/// Revert unless `value_local >= 0`.
+fn guard_slice_nonnegative(
+    value_local: usize,
+    ctx: &mut LoweringContext,
+    instructions: &mut Vec<Instruction>,
+) {
+    let ok = ctx.next_label();
+    instructions.push(Instruction::LoadLocal(value_local));
+    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+        BigInt::zero(),
+    )));
+    instructions.push(Instruction::BinaryOp(BinaryOperator::Lt));
+    instructions.push(Instruction::JumpIf { target: ok });
+    emit_slice_oob_revert(instructions);
+    instructions.push(Instruction::Label(ok));
+}
+
+/// Revert unless `value_local <= bound_local`.
+fn guard_slice_le_len(
+    value_local: usize,
+    bound_local: usize,
+    ctx: &mut LoweringContext,
+    instructions: &mut Vec<Instruction>,
+) {
+    let ok = ctx.next_label();
+    instructions.push(Instruction::LoadLocal(value_local));
+    instructions.push(Instruction::LoadLocal(bound_local));
+    instructions.push(Instruction::BinaryOp(BinaryOperator::Gt));
+    instructions.push(Instruction::JumpIf { target: ok });
+    emit_slice_oob_revert(instructions);
+    instructions.push(Instruction::Label(ok));
 }
