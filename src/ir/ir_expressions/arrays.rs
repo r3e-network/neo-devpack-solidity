@@ -66,6 +66,9 @@ pub(crate) fn lower_array_subscript_expression(
             );
         }
         let reference = mapping.to_storage_reference();
+        if matches!(reference.value_type, ValueType::Array(_)) {
+            return emit_storage_value_load(&reference, ctx, instructions);
+        }
         emit_storage_load(&reference, ctx, instructions)
     } else if let Some(reference) = resolve_storage_reference(expr, ctx) {
         // Task #82: nested mapping-in-struct reads such as `slots[k].balances[a]`.
@@ -79,6 +82,9 @@ pub(crate) fn lower_array_subscript_expression(
         // field slot, never the element slots) is silently resurrected.
         if !emit_struct_field_array_bounds_guard(array, index, ctx, instructions) {
             return false;
+        }
+        if matches!(reference.value_type, ValueType::Array(_)) {
+            return emit_storage_value_load(&reference, ctx, instructions);
         }
         emit_storage_load(&reference, ctx, instructions)
     } else if lower_indexable_array_operand(array, ctx, instructions)

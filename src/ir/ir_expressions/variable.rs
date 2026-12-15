@@ -34,6 +34,9 @@ pub(crate) fn lower_variable_expression(
     // A constant's initializer cannot capture the caller's parameters or locals.
     if ctx.resolving_constants.is_empty() {
         if let Some(alias) = ctx.storage_alias(&identifier.name).cloned() {
+            if matches!(alias.value_type, ValueType::Array(_)) {
+                return emit_storage_value_load(&alias, ctx, instructions);
+            }
             return emit_storage_load(&alias, ctx, instructions);
         }
         if let Some(index) = ctx.param_index_map.get(&identifier.name) {

@@ -139,3 +139,51 @@ fn fixed_dynamic_array_expressions_resolve_declared_dims() {
     assert_eq!(run(src, "field"), expected);
     assert_eq!(run_u256(src, "subArray"), num_bigint::BigInt::from(102));
 }
+
+#[test]
+fn state_and_mapping_fixed_arrays_encode_like_solc() {
+    // A fixed array with a static leaf is a static ABI type: inline words, no
+    // offset or length word.
+    let static_src = r#"contract C {
+        uint256[2] arr;
+        function go() external returns (bytes memory) {
+            arr[0] = 1; arr[1] = 2;
+            return abi.encode(arr);
+        }
+    }"#;
+    let expected_static = hex::decode(
+        "0000000000000000000000000000000000000000000000000000000000000001\
+         0000000000000000000000000000000000000000000000000000000000000002",
+    )
+    .expect("hex");
+    assert_eq!(run(static_src, "go"), expected_static);
+
+    // State fixed array and mapping fixed-array value with dynamic leaf use
+    // the dynamic fixed-array layout (no length prefix).
+    let expected_dynamic = hex::decode(
+        "0000000000000000000000000000000000000000000000000000000000000020\
+         0000000000000000000000000000000000000000000000000000000000000040\
+         0000000000000000000000000000000000000000000000000000000000000080\
+         0000000000000000000000000000000000000000000000000000000000000001\
+         aa00000000000000000000000000000000000000000000000000000000000000\
+         0000000000000000000000000000000000000000000000000000000000000002\
+         bbcc000000000000000000000000000000000000000000000000000000000000",
+    )
+    .expect("hex");
+    let state_src = r#"contract C {
+        bytes[2] arr;
+        function go() external returns (bytes memory) {
+            arr[0] = hex"aa"; arr[1] = hex"bbcc";
+            return abi.encode(arr);
+        }
+    }"#;
+    assert_eq!(run(state_src, "go"), expected_dynamic);
+    let mapping_src = r#"contract C {
+        mapping(uint256 => bytes[2]) m;
+        function go() external returns (bytes memory) {
+            m[1][0] = hex"aa"; m[1][1] = hex"bbcc";
+            return abi.encode(m[1]);
+        }
+    }"#;
+    assert_eq!(run(mapping_src, "go"), expected_dynamic);
+}

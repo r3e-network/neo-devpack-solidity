@@ -191,10 +191,22 @@ pub(crate) fn abi_fixed_array_dims(
         current = inner.as_ref();
     }
     match current {
-        Expression::Variable(identifier) => ctx
-            .fixed_array_dims_for_name(&identifier.name)
-            .map(<[usize]>::to_vec),
-        // Struct field declared `T[N]` / `bytes[2]` etc.
+        Expression::Variable(identifier) => {
+            if let Some(dims) = ctx.fixed_array_dims_for_name(&identifier.name) {
+                return Some(dims.to_vec());
+            }
+        }
+        _ => {}
+    }
+    // State-variable arrays, mapping values, struct fields and storage array
+    // elements carry their declared fixed bounds on the storage reference.
+    if let Some(reference) = resolve_storage_reference(current, ctx) {
+        if let Some(dims) = crate::ir::storage_reference_fixed_array_dims(&reference, ctx) {
+            return Some(dims);
+        }
+    }
+    match current {
+        // Struct field declared `T[N]` / `bytes[2]` etc on a memory value.
         Expression::MemberAccess(_, base, member) => {
             let base_type = infer_type_from_expression(base, ctx).or_else(|| {
                 resolve_storage_reference(base, ctx).map(|reference| reference.value_type)
