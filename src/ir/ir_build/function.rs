@@ -230,12 +230,9 @@ impl Function {
         // literal) into a fresh Buffer while preserving the identity of an
         // existing Buffer argument (internal call alias).
         for (param_index, param_ty) in parameters.iter().enumerate() {
-            if matches!(
-                param_ty,
-                ValueType::ByteArray { fixed_len: None } | ValueType::String
-            ) {
+            if memory_type_needs_buffer_normalization(param_ty) {
                 instructions.push(Instruction::LoadParameter(param_index));
-                emit_buffer_conversion(&mut instructions);
+                emit_memory_buffer_normalization(param_ty, &mut ctx, &mut instructions);
                 instructions.push(Instruction::StoreParameter(param_index));
             }
         }

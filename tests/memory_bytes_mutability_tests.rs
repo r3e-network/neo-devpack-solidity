@@ -246,3 +246,28 @@ fn memory_struct_array_copy_from_storage_normalizes_bytes_fields() {
     assert_eq!(run(src, "src"), vec![0xde, 0xad]);
     assert_eq!(run(src, "dst"), vec![0xaa, 0xad]);
 }
+
+#[test]
+fn external_struct_parameter_bytes_field_is_writable() {
+    let src = r#"contract C {
+        struct S { bytes b; }
+        function go(S memory s) external pure returns (bytes memory) {
+            s.b[0] = 0xaa;
+            return s.b;
+        }
+    }"#;
+    let arg = StackItem::array(vec![StackItem::byte_array(vec![0xde, 0xad])]);
+    assert_eq!(run_args(src, "go", &[arg]), vec![0xaa, 0xad]);
+}
+
+#[test]
+fn external_bytes_array_parameter_elements_are_writable() {
+    let src = r#"contract C {
+        function go(bytes[] memory xs) external pure returns (bytes memory) {
+            xs[0][0] = 0xaa;
+            return xs[0];
+        }
+    }"#;
+    let arg = StackItem::array(vec![StackItem::byte_array(vec![0xde, 0xad])]);
+    assert_eq!(run_args(src, "go", &[arg]), vec![0xaa, 0xad]);
+}
