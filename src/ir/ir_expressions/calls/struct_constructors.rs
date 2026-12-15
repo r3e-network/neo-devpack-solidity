@@ -116,11 +116,8 @@ pub(crate) fn lower_struct_constructor_positional(
             if !lowered {
                 push_default_for_value_type(&field.ty, ctx, instructions);
                 success = false;
-            } else if matches!(
-                field.ty,
-                ValueType::ByteArray { fixed_len: None } | ValueType::String
-            ) {
-                emit_buffer_conversion(instructions);
+            } else {
+                emit_memory_buffer_normalization(&field.ty, ctx, instructions);
             }
         } else {
             push_default_for_value_type(&field.ty, ctx, instructions);
@@ -214,12 +211,7 @@ pub(crate) fn lower_struct_constructor_named(
         )));
         if let Some(arg_local) = arg_locals[index] {
             instructions.push(Instruction::LoadLocal(arg_local));
-            if matches!(
-                field.ty,
-                ValueType::ByteArray { fixed_len: None } | ValueType::String
-            ) {
-                emit_buffer_conversion(instructions);
-            }
+            emit_memory_buffer_normalization(&field.ty, ctx, instructions);
         } else {
             push_default_for_value_type(&field.ty, ctx, instructions);
         }

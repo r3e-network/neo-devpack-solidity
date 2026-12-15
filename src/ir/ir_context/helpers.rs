@@ -31,6 +31,111 @@ pub(crate) fn emit_buffer_conversion(instructions: &mut Vec<Instruction>) {
     });
 }
 
+/// True when a memory value of `ty` transitively contains a dynamic
+/// `bytes`/`string` leaf that must be stored as a mutable Buffer.
+pub(crate) fn memory_type_needs_buffer_normalization(ty: &ValueType) -> bool {
+    match ty {
+        ValueType::ByteArray { fixed_len: None } | ValueType::String => true,
+        ValueType::Struct { fields, .. } => fields
+            .iter()
+            .any(|field| memory_type_needs_buffer_normalization(&field.ty)),
+        ValueType::Array(element) => memory_type_needs_buffer_normalization(element),
+        _ => false,
+    }
+}
+
+/// Recursively normalize every memory `bytes`/`string` leaf inside the
+/// aggregate value on the stack top into a mutable Buffer. Used when a
+/// struct/array value crosses from storage, `abi.decode`, calldata or a
+/// literal into a memory binding: each immutable ByteString field becomes an
+/// independent writable Buffer, while existing Buffers keep their identity so
+/// memory-to-memory assignment still aliases. Leaves the value on the stack.
+pub(crate) fn emit_memory_buffer_normalization(
+    ty: &ValueType,
+    ctx: &mut LoweringContext,
+    instructions: &mut Vec<Instruction>,
+) {
+    if !memory_type_needs_buffer_normalization(ty) {
+        return;
+    }
+    match ty {
+        ValueType::ByteArray { fixed_len: None } | ValueType::String => {
+            emit_buffer_conversion(instructions);
+        }
+        ValueType::Struct { fields, .. } => {
+            let fields = fields.clone();
+            let local = ctx.allocate_local(
+                "__mem_buf_norm_struct".to_string(),
+                Some(ty.clone()),
+            );
+            instructions.push(Instruction::StoreLocal(local));
+            for (index, field) in fields.iter().enumerate() {
+                if !memory_type_needs_buffer_normalization(&field.ty) {
+                    continue;
+                }
+                instructions.push(Instruction::LoadLocal(local));
+                instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+                    BigInt::from(index as u64),
+                )));
+                instructions.push(Instruction::LoadLocal(local));
+                instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+                    BigInt::from(index as u64),
+                )));
+                instructions.push(Instruction::ArrayGet);
+                emit_memory_buffer_normalization(&field.ty, ctx, instructions);
+                instructions.push(Instruction::ArraySet);
+            }
+            instructions.push(Instruction::LoadLocal(local));
+        }
+        ValueType::Array(element) => {
+            let element = (**element).clone();
+            let arr_local = ctx.allocate_local(
+                "__mem_buf_norm_arr".to_string(),
+                Some(ty.clone()),
+            );
+            let idx_local = ctx.allocate_local("__mem_buf_norm_idx".to_string(), None);
+            let elem_local = ctx.allocate_local("__mem_buf_norm_elem".to_string(), None);
+            let loop_start = ctx.next_label();
+            let done = ctx.next_label();
+            instructions.push(Instruction::StoreLocal(arr_local));
+            instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+                BigInt::zero(),
+            )));
+            instructions.push(Instruction::StoreLocal(idx_local));
+            instructions.push(Instruction::Label(loop_start));
+            instructions.push(Instruction::LoadLocal(idx_local));
+            instructions.push(Instruction::LoadLocal(arr_local));
+            instructions.push(Instruction::GetSize);
+            instructions.push(Instruction::BinaryOp(BinaryOperator::Lt));
+            instructions.push(Instruction::JumpIf { target: done });
+
+            instructions.push(Instruction::LoadLocal(arr_local));
+            instructions.push(Instruction::LoadLocal(idx_local));
+            instructions.push(Instruction::ArrayGet);
+            emit_memory_buffer_normalization(&element, ctx, instructions);
+            instructions.push(Instruction::StoreLocal(elem_local));
+
+            instructions.push(Instruction::LoadLocal(arr_local));
+            instructions.push(Instruction::LoadLocal(idx_local));
+            instructions.push(Instruction::LoadLocal(elem_local));
+            instructions.push(Instruction::ArraySet);
+
+            instructions.push(Instruction::LoadLocal(idx_local));
+            instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+                BigInt::one(),
+            )));
+            instructions.push(Instruction::BinaryOp(BinaryOperator::Add));
+            instructions.push(Instruction::StoreLocal(idx_local));
+            instructions.push(Instruction::Jump {
+                target: loop_start,
+            });
+            instructions.push(Instruction::Label(done));
+            instructions.push(Instruction::LoadLocal(arr_local));
+        }
+        _ => {}
+    }
+}
+
 pub(crate) fn push_default_for_type(ty: &PtType, instructions: &mut Vec<Instruction>) {
     match ty {
         PtType::Address | PtType::AddressPayable => {

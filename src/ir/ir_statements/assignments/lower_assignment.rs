@@ -551,18 +551,12 @@ pub(crate) fn lower_assignment(
                         None => false,
                     };
                     if !decoded && lower_expression(rhs, ctx, instructions) {
-                        // Assigning into a memory `bytes`/`string` local must keep
-                        // the slot holding a mutable Buffer; Convert→Buffer copies
-                        // an immutable ByteString and preserves an existing Buffer
-                        // alias (memory-to-memory assignment).
-                        if matches!(
-                            dst_type.as_ref(),
-                            Some(
-                                ValueType::ByteArray { fixed_len: None }
-                                    | ValueType::String
-                            )
-                        ) {
-                            emit_buffer_conversion(instructions);
+                        // Assigning into a memory aggregate must keep every
+                        // nested `bytes`/`string` leaf a mutable Buffer;
+                        // Convert→Buffer copies an immutable ByteString and
+                        // preserves existing Buffer aliases.
+                        if let Some(ty) = dst_type.as_ref() {
+                            emit_memory_buffer_normalization(ty, ctx, instructions);
                         }
                         instructions.push(Instruction::StoreLocal(index));
                         ctx.clear_call_data_local(index);
@@ -647,12 +641,7 @@ pub(crate) fn lower_assignment(
             && try_lower_bytesn_literal_canonical(rhs, &field_ty, ctx, instructions);
         if literal || lower_expression(rhs, ctx, instructions) {
             materialize_calldata(&field_ty, ctx, instructions);
-            if matches!(
-                field_ty,
-                ValueType::ByteArray { fixed_len: None } | ValueType::String
-            ) {
-                emit_buffer_conversion(instructions);
-            }
+            emit_memory_buffer_normalization(&field_ty, ctx, instructions);
             instructions.push(Instruction::ArraySet);
         } else {
             instructions.extend([

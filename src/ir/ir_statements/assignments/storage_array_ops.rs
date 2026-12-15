@@ -218,10 +218,12 @@ pub(crate) fn try_copy_storage_array(
     if !capture_storage_keys(&mut reference, ctx, instructions) {
         return true;
     }
+    let value_type = reference.value_type.clone();
     if !crate::ir::emit_storage_value_load(&reference, ctx, instructions) {
         ctx.record_error("cannot read storage array value");
         return true;
     }
+    emit_memory_buffer_normalization(&value_type, ctx, instructions);
     instructions.push(Instruction::StoreLocal(dst_slot));
     true
 }
@@ -345,7 +347,7 @@ pub(crate) fn try_lower_abi_array_assign(
 
     // Decode the top-level array into Neo items.
     emit_abi_decode_dynamic_top_level(buffer_local, dst_type, ctx, instructions);
-
+    emit_memory_buffer_normalization(dst_type, ctx, instructions);
     instructions.push(Instruction::StoreLocal(slot));
     ctx.clear_call_data_local(slot);
     true

@@ -59,16 +59,10 @@ pub(crate) fn lower_array_store(
                     .as_ref()
                     .is_some_and(|et| try_lower_bytesn_literal_canonical(rhs, et, ctx, instructions));
                 if coerced || lower_expression(rhs, ctx, instructions) {
-                    if !coerced
-                        && matches!(
-                            elem_ty.as_ref(),
-                            Some(
-                                ValueType::ByteArray { fixed_len: None }
-                                    | ValueType::String
-                            )
-                        )
-                    {
-                        emit_buffer_conversion(instructions);
+                    if !coerced {
+                        if let Some(et) = elem_ty.as_ref() {
+                            emit_memory_buffer_normalization(et, ctx, instructions);
+                        }
                     }
                     // No Swap; Drop needed: real NeoVM MEMCPY pushes nothing.
                     instructions.push(Instruction::ArraySet);

@@ -169,3 +169,80 @@ fn abi_decode_bytes_result_is_writable() {
     }"#;
     assert_eq!(run(src, "go"), vec![0xaa, 0xad, 0xbe, 0xef]);
 }
+
+#[test]
+fn memory_struct_copy_from_storage_normalizes_bytes_fields() {
+    // Copying a storage struct into memory must deep-copy and materialize
+    // every `bytes` field as an independent mutable Buffer: mutating the
+    // memory copy must not fault on an immutable ByteString and must not
+    // touch storage.
+    let src = r#"contract C {
+        struct S { bytes b; uint256 n; }
+        S s;
+        function src() external returns (bytes memory) {
+            s.b = hex"dead"; s.n = 7;
+            S memory m = s;
+            m.b[0] = 0xaa;
+            return s.b;
+        }
+        function dst() external returns (bytes memory) {
+            s.b = hex"dead"; s.n = 7;
+            S memory m = s;
+            m.b[0] = 0xaa;
+            return m.b;
+        }
+        function assignedDst() external returns (bytes memory) {
+            s.b = hex"dead"; s.n = 7;
+            S memory m; m = s;
+            m.b[0] = 0xaa;
+            return m.b;
+        }
+        function assignedSrc() external returns (bytes memory) {
+            s.b = hex"dead"; s.n = 7;
+            S memory m; m = s;
+            m.b[0] = 0xaa;
+            return s.b;
+        }
+    }"#;
+    assert_eq!(run(src, "src"), vec![0xde, 0xad]);
+    assert_eq!(run(src, "dst"), vec![0xaa, 0xad]);
+    assert_eq!(run(src, "assignedDst"), vec![0xaa, 0xad]);
+    assert_eq!(run(src, "assignedSrc"), vec![0xde, 0xad]);
+}
+
+#[test]
+fn abi_decode_struct_bytes_field_is_mutable() {
+    let src = r#"contract C {
+        struct S { bytes b; }
+        function go() external pure returns (bytes memory) {
+            S memory m = abi.decode(abi.encode(S(hex"dead")), (S));
+            m.b[0] = 0xaa;
+            return m.b;
+        }
+    }"#;
+    assert_eq!(run(src, "go"), vec![0xaa, 0xad]);
+}
+
+#[test]
+fn memory_struct_array_copy_from_storage_normalizes_bytes_fields() {
+    let src = r#"contract C {
+        struct S { bytes b; }
+        S[] arr;
+        function src() external returns (bytes memory) {
+            arr.push();
+            arr[0].b = hex"dead";
+            S[] memory m = arr;
+            m[0].b[0] = 0xaa;
+            return arr[0].b;
+        }
+        function dst() external returns (bytes memory) {
+            arr.push();
+            arr[0].b = hex"dead";
+            S[] memory m = arr;
+            m[0].b[0] = 0xaa;
+            return m[0].b;
+        }
+    }"#;
+    assert_eq!(run(src, "src"), vec![0xde, 0xad]);
+    assert_eq!(run(src, "dst"), vec![0xaa, 0xad]);
+}

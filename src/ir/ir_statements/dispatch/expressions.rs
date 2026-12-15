@@ -166,21 +166,16 @@ pub(crate) fn lower_variable_definition_statement(
                                     if matches!(decl.storage, Some(PtStorageLocation::Memory(_))) {
                                         if let Some(ty) = inferred_type.as_ref() {
                                             materialize_calldata(ty, ctx, instructions);
-                                            // A memory `bytes`/`string` must hold a
-                                            // mutable Buffer so element writes
-                                            // (`x[i] = v`, `bytes(s)[i] = v`) work.
-                                            // Convert→Buffer keeps an existing Buffer's
-                                            // identity (preserving memory aliasing) and
-                                            // copies an immutable ByteString (literal,
-                                            // storage load, abi.decode result) into a
-                                            // fresh mutable Buffer.
-                                            if matches!(
+                                            // Memory aggregate fields hold
+                                            // writable Buffers (recursively),
+                                            // preserving alias identity for
+                                            // existing Buffers and copying
+                                            // immutable storage/decoded bytes.
+                                            emit_memory_buffer_normalization(
                                                 ty,
-                                                ValueType::ByteArray { fixed_len: None }
-                                                    | ValueType::String
-                                            ) {
-                                                emit_buffer_conversion(instructions);
-                                            }
+                                                ctx,
+                                                instructions,
+                                            );
                                         }
                                     }
                                     handled = true;
