@@ -36,16 +36,24 @@ fn yul_create2_with_appended_arguments_marks_the_instruction() {
         .iter()
         .position(|instr| matches!(instr, ir::Instruction::StoreLocal(0)))
         .expect("the init buffer is stored in local 0");
+    // Memory `bytes` locals are normalized to a writable Buffer (`CAT` yields
+    // an immutable ByteString), so the concatenation sits under the conversion.
+    let concat_at = match &instrs[store - 1] {
+        ir::Instruction::Convert {
+            target: ir::ConvertTarget::Buffer,
+        } => store - 2,
+        _ => store - 1,
+    };
     assert!(
         matches!(
-            &instrs[store - 1],
+            &instrs[concat_at],
             ir::Instruction::CallBuiltin {
                 builtin: ir::BuiltinCall::BytesConcat,
                 arg_count: 2
             }
         ),
         "the appended payload must concatenate raw bytes, got {:?}",
-        instrs[store - 1]
+        instrs[concat_at]
     );
     assert!(
         instrs.iter().any(|instr| matches!(

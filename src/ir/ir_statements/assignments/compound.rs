@@ -176,10 +176,32 @@ pub(crate) fn try_lower_bytesn_compound_assignment(
 /// here; real NeoVM MEMCPY pushes no value, so the lowered RHS is already the
 /// canonical result.
 pub(crate) fn lower_compound_rhs(
+    lhs: &Expression,
     rhs: &Expression,
+    op: BinaryOperator,
     ctx: &mut LoweringContext,
     instructions: &mut Vec<Instruction>,
 ) -> bool {
+    // For a bitwise compound on a `bytesN` l-value (`v |= 0x80`,
+    // `b[i] ^= 0xff`), an integer-backed hex literal RHS must be emitted in its
+    // canonical big-endian `bytesN` form — the bitwise branch of
+    // `try_lower_bytesn_compound_assignment` assumes both operands are
+    // big-endian ByteStrings. Without this an inline hex literal lowered as a
+    // little-endian Integer and the operation silently produced the wrong byte
+    // (e.g. `bytes1(0x02) |= 0x80` stayed 0x02). Shifts keep the RHS as the
+    // integer shift amount.
+    if matches!(
+        op,
+        BinaryOperator::BitAnd | BinaryOperator::BitOr | BinaryOperator::BitXor
+    ) {
+        if let Some(by_ty @ ValueType::ByteArray { fixed_len: Some(_) }) =
+            infer_type_from_expression(lhs, ctx)
+        {
+            if try_lower_bytesn_literal_canonical(rhs, &by_ty, ctx, instructions) {
+                return true;
+            }
+        }
+    }
     if !lower_expression(rhs, ctx, instructions) {
         return false;
     }
@@ -199,6 +221,29 @@ pub(crate) fn lower_compound_assignment(
     // - Compute `lhs_value op rhs_value`.
     // - Store the result back to the same LHS.
     // - The expression result is the stored value (so statement lowering can safely DROP it).
+
+    // Storage `bytes` element (`b[i] op= rhs` / `m[k][i] op= rhs`) must not
+    // fall through to the memory-array branch below: that ArraySet writes to a
+    // materialised immutable ByteString copy and faults. Read-modify-write the
+    // byte in place through the storage reference instead.
+    if let Expression::ArraySubscript(_, array, Some(index)) = lhs {
+        if let Some(reference) = storage_argument(array, ctx) {
+            if matches!(
+                reference.value_type,
+                ValueType::ByteArray { fixed_len: None }
+            ) {
+                return lower_storage_bytes_compound_element(
+                    &reference,
+                    lhs,
+                    index,
+                    rhs,
+                    ctx,
+                    instructions,
+                    op,
+                );
+            }
+        }
+    }
 
     if let Some(mapping) = resolve_mapping_access(lhs, ctx) {
         if !ctx.ensure_state_writable(mapping.state_index) {
@@ -235,7 +280,7 @@ pub(crate) fn lower_compound_assignment(
         });
 
         // Evaluate RHS after LHS value (left-to-right semantics for `lhs op rhs`).
-        if !lower_compound_rhs(rhs, ctx, instructions) {
+        if !lower_compound_rhs(lhs, rhs, op, ctx, instructions) {
             return false;
         }
 
@@ -280,7 +325,7 @@ pub(crate) fn lower_compound_assignment(
             if !emit_storage_load(&reference, ctx, instructions) {
                 return false;
             }
-            if !lower_compound_rhs(rhs, ctx, instructions) {
+            if !lower_compound_rhs(lhs, rhs, op, ctx, instructions) {
                 return false;
             }
             if try_lower_bytesn_compound_assignment(lhs, rhs, ctx, instructions, op) {
@@ -331,7 +376,7 @@ pub(crate) fn lower_compound_assignment(
             });
 
             // Evaluate RHS after LHS value (left-to-right semantics for `lhs op rhs`).
-            if !lower_compound_rhs(rhs, ctx, instructions) {
+            if !lower_compound_rhs(lhs, rhs, op, ctx, instructions) {
                 return false;
             }
 
@@ -381,7 +426,7 @@ pub(crate) fn lower_compound_assignment(
         instructions.push(Instruction::LoadLocal(index_local));
         instructions.push(Instruction::ArrayGet);
 
-        if !lower_compound_rhs(rhs, ctx, instructions) {
+        if !lower_compound_rhs(lhs, rhs, op, ctx, instructions) {
             return false;
         }
 
@@ -408,7 +453,7 @@ pub(crate) fn lower_compound_assignment(
         let slot = ctx.allocate_local("__compound_field_value".into(), None);
         let index = Instruction::PushLiteral(LiteralValue::int(field_index));
         instructions.extend([Instruction::Dup, index.clone(), Instruction::ArrayGet]);
-        if !lower_compound_rhs(rhs, ctx, instructions) {
+        if !lower_compound_rhs(lhs, rhs, op, ctx, instructions) {
             return false;
         }
         if !try_lower_bytesn_compound_assignment(lhs, rhs, ctx, instructions, op) {
@@ -451,7 +496,7 @@ pub(crate) fn lower_compound_assignment(
         if !lower_expression(lhs, ctx, instructions) {
             return false;
         }
-        if !lower_compound_rhs(rhs, ctx, instructions) {
+        if !lower_compound_rhs(lhs, rhs, op, ctx, instructions) {
             return false;
         }
 
@@ -485,4 +530,58 @@ pub(crate) fn lower_compound_assignment(
         BigInt::zero(),
     )));
     success
+}
+
+
+/// `b[i] op= rhs` on a storage `bytes` value (direct state var, alias,
+/// mapping value, struct field or array element): capture the reference keys
+/// and index once, bounds-check with Panic(0x32), load the current byte,
+/// evaluate `rhs`, apply the bytes1 compound operator, and splice the result
+/// back through `emit_storage_store`.
+fn lower_storage_bytes_compound_element(
+    reference: &StorageReference,
+    lhs: &Expression,
+    index: &Expression,
+    rhs: &Expression,
+    ctx: &mut LoweringContext,
+    instructions: &mut Vec<Instruction>,
+    op: BinaryOperator,
+) -> bool {
+    let Some(target) = begin_storage_bytes_element_target(reference, index, ctx, instructions)
+    else {
+        return false;
+    };
+
+    // Current element as a 1-byte big-endian ByteString (`bytes1` face value).
+    instructions.push(Instruction::LoadLocal(target.buf));
+    instructions.push(Instruction::LoadLocal(target.idx));
+    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+        BigInt::one(),
+    )));
+    instructions.push(Instruction::Substr);
+    instructions.push(Instruction::Convert {
+        target: ConvertTarget::ByteArray,
+    });
+
+    if !lower_compound_rhs(lhs, rhs, op, ctx, instructions) {
+        return false;
+    }
+
+    if !try_lower_bytesn_compound_assignment(lhs, rhs, ctx, instructions, op) {
+        emit_compound_binary_op_for_lhs(lhs, ctx, instructions, op);
+    }
+
+    let result_local = ctx.allocate_local("__sbytes_compound_result".to_string(), None);
+    instructions.push(Instruction::StoreLocal(result_local));
+
+    let ok = emit_storage_bytes_element_splice(&target, ctx, instructions, |_ctx, instructions| {
+        instructions.push(Instruction::LoadLocal(result_local));
+        true
+    });
+    if !ok {
+        return false;
+    }
+
+    instructions.push(Instruction::LoadLocal(result_local));
+    true
 }

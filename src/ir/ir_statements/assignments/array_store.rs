@@ -6,34 +6,28 @@ pub(crate) fn lower_array_store(
     ctx: &mut LoweringContext,
     instructions: &mut Vec<Instruction>,
 ) {
-    // Bug-hunt #11/#13 — element write to a storage `bytes` (`data[i] = v`).
-    // Storage `bytes` is `ValueType::ByteArray{fixed_len:None}`, which
-    // `resolve_storage_reference` does not model (it only handles
-    // Array/Mapping/Struct), so the assignment lands here. The generic path
-    // below would `ArraySet` a materialised copy that is never written back, so
-    // the store silently vanishes. Emit a read-modify-write into the slot
-    // instead: `data = data[0:i] ++ bytes1(v) ++ data[i+1 : len-(i+1)]`.
+    // Bug-hunt #11/#13 — element write to a storage `bytes` (`data[i] = v`),
+    // including through aliases (`bytes storage p = b`), mapping values
+    // (`m[k][i]`), struct fields (`s.b[i]`) and array elements (`arr[k][i]`).
+    // The generic fallback below would `ArraySet` a materialised copy that is
+    // never written back (and faults with SETITEM on the immutable ByteString).
+    // Instead resolve the receiver as a storage reference and emit a
+    // read-modify-write:
+    //   `data = data[0:i] ++ bytes1(v) ++ data[i+1 : len-(i+1)]`.
     if let Expression::ArraySubscript(_, array, Some(index)) = target {
-        if let Expression::Variable(id) = array.as_ref() {
-            let shadowed = ctx.storage_alias(&id.name).is_some()
-                || ctx.param_index_map.contains_key(&id.name)
-                || ctx.resolve_local(&id.name).is_some();
-            if !shadowed {
-                if let Some(&state_index) = ctx.state_index_map.get(&id.name) {
-                    if matches!(
-                        ctx.state_type(state_index),
-                        Some(ValueType::ByteArray { fixed_len: None })
-                    ) {
-                        lower_storage_bytes_element_store(
-                            state_index,
-                            index,
-                            rhs,
-                            ctx,
-                            instructions,
-                        );
-                        return;
-                    }
-                }
+        if let Some(reference) = storage_argument(array, ctx) {
+            if matches!(
+                reference.value_type,
+                ValueType::ByteArray { fixed_len: None }
+            ) {
+                lower_storage_bytes_element_store(
+                    &reference,
+                    index,
+                    rhs,
+                    ctx,
+                    instructions,
+                );
+                return;
             }
         }
     }
@@ -54,6 +48,17 @@ pub(crate) fn lower_array_store(
                 .as_ref()
                 .is_some_and(|et| try_lower_bytesn_literal_canonical(rhs, et, ctx, instructions));
             if coerced || lower_expression(rhs, ctx, instructions) {
+                if !coerced
+                    && matches!(
+                        elem_ty.as_ref(),
+                        Some(
+                            ValueType::ByteArray { fixed_len: None }
+                                | ValueType::String
+                        )
+                    )
+                {
+                    emit_buffer_conversion(instructions);
+                }
                 // No Swap; Drop needed: real NeoVM MEMCPY pushes nothing.
                 instructions.push(Instruction::ArraySet);
                 return;
@@ -66,50 +71,98 @@ pub(crate) fn lower_array_store(
     instructions.push(Instruction::Drop(ValueType::Any));
 }
 
-/// Read-modify-write a single byte of a storage `bytes` slot:
-/// `data = data[0:i] ++ bytes1(v) ++ data[i+1 : len-(i+1)]`, then `StoreState`.
-/// Mirrors the ByteString slicing/concat idiom used by `lower_state_bytes_pop`
-/// (state_var.rs) — no in-place SETITEM (NeoVM ByteStrings are immutable, and a
-/// Buffer SETITEM would need an integer, not the `bytes1` element value). The
-/// element (Solidity type `bytes1`) is canonicalized from an integer-backed
-/// literal to its big-endian byte, else lowered and coerced to a 1-byte
-/// ByteString.
-fn lower_storage_bytes_element_store(
-    state_index: usize,
+/// A storage `bytes` element target prepared for a read-modify-write: the
+/// captured storage reference plus locals holding the current whole value
+/// (`buf`, a mutable `ByteArray`) and the validated element index (`idx`).
+pub(crate) struct StorageBytesElementTarget {
+    pub(crate) reference: StorageReference,
+    pub(crate) buf: usize,
+    pub(crate) idx: usize,
+}
+
+/// Load the storage `bytes` value behind `reference`, evaluate `index`, and
+/// bounds-check `0 <= index < len` with Panic(0x32). Reference keys are
+/// captured once and stored in `#slot:` locals so side-effecting key
+/// expressions (e.g. `m[next()][i] = v`) run exactly once across the load and
+/// the final store.
+pub(crate) fn begin_storage_bytes_element_target(
+    reference: &StorageReference,
     index: &Expression,
-    rhs: &Expression,
     ctx: &mut LoweringContext,
     instructions: &mut Vec<Instruction>,
-) {
+) -> Option<StorageBytesElementTarget> {
+    let mut captured = reference.clone();
+    if !capture_storage_keys(&mut captured, ctx, instructions) {
+        return None;
+    }
     let buf = ctx.allocate_local("__sbytes_buf".to_string(), None);
     let idx = ctx.allocate_local("__sbytes_idx".to_string(), None);
 
-    // buf = ByteArray(current storage bytes)
-    instructions.push(Instruction::LoadState(state_index));
+    if !emit_storage_load(&captured, ctx, instructions) {
+        return None;
+    }
     instructions.push(Instruction::Convert {
         target: ConvertTarget::ByteArray,
     });
     instructions.push(Instruction::StoreLocal(buf));
 
-    // idx = index
-    lower_expression(index, ctx, instructions);
+    if !lower_expression(index, ctx, instructions) {
+        return None;
+    }
     instructions.push(Instruction::StoreLocal(idx));
 
-    // head = buf[0 : idx]
-    instructions.push(Instruction::LoadLocal(buf));
+    // Guard 1: idx < 0 -> Panic(0x32).
+    let nonneg_ok = ctx.next_label();
+    instructions.push(Instruction::LoadLocal(idx));
     instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
         BigInt::zero(),
     )));
+    instructions.push(Instruction::BinaryOp(BinaryOperator::Lt));
+    instructions.push(Instruction::JumpIf {
+        target: nonneg_ok,
+    });
+    emit_panic(0x32, instructions);
+    instructions.push(Instruction::Label(nonneg_ok));
+
+    // Guard 2: idx >= len -> Panic(0x32).
+    let fits_ok = ctx.next_label();
     instructions.push(Instruction::LoadLocal(idx));
+    instructions.push(Instruction::LoadLocal(buf));
+    instructions.push(Instruction::GetSize);
+    instructions.push(Instruction::BinaryOp(BinaryOperator::Ge));
+    instructions.push(Instruction::JumpIf { target: fits_ok });
+    emit_panic(0x32, instructions);
+    instructions.push(Instruction::Label(fits_ok));
+
+    Some(StorageBytesElementTarget {
+        reference: captured,
+        buf,
+        idx,
+    })
+}
+
+/// Splice a replacement byte into `target.buf` at `target.idx` and store the
+/// result back through `target.reference`:
+///   `data = data[0:i] ++ <value> ++ data[i+1 : len-(i+1)]`.
+/// `emit_value` must leave exactly one 1-byte ByteString on the stack.
+pub(crate) fn emit_storage_bytes_element_splice(
+    target: &StorageBytesElementTarget,
+    ctx: &mut LoweringContext,
+    instructions: &mut Vec<Instruction>,
+    emit_value: impl FnOnce(&mut LoweringContext, &mut Vec<Instruction>) -> bool,
+) -> bool {
+    let StorageBytesElementTarget { reference, buf, idx } = target;
+
+    // head = buf[0 : idx]
+    instructions.push(Instruction::LoadLocal(*buf));
+    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+        BigInt::zero(),
+    )));
+    instructions.push(Instruction::LoadLocal(*idx));
     instructions.push(Instruction::Substr);
 
-    // v1 = bytes1(rhs)
-    let b1 = ValueType::ByteArray { fixed_len: Some(1) };
-    if !try_lower_bytesn_literal_canonical(rhs, &b1, ctx, instructions) {
-        lower_expression(rhs, ctx, instructions);
-        instructions.push(Instruction::Convert {
-            target: ConvertTarget::ByteArray,
-        });
+    if !emit_value(ctx, instructions) {
+        return false;
     }
 
     // head ++ v1
@@ -119,15 +172,15 @@ fn lower_storage_bytes_element_store(
     });
 
     // tail = buf[idx+1 : len-(idx+1)]
-    instructions.push(Instruction::LoadLocal(buf));
-    instructions.push(Instruction::LoadLocal(idx));
+    instructions.push(Instruction::LoadLocal(*buf));
+    instructions.push(Instruction::LoadLocal(*idx));
     instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
         BigInt::one(),
     )));
     instructions.push(Instruction::BinaryOp(BinaryOperator::Add)); // start = idx+1
-    instructions.push(Instruction::LoadLocal(buf));
+    instructions.push(Instruction::LoadLocal(*buf));
     instructions.push(Instruction::GetSize);
-    instructions.push(Instruction::LoadLocal(idx));
+    instructions.push(Instruction::LoadLocal(*idx));
     instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
         BigInt::one(),
     )));
@@ -140,5 +193,40 @@ fn lower_storage_bytes_element_store(
         builtin: BuiltinCall::BytesConcat,
         arg_count: 2,
     });
-    instructions.push(Instruction::StoreState(state_index));
+    emit_storage_store(reference, ctx, instructions)
+}
+
+/// Read-modify-write a single byte of a storage `bytes` value behind a
+/// storage reference: `data = data[0:i] ++ bytes1(v) ++ data[i+1 : len-(i+1)]`.
+/// The element (Solidity type `bytes1`) is canonicalized from an integer-backed
+/// literal to its big-endian byte, else lowered and coerced to a 1-byte
+/// ByteString.
+fn lower_storage_bytes_element_store(
+    reference: &StorageReference,
+    index: &Expression,
+    rhs: &Expression,
+    ctx: &mut LoweringContext,
+    instructions: &mut Vec<Instruction>,
+) {
+    let Some(target) = begin_storage_bytes_element_target(reference, index, ctx, instructions)
+    else {
+        return;
+    };
+
+    let ok = emit_storage_bytes_element_splice(&target, ctx, instructions, |ctx, instructions| {
+        let b1 = ValueType::ByteArray { fixed_len: Some(1) };
+        if try_lower_bytesn_literal_canonical(rhs, &b1, ctx, instructions) {
+            return true;
+        }
+        if !lower_expression(rhs, ctx, instructions) {
+            return false;
+        }
+        instructions.push(Instruction::Convert {
+            target: ConvertTarget::ByteArray,
+        });
+        true
+    });
+    if !ok {
+        instructions.push(Instruction::Drop(ValueType::Any));
+    }
 }

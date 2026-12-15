@@ -34,6 +34,31 @@ pub(crate) fn try_lower_storage_reference_array_helpers(
 
     let reference = resolve_storage_reference(inner, ctx)?;
 
+    // Storage `bytes` reached through a mapping value, struct field, array
+    // element or `bytes storage` alias resolves to a `ByteArray` reference.
+    // Route `.push`/`.pop` through the same read-modify-write lowering as a
+    // direct state variable, but using the reference's load/store path.
+    if matches!(
+        reference.value_type,
+        ValueType::ByteArray { fixed_len: None }
+    ) {
+        return match member.name.as_str() {
+            "push" => Some(lower_storage_reference_bytes_push(
+                &reference,
+                args,
+                ctx,
+                instructions,
+            )),
+            "pop" => Some(lower_storage_reference_bytes_pop(
+                &reference,
+                args,
+                ctx,
+                instructions,
+            )),
+            _ => None,
+        };
+    }
+
     // We support pushing/popping on:
     // - state arrays (`arr.push(x)`)
     // - storage references to arrays in mappings (`m[key].arr.push(x)`)
@@ -329,6 +354,141 @@ pub(crate) fn lower_storage_reference_pop(
     // payload so `ExecutionResult.return_data` begins with the EVM-canonical
     // Panic(uint256) envelope — matches the shape used by assert(false)=0x01,
     // enum-cast=0x21, arith-overflow=0x11, div-zero=0x12, abi.decode=0x41.
+    instructions.push(Instruction::Label(empty_label));
+    emit_panic(0x31, instructions);
+
+    instructions.push(Instruction::Label(end_label));
+    true
+}
+
+/// `bytes` storage `.push(b)` through a storage reference (`m[k].push(x)`,
+/// `s.b.push(x)`, `bytes storage p = b; p.push(x)`, `arr[i].push(x)`):
+/// `data = data ++ byte`, stored back through `emit_storage_store`.
+pub(crate) fn lower_storage_reference_bytes_push(
+    reference: &StorageReference,
+    args: &[Expression],
+    ctx: &mut LoweringContext,
+    instructions: &mut Vec<Instruction>,
+) -> bool {
+    let mut captured = reference.clone();
+    if !capture_storage_keys(&mut captured, ctx, instructions) {
+        return false;
+    }
+    let reference = &captured;
+    let pre_len = instructions.len();
+    if !emit_storage_load(reference, ctx, instructions) {
+        instructions.truncate(pre_len);
+        return false;
+    }
+    instructions.push(Instruction::Convert {
+        target: ConvertTarget::ByteArray,
+    });
+
+    if let Some(arg) = args.first() {
+        let b1 = ValueType::ByteArray { fixed_len: Some(1) };
+        if !try_lower_bytesn_literal_canonical(arg, &b1, ctx, instructions) {
+            if !lower_expression(arg, ctx, instructions) {
+                instructions.truncate(pre_len);
+                return false;
+            }
+            instructions.push(Instruction::Convert {
+                target: ConvertTarget::ByteArray,
+            });
+        }
+    } else {
+        instructions.push(Instruction::PushLiteral(LiteralValue::ByteArray(vec![
+            0u8,
+        ])));
+    }
+
+    instructions.push(Instruction::CallBuiltin {
+        builtin: BuiltinCall::BytesConcat,
+        arg_count: 2,
+    });
+    if !emit_storage_store(reference, ctx, instructions) {
+        instructions.truncate(pre_len);
+        return false;
+    }
+    instructions.push(Instruction::PushLiteral(LiteralValue::Boolean(true)));
+    true
+}
+
+/// `bytes` storage `.pop()` through a storage reference: Panic(0x31) when
+/// empty, otherwise drop the trailing byte, store the shortened prefix and
+/// return the popped byte.
+pub(crate) fn lower_storage_reference_bytes_pop(
+    reference: &StorageReference,
+    args: &[Expression],
+    ctx: &mut LoweringContext,
+    instructions: &mut Vec<Instruction>,
+) -> bool {
+    if !args.is_empty() {
+        ctx.record_error("bytes pop expects no arguments".to_string());
+        return false;
+    }
+    let mut captured = reference.clone();
+    if !capture_storage_keys(&mut captured, ctx, instructions) {
+        return false;
+    }
+    let reference = &captured;
+    let buf = ctx.allocate_local("__sbytes_pop_buf".to_string(), None);
+    let nm1 = ctx.allocate_local("__sbytes_pop_nm1".to_string(), None);
+    let newb = ctx.allocate_local("__sbytes_pop_new".to_string(), None);
+    let popped = ctx.allocate_local("__sbytes_pop_byte".to_string(), None);
+
+    if !emit_storage_load(reference, ctx, instructions) {
+        return false;
+    }
+    instructions.push(Instruction::Convert {
+        target: ConvertTarget::ByteArray,
+    });
+    instructions.push(Instruction::StoreLocal(buf));
+
+    let empty_label = ctx.next_label();
+    let end_label = ctx.next_label();
+
+    instructions.push(Instruction::LoadLocal(buf));
+    instructions.push(Instruction::GetSize);
+    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+        BigInt::zero(),
+    )));
+    instructions.push(Instruction::BinaryOp(BinaryOperator::Ne));
+    instructions.push(Instruction::JumpIf {
+        target: empty_label,
+    });
+
+    instructions.push(Instruction::LoadLocal(buf));
+    instructions.push(Instruction::GetSize);
+    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+        BigInt::one(),
+    )));
+    instructions.push(Instruction::BinaryOp(BinaryOperator::Sub));
+    instructions.push(Instruction::StoreLocal(nm1));
+
+    instructions.push(Instruction::LoadLocal(buf));
+    instructions.push(Instruction::LoadLocal(nm1));
+    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+        BigInt::one(),
+    )));
+    instructions.push(Instruction::Substr);
+    instructions.push(Instruction::StoreLocal(popped));
+
+    instructions.push(Instruction::LoadLocal(buf));
+    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+        BigInt::zero(),
+    )));
+    instructions.push(Instruction::LoadLocal(nm1));
+    instructions.push(Instruction::Substr);
+    instructions.push(Instruction::StoreLocal(newb));
+
+    instructions.push(Instruction::LoadLocal(newb));
+    if !emit_storage_store(reference, ctx, instructions) {
+        return false;
+    }
+
+    instructions.push(Instruction::LoadLocal(popped));
+    instructions.push(Instruction::Jump { target: end_label });
+
     instructions.push(Instruction::Label(empty_label));
     emit_panic(0x31, instructions);
 

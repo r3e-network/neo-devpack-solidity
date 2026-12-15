@@ -444,3 +444,46 @@ contract C {
         "bytes4 |= param",
     );
 }
+
+// ---------------------------------------------------------------------------
+// Compound bitwise assign with a bare hex literal RHS. The RHS is lowered as
+// an integer by default; the bytesN path must canonicalize it to the
+// big-endian 1-byte face value first, otherwise `v |= 0x80` OR'ed into the
+// wrong byte and left `0x02` unchanged.
+// ---------------------------------------------------------------------------
+#[test]
+fn bytes1_compound_assign_bare_hex_literal_rhs() {
+    let src = r#"// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.19;
+contract C {
+    function orLit() external pure returns (bytes1) {
+        bytes1 v = 0x02;
+        v |= 0x80;
+        return v;
+    }
+    function andLit() external pure returns (bytes1) {
+        bytes1 v = 0x02;
+        v &= 0x0f;
+        return v;
+    }
+    function xorLit() external pure returns (bytes1) {
+        bytes1 v = 0x02;
+        v ^= 0xff;
+        return v;
+    }
+}"#;
+    let arts = compile_contracts(src, false, 2).expect("compile");
+    let art = arts.iter().find(|a| a.metadata.name == "C").expect("C");
+    let mut rt = NeoRuntime::new(RuntimeConfig::default()).expect("runtime");
+    for (method, expected) in [
+        ("orLit", 0x82u8),
+        ("andLit", 0x02u8),
+        ("xorLit", 0xfdu8),
+    ] {
+        let res = rt
+            .call_method(&art.bytecode, &art.tokens, &art.manifest, method, &[])
+            .expect("call");
+        assert!(res.success, "{method} must succeed; exc={:?}", res.exception);
+        assert_encodes(&res.return_data, &[expected], method);
+    }
+}

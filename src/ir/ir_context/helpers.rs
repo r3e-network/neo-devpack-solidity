@@ -11,6 +11,26 @@ pub(crate) fn load_expression(
     }
 }
 
+/// Convert the stack top into a writable `Buffer` for a memory `bytes`/`string`
+/// value. `Convert→Buffer` copies an immutable `ByteString` (literal, storage
+/// load, `abi.encode*` result, external calldata) and preserves the identity of
+/// an existing `Buffer` (memory alias). A trailing conversion already emitted
+/// for the same value (e.g. `type(C).creationCode` lowers to `ContractCode` +
+/// `Convert Buffer`) is reused instead of duplicated.
+pub(crate) fn emit_buffer_conversion(instructions: &mut Vec<Instruction>) {
+    if matches!(
+        instructions.last(),
+        Some(Instruction::Convert {
+            target: ConvertTarget::Buffer
+        })
+    ) {
+        return;
+    }
+    instructions.push(Instruction::Convert {
+        target: ConvertTarget::Buffer,
+    });
+}
+
 pub(crate) fn push_default_for_type(ty: &PtType, instructions: &mut Vec<Instruction>) {
     match ty {
         PtType::Address | PtType::AddressPayable => {

@@ -256,6 +256,45 @@ pub(crate) fn lower_delete(
         }
     }
 
+    // Storage `bytes` element delete: `delete b[i]` / `delete m[k][i]` /
+    // `delete s.b[i]` zeroes that byte in place (bounds-checked Panic(0x32)).
+    // Must precede the memory-array branch: the receiver is `bytes` (not
+    // `ValueType::Array`), so without this it fell to the no-op fallback.
+    if let Expression::ArraySubscript(_, array, Some(index)) = target {
+        if let Some(reference) = storage_argument(array, ctx) {
+            if matches!(
+                reference.value_type,
+                ValueType::ByteArray { fixed_len: None }
+            ) {
+                if let Some(element_target) =
+                    begin_storage_bytes_element_target(&reference, index, ctx, instructions)
+                {
+                    let ok = emit_storage_bytes_element_splice(
+                        &element_target,
+                        ctx,
+                        instructions,
+                        |_ctx, instructions| {
+                            instructions.push(Instruction::PushLiteral(
+                                LiteralValue::ByteArray(vec![0u8]),
+                            ));
+                            true
+                        },
+                    );
+                    if ok {
+                        instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+                            BigInt::zero(),
+                        )));
+                        return true;
+                    }
+                }
+                instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+                    BigInt::zero(),
+                )));
+                return true;
+            }
+        }
+    }
+
     // Memory array element delete: `delete arr[i]`.
     if let Expression::ArraySubscript(_, array, Some(index)) = target {
         if let Some(ValueType::Array(element_type)) = infer_type_from_expression(array, ctx) {

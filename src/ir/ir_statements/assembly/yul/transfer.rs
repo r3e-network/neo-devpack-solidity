@@ -68,7 +68,17 @@ pub(super) fn create2(
     // buffer prefix against the linked child and decode only the tail.
     let appends_args = code_index + 2 != index;
     if appends_args {
-        match out.get(index - 1) {
+        // A memory `bytes` local holds a writable Buffer, so the lowering
+        // normalizes the concatenation result (`CAT` → ByteString) with a
+        // trailing Convert→Buffer right before the store. Inspect the payload
+        // instruction underneath it.
+        let payload = match out.get(index - 1) {
+            Some(Convert {
+                target: ConvertTarget::Buffer,
+            }) => index - 2,
+            _ => index - 1,
+        };
+        match out.get(payload) {
             // `abi.encodePacked(image, args...)` reaches the runtime fallback
             // whenever the image type is unknown to the direct lowering, and
             // that fallback emits a Neo `serialize` frame. Packed mode is
@@ -78,7 +88,7 @@ pub(super) fn create2(
                 arg_count,
             }) => {
                 let arg_count = *arg_count;
-                out[index - 1] = CallBuiltin {
+                out[payload] = CallBuiltin {
                     builtin: BuiltinCall::BytesConcat,
                     arg_count,
                 };

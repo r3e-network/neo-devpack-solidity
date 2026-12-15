@@ -111,11 +111,16 @@ pub(crate) fn lower_struct_constructor_positional(
             // Canonicalize an integer-backed `bytesN` literal field to its
             // big-endian ByteArray so the stored field matches the cast/param
             // representation (else N<32 faults / N==32 reverses on encode).
-            if !try_lower_bytesn_literal_canonical(arg, &field.ty, ctx, instructions)
-                && !lower_expression(arg, ctx, instructions)
-            {
+            let lowered = try_lower_bytesn_literal_canonical(arg, &field.ty, ctx, instructions)
+                || lower_expression(arg, ctx, instructions);
+            if !lowered {
                 push_default_for_value_type(&field.ty, ctx, instructions);
                 success = false;
+            } else if matches!(
+                field.ty,
+                ValueType::ByteArray { fixed_len: None } | ValueType::String
+            ) {
+                emit_buffer_conversion(instructions);
             }
         } else {
             push_default_for_value_type(&field.ty, ctx, instructions);
@@ -209,6 +214,12 @@ pub(crate) fn lower_struct_constructor_named(
         )));
         if let Some(arg_local) = arg_locals[index] {
             instructions.push(Instruction::LoadLocal(arg_local));
+            if matches!(
+                field.ty,
+                ValueType::ByteArray { fixed_len: None } | ValueType::String
+            ) {
+                emit_buffer_conversion(instructions);
+            }
         } else {
             push_default_for_value_type(&field.ty, ctx, instructions);
         }
