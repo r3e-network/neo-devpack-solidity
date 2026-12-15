@@ -111,15 +111,23 @@ impl FunctionMetadata {
         {
             return Some(index);
         }
-        (pointers.next().is_none()
-            && matches!(
-                p.neo_type,
-                Some(
-                    NeoType::String
-                        | NeoType::ByteArray { fixed_len: None }
-                        | NeoType::Array(_, None)
-                )
-            ))
+        // Any single-or-multiple storage-pointer parameters of value-like
+        // storage types (`string`, `bytes`, fixed `bytesN`, fixed or dynamic
+        // arrays, and scalar slots) are specialized per call site too. Fixed
+        // arrays and fixed bytes previously fell through to a by-value call,
+        // so a helper `set(uint256[2] storage r)` mutated a copy (or faulted
+        // on SETITEM) instead of storage.
+        matches!(
+            p.neo_type,
+            Some(
+                NeoType::String
+                    | NeoType::ByteArray { .. }
+                    | NeoType::Array(_, _)
+                    | NeoType::Integer { .. }
+                    | NeoType::Boolean
+                    | NeoType::Address
+            )
+        )
         .then_some(index)
     }
 

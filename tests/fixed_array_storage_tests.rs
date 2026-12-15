@@ -335,3 +335,139 @@ contract C {
     assert_eq!(run_u256(src, "dynamicStructArrayCopy"), expect(27806));
     assert_eq!(run_u256(src, "dynamicShrinkThenPush"), expect(279));
 }
+
+#[test]
+fn storage_pointer_parameters_alias_fixed_arrays_and_scalars() {
+    // Internal helpers taking a `T[N] storage` / `bytesN storage` / scalar
+    // `storage` parameter used to be treated as ordinary by-value calls: the
+    // helper mutated a copy and state stayed unchanged (or the call faulted
+    // with SETITEM on an Integer). They must be specialized at the call site
+    // so the parameter aliases the caller's storage slot.
+    let fixed_writer = r#"// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+contract C {
+    uint256[2] a;
+    function set(uint256[2] storage r) internal { r[0] = 9; r[1] = 8; }
+    function run() external returns (uint256) {
+        set(a);
+        return a[0] * 10 + a[1];
+    }
+}"#;
+    assert_eq!(run_u256(fixed_writer, "run"), expect(98));
+
+    let fixed_field_delete = r#"// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+contract C {
+    struct S { uint256[2] b; }
+    S s;
+    function clear(uint256[2] storage r) internal { delete r; }
+    function run() external returns (uint256) {
+        s.b[0] = 1; s.b[1] = 2;
+        clear(s.b);
+        return (s.b[0] == 0 && s.b[1] == 0) ? 1 : 0;
+    }
+}"#;
+    assert_eq!(run_u256(fixed_field_delete, "run"), expect(1));
+
+    let mapping_value_delete = r#"// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+contract C {
+    mapping(uint256 => uint256[2]) m;
+    function clear(uint256[2] storage r) internal { delete r; }
+    function run() external returns (uint256) {
+        m[1][0] = 1; m[1][1] = 2;
+        clear(m[1]);
+        return (m[1][0] == 0 && m[1][1] == 0) ? 1 : 0;
+    }
+}"#;
+    assert_eq!(run_u256(mapping_value_delete, "run"), expect(1));
+
+    let fixed_bytes_writer = r#"// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+contract C {
+    bytes4 a;
+    function set(bytes4 storage r) internal { r = 0x11223344; }
+    function run() external returns (uint256) {
+        set(a);
+        return (a == bytes4(0x11223344)) ? 1 : 0;
+    }
+}"#;
+    assert_eq!(run_u256(fixed_bytes_writer, "run"), expect(1));
+
+    let fixed_bytes_field = r#"// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+contract C {
+    struct S { bytes2 b; }
+    S s;
+    function set(bytes2 storage r) internal { r = 0xaabb; }
+    function run() external returns (uint256) {
+        set(s.b);
+        return (s.b == bytes2(0xaabb)) ? 1 : 0;
+    }
+}"#;
+    assert_eq!(run_u256(fixed_bytes_field, "run"), expect(1));
+
+    let nested_writer = r#"// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+contract C {
+    uint256[2][3] a;
+    function set(uint256[2][3] storage r) internal { r[2][1] = 7; }
+    function run() external returns (uint256) {
+        set(a);
+        return (a[2][1] == 7 && a[0][0] == 0) ? 1 : 0;
+    }
+}"#;
+    assert_eq!(run_u256(nested_writer, "run"), expect(1));
+
+    let struct_array_elem_field = r#"// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+contract C {
+    struct S { uint256 a; uint256[2] b; }
+    S[] arr;
+    function set(uint256[2] storage r) internal { r[0] = 5; }
+    function run() external returns (uint256) {
+        arr.push();
+        arr.push();
+        set(arr[1].b);
+        return (arr[0].b[0] == 0 && arr[1].b[0] == 5 && arr[1].b[1] == 0) ? 1 : 0;
+    }
+}"#;
+    assert_eq!(run_u256(struct_array_elem_field, "run"), expect(1));
+
+    let two_pointer_swap = r#"// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+contract C {
+    uint256[2] a;
+    uint256[2] b;
+    function swap(uint256[2] storage x, uint256[2] storage y) internal {
+        uint256 t = x[0];
+        x[0] = y[0];
+        y[0] = t;
+    }
+    function run() external returns (uint256) {
+        a[0] = 1; b[0] = 2;
+        swap(a, b);
+        return a[0] * 10 + b[0];
+    }
+}"#;
+    assert_eq!(run_u256(two_pointer_swap, "run"), expect(21));
+
+    let scalar_writer = r#"// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+contract C {
+    uint256 a;
+    bool flag;
+    address who;
+    function inc(uint256 storage r) internal { r = r + 1; }
+    function setFlag(bool storage r) internal { r = true; }
+    function setWho(address storage r) internal { r = address(0x1234); }
+    function run() external returns (uint256) {
+        a = 41;
+        inc(a);
+        setFlag(flag);
+        setWho(who);
+        return (a == 42 && flag && who == address(0x1234)) ? 1 : 0;
+    }
+}"#;
+    assert_eq!(run_u256(scalar_writer, "run"), expect(1));
+}

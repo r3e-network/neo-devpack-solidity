@@ -45,7 +45,11 @@ pub(crate) fn storage_argument(
         let ty = ctx.state_type(index)?;
         if matches!(
             ty,
-            ValueType::String | ValueType::ByteArray { fixed_len: None }
+            ValueType::String
+                | ValueType::ByteArray { .. }
+                | ValueType::Integer { .. }
+                | ValueType::Boolean
+                | ValueType::Address
         ) && ctx
             .state_metadata(index)
             .is_some_and(|s| !s.is_constant && !s.is_transient)
