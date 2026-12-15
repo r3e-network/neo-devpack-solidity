@@ -278,3 +278,60 @@ contract C {
     assert_eq!(run_u256(src, "structFieldsAssign"), expect(78206));
     assert_eq!(run_u256(src, "nestedFixedArrayAssign"), expect(28006));
 }
+
+#[test]
+fn nested_storage_array_fields_and_storage_to_storage_array_copies() {
+    let src = r#"// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+contract C {
+    struct S { uint256 x; uint256[2] b; uint256[] d; }
+    S[] arr;
+    mapping(uint256 => S) ms;
+    S[2] srcFixed;
+    S[2] dstFixed;
+    S[] srcDyn;
+    S[] dstDyn;
+    uint256[] dyn;
+
+    function arrayElemFieldAssign() external returns (uint256) {
+        arr.push(); arr.push(); arr[1].x = 5;
+        uint256[2] memory m; m[0] = 7; m[1] = 8;
+        arr[1].b = m;
+        return arr[1].b[0] * 1000 + arr[1].b[1] * 100 + arr[1].x;
+    }
+    function mappingStructFieldAssign() external returns (uint256) {
+        uint256[2] memory m; m[0] = 7; m[1] = 8;
+        ms[1].b = m;
+        uint256[] memory n = new uint256[](2); n[0] = 9; n[1] = 6;
+        ms[1].d = n;
+        return ms[1].b[0] * 10000 + ms[1].b[1] * 1000
+            + ms[1].d.length * 100 + ms[1].d[1];
+    }
+    function fixedStructArrayCopy() external returns (uint256) {
+        srcFixed[0].x = 7; srcFixed[0].b[1] = 8;
+        srcFixed[1].x = 9; srcFixed[1].b[0] = 6;
+        dstFixed = srcFixed;
+        return dstFixed[0].x * 1000 + dstFixed[0].b[1] * 100
+            + dstFixed[1].x * 10 + dstFixed[1].b[0];
+    }
+    function dynamicStructArrayCopy() external returns (uint256) {
+        srcDyn.push(); srcDyn.push();
+        srcDyn[0].x = 7; srcDyn[0].d.push(8);
+        srcDyn[1].x = 9; srcDyn[1].d.push(6);
+        dstDyn = srcDyn;
+        return dstDyn.length * 10000 + dstDyn[0].x * 1000
+            + dstDyn[0].d[0] * 100 + dstDyn[1].d[0];
+    }
+    function dynamicShrinkThenPush() external returns (uint256) {
+        dyn.push(1); dyn.push(2); dyn.push(3);
+        uint256[] memory b = new uint256[](1); b[0] = 7;
+        dyn = b; dyn.push(9);
+        return dyn.length * 100 + dyn[0] * 10 + dyn[1];
+    }
+}"#;
+    assert_eq!(run_u256(src, "arrayElemFieldAssign"), expect(7805));
+    assert_eq!(run_u256(src, "mappingStructFieldAssign"), expect(78206));
+    assert_eq!(run_u256(src, "fixedStructArrayCopy"), expect(7896));
+    assert_eq!(run_u256(src, "dynamicStructArrayCopy"), expect(27806));
+    assert_eq!(run_u256(src, "dynamicShrinkThenPush"), expect(279));
+}
