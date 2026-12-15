@@ -487,3 +487,73 @@ contract C {
         assert_encodes(&res.return_data, &[expected], method);
     }
 }
+
+// ---------------------------------------------------------------------------
+// Unary bitwise NOT on `bytesN`: `~x` must complement exactly the declared N
+// bytes. A bare NeoVM INVERT/XOR widens high-bit results to a 32-byte
+// two's-complement value, so `~bytes4(0x11223344)` used to return 32 bytes
+// (`eeddccbb ff…`) which broke storage writes and raw returns even though
+// byte-level equality could still pass.
+// ---------------------------------------------------------------------------
+#[test]
+fn bytesn_bitwise_not_keeps_declared_width() {
+    let src = r#"// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.19;
+contract C {
+    bytes4 stored;
+    function not4() external pure returns (bytes4) {
+        bytes4 a = 0x11223344;
+        return ~a;
+    }
+    function not1() external pure returns (bytes1) {
+        bytes1 a = 0x0f;
+        return ~a;
+    }
+    function not2() external pure returns (bytes2) {
+        bytes2 a = 0x00ff;
+        return ~~a;
+    }
+    function roundtrip() external pure returns (bytes4) {
+        bytes4 a = 0x11223344;
+        return abi.decode(abi.encode(~a), (bytes4));
+    }
+    function store() external returns (bytes4) {
+        bytes4 a = 0x11223344;
+        stored = ~a;
+        return stored;
+    }
+    function castOk() external pure returns (bool) {
+        bytes4 a = 0x11223344;
+        return uint32(~a) == 0xeeddccbb;
+    }
+    function index() external pure returns (uint256) {
+        bytes4 a = 0x11223344;
+        bytes4 b = ~a;
+        return uint256(uint8(b[0])) * 100 + uint256(uint8(b[3]));
+    }
+}"#;
+    let arts = compile_contracts(src, false, 2).expect("compile");
+    let art = arts.iter().find(|a| a.metadata.name == "C").expect("C");
+    let mut rt = NeoRuntime::new(RuntimeConfig::default()).expect("runtime");
+    let call = |rt: &mut NeoRuntime, m: &str| {
+        let r = rt
+            .call_method(&art.bytecode, &art.tokens, &art.manifest, m, &[])
+            .expect("call");
+        assert!(r.success, "{m} must succeed; exc={:?}", r.exception);
+        r.return_data
+    };
+    assert_eq!(call(&mut rt, "not4"), hex::decode("eeddccbb").unwrap());
+    assert_eq!(call(&mut rt, "not1"), vec![0xf0]);
+    assert_eq!(call(&mut rt, "not2"), hex::decode("00ff").unwrap());
+    assert_eq!(call(&mut rt, "roundtrip"), hex::decode("eeddccbb").unwrap());
+    assert_eq!(call(&mut rt, "store"), hex::decode("eeddccbb").unwrap());
+    assert_eq!(call(&mut rt, "castOk"), vec![1]);
+    // 0xee=238, 0xbb=187 -> 238*100 + 187 = 23987.
+    let idx = call(&mut rt, "index");
+    let mut le = idx;
+    le.resize(32, 0);
+    assert_eq!(
+        num_bigint::BigInt::from_bytes_le(num_bigint::Sign::Plus, &le),
+        num_bigint::BigInt::from(23987)
+    );
+}

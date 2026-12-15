@@ -48,6 +48,39 @@ pub(crate) fn try_lower_expression_unary(
                     instructions.push(Instruction::BitwiseNot);
                     emit_truncate_narrow_signed(ctx, instructions, bits);
                 }
+                // Fixed bytes (`bytesN`) are big-endian byte strings: complement
+                // each of the N bytes with XOR against N 0xff bytes. A bare
+                // INVERT widens the result to a 32-byte two's-complement value,
+                // so `~bytes4(0x11223344)` produced 32 bytes (`eeddccbbff…`)
+                // instead of `bytes4(0xeeddccbb)`.
+                Some(ValueType::ByteArray {
+                    fixed_len: Some(len),
+                }) if len > 0 => {
+                    // Fixed bytes (`bytesN`) are big-endian ByteStrings while
+                    // NeoVM bitwise ops read ByteArrays as little-endian
+                    // integers (and sign-extend high-bit results to 32 bytes).
+                    // Round-trip through the face-value integer like the
+                    // binary `&`/`|`/`^` path: bytesN -> face int, XOR the
+                    // N-bit all-ones mask, re-encode to big-endian bytesN.
+                    let n = len as usize;
+                    instructions.push(Instruction::Convert {
+                        target: ConvertTarget::ByteArray,
+                    });
+                    materialize_byte_array_buffer(ctx, instructions, true);
+                    instructions.push(Instruction::Convert {
+                        target: ConvertTarget::Integer,
+                    });
+                    if len < 32 {
+                        emit_truncate_narrow_unsigned(instructions, len * 8);
+                    }
+                    let mask = (BigInt::one() << (n * 8)) - BigInt::one();
+                    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(mask)));
+                    instructions.push(Instruction::BinaryOp(BinaryOperator::BitXor));
+                    instructions.push(Instruction::Convert {
+                        target: ConvertTarget::ByteArray,
+                    });
+                    coerce_to_fixed_bytes(n, true, ctx, instructions);
+                }
                 // int256: full-width `-x-1` is already the correct complement.
                 // Non-integer operands keep the bare op.
                 _ => {

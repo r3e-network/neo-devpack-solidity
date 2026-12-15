@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Make unary bitwise NOT on fixed bytes (`~bytes4(0x11223344)`) return exactly the declared N bytes with the complemented face value; it previously went through a bare NeoVM inverse that sign-extended high-bit results to 32 bytes, producing malformed raw returns and storage values (e.g. `eeddccbb` followed by 28 `ff` bytes) even though byte comparison could appear to pass.
 - Convert between `address` and `bytes20` with Solidity byte order: NeoVM stores addresses little-endian while fixed bytes are big-endian, so `bytes20(address(1))` used to produce `0x0100…00` instead of `0x0000…01` and `address(bytes20(0x…01))` produced the reversed address. Both casts now reverse where required, so `bytes20(address(x)) == bytes20(uint160(x))`, `address(bytes20(x))` round-trips, and `abi.encode` of either matches solc.
 - Support `type(E).min` / `type(E).max` for enum types (including global, contract-qualified and single-variant enums): they resolve to the first/last variant index instead of reporting `unsupported type(...).min expression`.
 - Compute `type(I).interfaceId` per EIP-165 from the functions declared in `I` itself, excluding inherited functions like solc (previously the ID XORed inherited selectors too, so `interface B is A { function bar() external; }` returned the XOR of `bar()` and `foo()` instead of `bar()` alone).
