@@ -580,7 +580,7 @@ pub(crate) fn emit_abi_decode_dynamic_struct_tail_runtime(
             )));
             let fixed_dyn_dims = ctx
                 .struct_field_fixed_dims(struct_name, &field.name)
-                .filter(|_| array_leaf_static_value_type_ctx(&field.ty, ctx).is_none());
+                .filter(|dims| fixed_array_static_leaf_type_ctx(&field.ty, dims, ctx).is_none());
             if let Some(dims) = fixed_dyn_dims {
                 emit_abi_decode_dynamic_fixed_array_at_runtime_offset(
                     buffer_local,
@@ -619,7 +619,7 @@ pub(crate) fn emit_abi_decode_dynamic_struct_tail_runtime(
                 BigInt::from(field_index as u64),
             )));
             if let Some(dims) = ctx.struct_field_fixed_dims(struct_name, &field.name) {
-                if let Some(leaf) = array_leaf_static_value_type_ctx(&field.ty, ctx) {
+                if let Some(leaf) = fixed_array_static_leaf_type_ctx(&field.ty, &dims, ctx) {
                     emit_abi_decode_fixed_array_at_runtime_offset(
                         buffer_local,
                         field_off_local,

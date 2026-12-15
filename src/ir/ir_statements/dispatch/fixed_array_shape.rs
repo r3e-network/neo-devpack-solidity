@@ -97,19 +97,36 @@ pub(crate) fn parse_fixed_array_dim_string_with_leaf(
     Some((dims_outer_first, remaining.to_string()))
 }
 
-pub(crate) fn array_leaf_static_value_type_ctx(
+/// Element type remaining after peeling the declared fixed dimensions `dims`
+/// (outermost first) from `value_type`. Returns `None` if the type does not
+/// have enough array layers. Extra inner array layers mean the fixed array's
+/// element is itself a dynamic array (`uint256[][2]`), which is a dynamic ABI
+/// type, not a static leaf.
+pub(crate) fn fixed_array_element_type(
     value_type: &ValueType,
-    ctx: &LoweringContext,
+    dims: &[usize],
 ) -> Option<ValueType> {
     let mut current = value_type;
-    while let ValueType::Array(inner) = current {
+    for _ in dims {
+        let ValueType::Array(inner) = current else {
+            return None;
+        };
         current = inner.as_ref();
     }
-    if is_static_abi_type_value_ctx(current, ctx) {
-        Some(current.clone())
-    } else {
-        None
-    }
+    Some(current.clone())
+}
+
+/// Static ABI leaf of a fixed-size array with declared bounds `dims`. Unlike
+/// the old all-layers leaf helper this peels exactly `dims.len()`
+/// layers, so fixed arrays whose element is a dynamic array/bytes/string are
+/// correctly rejected as static.
+pub(crate) fn fixed_array_static_leaf_type_ctx(
+    value_type: &ValueType,
+    dims: &[usize],
+    ctx: &LoweringContext,
+) -> Option<ValueType> {
+    let leaf = fixed_array_element_type(value_type, dims)?;
+    is_static_abi_type_value_ctx(&leaf, ctx).then_some(leaf)
 }
 
 pub(crate) fn array_leaf_static_value_type(value_type: &ValueType) -> Option<ValueType> {

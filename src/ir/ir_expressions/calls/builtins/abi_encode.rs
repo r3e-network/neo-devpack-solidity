@@ -230,6 +230,18 @@ pub(crate) fn abi_fixed_array_dims(
             };
             ctx.struct_field_fixed_dims(&name, &member.name)
         }
+        // Array literal `[a, b]` is a fixed-size `T[N]`; nested literal
+        // elements contribute their own inner fixed dimensions.
+        Expression::ArrayLiteral(_, elements) => {
+            if elements.is_empty() {
+                return None;
+            }
+            let mut dims = vec![elements.len()];
+            if let Some(inner) = abi_fixed_array_dims(&elements[0], ctx) {
+                dims.extend(inner);
+            }
+            Some(dims)
+        }
         // Indexing a fixed nested array drops its outermost dimension
         // (`bytes[2][2]` indexed once is `bytes[2]`).
         Expression::ArraySubscript(_, base, Some(_)) => {
@@ -250,7 +262,7 @@ fn lower_abi_fixed_array_flat(
 ) -> Option<usize> {
     let pre_len = instructions.len();
     let value_type = infer_type_from_expression(arg, ctx)?;
-    let leaf_type = array_leaf_static_value_type_ctx(&value_type, ctx)?;
+    let leaf_type = fixed_array_static_leaf_type_ctx(&value_type, dims, ctx)?;
     if !lower_expression(arg, ctx, instructions) {
         instructions.truncate(pre_len);
         return None;
@@ -285,8 +297,10 @@ pub(crate) fn lower_abi_encode_head_tail_direct(
         .iter()
         .zip(arg_dims.iter())
         .map(|(value_type, dims)| {
-            let dynamic_shape = dims.is_none()
-                || array_leaf_static_value_type_ctx(value_type, ctx).is_none();
+            let dynamic_shape = match dims {
+                None => true,
+                Some(dims) => fixed_array_static_leaf_type_ctx(value_type, dims, ctx).is_none(),
+            };
             dynamic_shape && abi_value_type_is_dynamic_ctx(value_type, ctx)
         })
         .collect();
@@ -298,7 +312,7 @@ pub(crate) fn lower_abi_encode_head_tail_direct(
     let mut head_slot_count = 0usize;
     for (value_type, dims) in arg_types.iter().zip(arg_dims.iter()) {
         if let Some(dims) = dims {
-            if let Some(leaf) = array_leaf_static_value_type_ctx(value_type, ctx) {
+            if let Some(leaf) = fixed_array_static_leaf_type_ctx(value_type, dims, ctx) {
                 head_slot_count += dims
                     .iter()
                     .try_fold(1usize, |acc, dim| acc.checked_mul(*dim))?
@@ -399,7 +413,7 @@ pub(crate) fn emit_abi_tuple_locals_with_dims(
 
     for (index, (local, value_type)) in value_locals.iter().zip(arg_types.iter()).enumerate() {
         if let Some(dims) = arg_dims.get(index).and_then(Option::as_ref) {
-            if let Some(leaf) = array_leaf_static_value_type_ctx(value_type, ctx) {
+            if let Some(leaf) = fixed_array_static_leaf_type_ctx(value_type, dims, ctx) {
                 instructions.push(Instruction::LoadLocal(*local));
                 let Some(words) = emit_abi_fixed_array_flat_slots(dims, &leaf, ctx, instructions)
                 else {

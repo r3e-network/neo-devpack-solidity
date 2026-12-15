@@ -55,7 +55,7 @@ pub(crate) fn lower_abi_decode_direct(
     // dims it was taken for a dynamic array and read a bogus offset/length.
     let supported = entries.iter().all(|(value_type, dims)| {
         let fixed_dynamic =
-            dims.is_some() && array_leaf_static_value_type_ctx(value_type, ctx).is_none();
+            dims.as_deref().is_some_and(|dims| fixed_array_static_leaf_type_ctx(value_type, dims, ctx).is_none());
         abi_decode_static_slots_for_entry(value_type, dims.as_deref(), ctx).is_some()
             || ((dims.is_none() || fixed_dynamic)
                 && abi_dynamic_decode_value_type_is_supported_ctx(value_type, ctx))
@@ -92,7 +92,7 @@ pub(crate) fn lower_abi_decode_direct(
 
     let any_dynamic = entries.iter().any(|(value_type, dims)| {
         let fixed_dynamic =
-            dims.is_some() && array_leaf_static_value_type_ctx(value_type, ctx).is_none();
+            dims.as_deref().is_some_and(|dims| fixed_array_static_leaf_type_ctx(value_type, dims, ctx).is_none());
         (dims.is_none() || fixed_dynamic)
             && abi_dynamic_decode_value_type_is_supported_ctx(value_type, ctx)
     });
@@ -157,7 +157,7 @@ pub(crate) fn lower_abi_decode_direct(
     if entries.len() == 1 {
         let (value_type, dims) = &entries[0];
         if let Some(dims) = dims {
-            if let Some(leaf) = array_leaf_static_value_type_ctx(value_type, ctx) {
+            if let Some(leaf) = fixed_array_static_leaf_type_ctx(value_type, dims, ctx) {
                 let _ = emit_abi_decode_fixed_array_at_slot(
                     buffer_local,
                     0,
@@ -206,7 +206,7 @@ pub(crate) fn lower_abi_decode_direct(
             BigInt::from(index as u64),
         )));
         if let Some(dims) = dims {
-            if let Some(leaf) = array_leaf_static_value_type_ctx(value_type, ctx) {
+            if let Some(leaf) = fixed_array_static_leaf_type_ctx(value_type, dims, ctx) {
                 let _ = emit_abi_decode_fixed_array_at_slot(
                     buffer_local,
                     head_slot,
@@ -422,7 +422,7 @@ fn abi_decode_static_slots_for_entry(
     if dims.is_empty() {
         return None;
     }
-    let leaf = array_leaf_static_value_type_ctx(value_type, ctx)?;
+    let leaf = fixed_array_static_leaf_type_ctx(value_type, dims, ctx)?;
     let leaf_slots = abi_static_slot_count_ctx(&leaf, ctx)?;
     dims.iter()
         .try_fold(leaf_slots, |acc, dim| acc.checked_mul(*dim))

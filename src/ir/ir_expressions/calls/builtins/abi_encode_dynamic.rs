@@ -403,7 +403,7 @@ pub(crate) fn emit_abi_dynamic_struct_tail(
             instructions.push(Instruction::ArrayGet);
             let fixed_dynamic_dims = ctx
                 .struct_field_fixed_dims(struct_name, &field.name)
-                .filter(|_| array_leaf_static_value_type_ctx(&field.ty, ctx).is_none());
+                .filter(|dims| fixed_array_static_leaf_type_ctx(&field.ty, dims, ctx).is_none());
             if let Some(dims) = fixed_dynamic_dims {
                 emit_abi_dynamic_fixed_array_tail(
                     &dims,

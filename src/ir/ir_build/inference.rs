@@ -3,7 +3,10 @@ use super::*;
 mod type_conversion;
 pub(crate) use type_conversion::*;
 
-pub(crate) fn infer_literal_array_element_type(elements: &[Expression]) -> ValueType {
+pub(crate) fn infer_literal_array_element_type(
+    elements: &[Expression],
+    ctx: &LoweringContext,
+) -> ValueType {
     if elements.is_empty() {
         // Empty array literals (`[]`) have no elements to infer from.
         // Callers should use assignment-target context when available.
@@ -21,7 +24,7 @@ pub(crate) fn infer_literal_array_element_type(elements: &[Expression]) -> Value
             Some(LiteralValue::String(_)) => Some(ValueType::String),
             Some(LiteralValue::ByteArray(_)) => Some(ValueType::ByteArray { fixed_len: None }),
             Some(LiteralValue::Address(_)) => Some(ValueType::Address),
-            Some(LiteralValue::Null) | None => None,
+            Some(LiteralValue::Null) | None => infer_type_from_expression(expr, ctx),
         };
 
         if let Some(ty) = candidate {
@@ -192,6 +195,10 @@ fn is_named_type_expression(expr: &Expression, ctx: &LoweringContext) -> bool {
                     || ctx.value_types.contains_key(&id.name)
                     || infer_defined_struct_type_by_name(ctx, &id.name).is_some())
         }
+        // Nested fixed-size array type of a user-defined type, e.g.
+        // `Enum[2][2]` / `StructName[2][2]`; recurse so the outer wrapping
+        // preserves every declared dimension.
+        Expression::ArraySubscript(_, inner, Some(_)) => is_named_type_expression(inner, ctx),
         // Qualified type name `Lib.Struct`.
         Expression::MemberAccess(_, _, id) => {
             infer_defined_struct_type_by_name(ctx, &id.name).is_some()
@@ -488,7 +495,7 @@ pub(crate) fn infer_type_from_expression_inner(
         }
         Expression::NamedFunctionCall(_, func, _) => infer_struct_constructor_type(func, ctx),
         Expression::ArrayLiteral(_, elements) => Some(ValueType::Array(Box::new(
-            infer_literal_array_element_type(elements),
+            infer_literal_array_element_type(elements, ctx),
         ))),
         Expression::ArraySubscript(_, array, index) => {
             // PERF: infer the base type ONCE. The fall-through chain below

@@ -274,3 +274,59 @@ fn fixed_dynamic_array_parameters_keep_declared_dims() {
         num_bigint::BigInt::from(2)
     );
 }
+
+#[test]
+fn array_literals_and_fixed_array_of_dynamic_array_encode() {
+    let static_src = r#"contract C {
+        function go() external pure returns (bytes memory) {
+            return abi.encode([uint256(1), 2]);
+        }
+    }"#;
+    let expected_static = hex::decode(
+        "0000000000000000000000000000000000000000000000000000000000000001\
+         0000000000000000000000000000000000000000000000000000000000000002",
+    )
+    .expect("hex");
+    assert_eq!(run(static_src, "go"), expected_static);
+
+    let bytes_src = r#"contract C {
+        function go() external pure returns (bytes memory) {
+            bytes memory a = hex"aa"; bytes memory b = hex"bbcc";
+            return abi.encode([a, b]);
+        }
+    }"#;
+    let expected_bytes = hex::decode(
+        "0000000000000000000000000000000000000000000000000000000000000020\
+         0000000000000000000000000000000000000000000000000000000000000040\
+         0000000000000000000000000000000000000000000000000000000000000080\
+         0000000000000000000000000000000000000000000000000000000000000001\
+         aa00000000000000000000000000000000000000000000000000000000000000\
+         0000000000000000000000000000000000000000000000000000000000000002\
+         bbcc000000000000000000000000000000000000000000000000000000000000",
+    )
+    .expect("hex");
+    assert_eq!(run(bytes_src, "go"), expected_bytes);
+
+    let dyn_src = r#"contract C {
+        function encodeOne() external pure returns (bytes memory) {
+            uint256[] memory a = new uint256[](1); a[0] = 7;
+            return abi.encode([a]);
+        }
+        function roundtrip() external pure returns (uint256) {
+            uint256[][2] memory a;
+            a[0] = new uint256[](1); a[0][0] = 7;
+            a[1] = new uint256[](2); a[1][0] = 8; a[1][1] = 9;
+            uint256[][2] memory b = abi.decode(abi.encode(a), (uint256[][2]));
+            return b[0][0] * 10 + b[1][0] + b[1][1];
+        }
+    }"#;
+    let expected_one = hex::decode(
+        "0000000000000000000000000000000000000000000000000000000000000020\
+         0000000000000000000000000000000000000000000000000000000000000020\
+         0000000000000000000000000000000000000000000000000000000000000001\
+         0000000000000000000000000000000000000000000000000000000000000007",
+    )
+    .expect("hex");
+    assert_eq!(run(dyn_src, "encodeOne"), expected_one);
+    assert_eq!(run_u256(dyn_src, "roundtrip"), num_bigint::BigInt::from(87));
+}

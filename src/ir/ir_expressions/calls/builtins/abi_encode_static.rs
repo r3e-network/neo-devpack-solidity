@@ -176,7 +176,7 @@ pub(crate) fn emit_abi_struct_field_static_slots_ctx(
     instructions: &mut Vec<Instruction>,
 ) -> Option<usize> {
     if let Some(dims) = ctx.struct_field_fixed_dims(struct_name, &field.name) {
-        let leaf = array_leaf_static_value_type_ctx(&field.ty, ctx)?;
+        let leaf = fixed_array_static_leaf_type_ctx(&field.ty, &dims, ctx)?;
         return emit_abi_fixed_array_flat_slots(&dims, &leaf, ctx, instructions);
     }
     emit_static_slots_for_stack_value(&field.ty, ctx, instructions)

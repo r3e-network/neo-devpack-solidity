@@ -5,7 +5,7 @@ pub(crate) fn lower_array_literal_expression(
     ctx: &mut LoweringContext,
     instructions: &mut Vec<Instruction>,
 ) -> bool {
-    let element_type = infer_literal_array_element_type(elements);
+    let element_type = infer_literal_array_element_type(elements, ctx);
     let array_local = ctx.allocate_local(
         "__array_literal".to_string(),
         Some(ValueType::Array(Box::new(element_type.clone()))),
