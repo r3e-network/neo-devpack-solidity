@@ -283,6 +283,9 @@ fn external_enum_parameters_validate_range() {
             }
             function fix(E[2] memory es) external pure returns (uint256) {
                 return uint256(es[1]);
+            }
+            function structParam(S memory s) external pure returns (uint256) {
+                return uint256(s.e);
             }"#,
     );
     let as_u256 = |data: &[u8]| {
@@ -328,6 +331,19 @@ fn external_enum_parameters_validate_range() {
             hex::encode(&out.return_data)
         );
     }
+
+    let good_struct = StackItem::array(vec![StackItem::Integer(1), StackItem::Integer(9)]);
+    let out = call_args(&src, "structParam", &[good_struct]);
+    assert!(out.success, "valid struct enum field arg must succeed");
+    assert_eq!(as_u256(&out.return_data), num_bigint::BigInt::from(1));
+    let bad_struct = StackItem::array(vec![StackItem::Integer(5), StackItem::Integer(9)]);
+    let out = call_args(&src, "structParam", &[bad_struct]);
+    assert!(!out.success, "invalid struct enum field arg must revert");
+    assert!(
+        out.return_data.is_empty(),
+        "struct enum field arg must revert empty, got {}",
+        hex::encode(&out.return_data)
+    );
 }
 
 #[test]

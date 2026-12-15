@@ -7,6 +7,17 @@ fn declared_enum_spec(
     ty: &str,
     enum_variant_map: &HashMap<String, HashMap<String, u64>>,
 ) -> Option<(usize, usize)> {
+    let (leaf, depth) = declared_type_leaf_and_dim(ty)?;
+    let variants = enum_variant_map.get(&leaf).or_else(|| {
+        leaf.rsplit('.')
+            .next()
+            .and_then(|short| enum_variant_map.get(short))
+    })?;
+    Some((variants.len(), depth))
+}
+
+/// Normalize a declared type string to `(leaf type name, array depth)`.
+fn declared_type_leaf_and_dim(ty: &str) -> Option<(String, usize)> {
     let compact: String = ty.chars().filter(|c| !c.is_ascii_whitespace()).collect();
     let base = compact
         .strip_suffix("memory")
@@ -14,8 +25,8 @@ fn declared_enum_spec(
         .or_else(|| compact.strip_suffix("storage"))
         .unwrap_or(&compact);
     let depth = base.matches('[').count();
-    let leaf = base.split('[').next()?.rsplit('.').next()?;
-    enum_variant_map.get(leaf).map(|variants| (variants.len(), depth))
+    let leaf = base.split('[').next()?;
+    Some((leaf.to_string(), depth))
 }
 
 impl Function {
@@ -280,6 +291,38 @@ impl Function {
                     );
                 }
                 instructions.push(Instruction::Drop(ValueType::Any));
+            }
+
+            // Also validate enum / enum-array fields of directly supplied
+            // struct arguments (a Neo caller can pass an arbitrary Array as
+            // the struct parameter). Scalar struct params only; arrays of
+            // structs and nested structs keep their previous behaviour.
+            for (param_index, param) in metadata.parameters.iter().enumerate() {
+                let Some((declared_name, 0)) = declared_type_leaf_and_dim(&param.ty) else {
+                    continue;
+                };
+                let fields = ctx.defined_struct_fields(&declared_name).or_else(|| {
+                    declared_name
+                        .rsplit('.')
+                        .next()
+                        .and_then(|short| ctx.defined_struct_fields(short))
+                });
+                let Some(fields) = fields else {
+                    continue;
+                };
+                let struct_name = declared_name;
+                for (field_index, field) in fields.iter().enumerate() {
+                    let Some(spec) = ctx.struct_field_enum(&struct_name, &field.name) else {
+                        continue;
+                    };
+                    instructions.push(Instruction::LoadParameter(param_index));
+                    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+                        BigInt::from(field_index as u64),
+                    )));
+                    instructions.push(Instruction::ArrayGet);
+                    emit_abi_decode_struct_enum_guard(spec, &mut ctx, &mut instructions);
+                    instructions.push(Instruction::Drop(ValueType::Any));
+                }
             }
         }
 

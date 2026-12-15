@@ -87,6 +87,16 @@ impl<'a> LoweringContext<'a> {
             .copied()
     }
 
+    /// Fields of the declared struct type `name` (looked up among the
+    /// compilation unit's defined struct types). Used to validate enum fields
+    /// of externally supplied struct parameters.
+    pub(crate) fn defined_struct_fields(&self, name: &str) -> Option<Vec<StructField>> {
+        self.defined_struct_types.iter().find_map(|ty| match ty {
+            ValueType::Struct { name: n, fields } if n == name => Some(fields.clone()),
+            _ => None,
+        })
+    }
+
     pub(crate) fn can_write_state(&self, state_index: usize) -> bool {
         let Some(meta) = self.state_metadata(state_index) else {
             return true;
