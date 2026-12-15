@@ -58,6 +58,13 @@ pub(crate) fn emit_abi_decode_static_slot_at_runtime_offset(
     ctx: &mut LoweringContext,
     instructions: &mut Vec<Instruction>,
 ) {
+    emit_abi_decode_static_slot_canonical_guard(
+        buffer_local,
+        std::slice::from_ref(&Instruction::LoadLocal(offset_local)),
+        value_type,
+        ctx,
+        instructions,
+    );
     match value_type {
         // Unsigned integers must NOT be read with NeoVM's signed-LE
         // CONVERT semantics — see `emit_le_buffer_to_unsigned_integer`.
@@ -221,6 +228,16 @@ pub(crate) fn emit_abi_decode_static_slot(
     ctx: &mut LoweringContext,
     instructions: &mut Vec<Instruction>,
 ) {
+    let slot_offset = Instruction::PushLiteral(LiteralValue::Integer(BigInt::from(
+        (index * 32) as u64,
+    )));
+    emit_abi_decode_static_slot_canonical_guard(
+        buffer_local,
+        std::slice::from_ref(&slot_offset),
+        value_type,
+        ctx,
+        instructions,
+    );
     match value_type {
         // Unsigned integers must NOT be read with NeoVM's signed-LE
         // CONVERT semantics — see `emit_le_buffer_to_unsigned_integer`.

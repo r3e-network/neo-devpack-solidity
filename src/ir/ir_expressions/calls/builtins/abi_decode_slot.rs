@@ -173,3 +173,161 @@ pub(crate) fn emit_abi_decode_u256_at_runtime(
         target: ConvertTarget::Integer,
     });
 }
+
+/// Check that one byte range inside the decode buffer equals `expected`,
+/// panicking with ABI-decode error 0x41 otherwise. `offset_push` pushes the
+/// base byte offset (a constant slot offset or a runtime `LoadLocal`);
+/// `relative` is added to it.
+fn emit_abi_decode_bytes_equal_guard(
+    buffer_local: usize,
+    offset_push: &[Instruction],
+    relative: usize,
+    expected: &[u8],
+    ctx: &mut LoweringContext,
+    instructions: &mut Vec<Instruction>,
+) {
+    if expected.is_empty() {
+        return;
+    }
+    let ok = ctx.next_label();
+    instructions.push(Instruction::LoadLocal(buffer_local));
+    instructions.extend(offset_push.iter().cloned());
+    if relative > 0 {
+        instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+            BigInt::from(relative as u64),
+        )));
+        instructions.push(Instruction::BinaryOp(BinaryOperator::Add));
+    }
+    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+        BigInt::from(expected.len() as u64),
+    )));
+    instructions.push(Instruction::Substr);
+    instructions.push(Instruction::Convert {
+        target: ConvertTarget::ByteArray,
+    });
+    instructions.push(Instruction::PushLiteral(LiteralValue::ByteArray(
+        expected.to_vec(),
+    )));
+    instructions.push(Instruction::BinaryOp(BinaryOperator::Eq));
+    instructions.push(Instruction::LogicalNot); // true when the range differs
+    instructions.push(Instruction::JumpIf { target: ok });
+    emit_panic(0x41, instructions);
+    instructions.push(Instruction::Label(ok));
+}
+
+/// Validate that a 32-byte ABI slot is canonical for `value_type` before its
+/// low bytes are decoded. Solidity's ABI decoder rejects non-canonical slots:
+/// `uintN` must have zero high bytes, `intN` must be sign-extended, `address`
+/// must have zero high 12 bytes, and `bytesN` must be zero-padded on the
+/// right. Truncating silently (the previous behavior) accepted crafted
+/// payloads solc rejects, e.g. `abi.decode(0x…0100, (uint8))` returning 0.
+///
+/// `offset_push` pushes the slot's absolute byte offset in `buffer_local`.
+pub(crate) fn emit_abi_decode_static_slot_canonical_guard(
+    buffer_local: usize,
+    offset_push: &[Instruction],
+    value_type: &ValueType,
+    ctx: &mut LoweringContext,
+    instructions: &mut Vec<Instruction>,
+) {
+    match value_type {
+        ValueType::Integer { signed, bits } => {
+            let bits = *bits as usize;
+            if bits >= 256 || bits == 0 {
+                return;
+            }
+            let nbytes = (bits / 8).max(1);
+            let high = 32usize.saturating_sub(nbytes);
+            if high == 0 {
+                return;
+            }
+            if !*signed {
+                emit_abi_decode_bytes_equal_guard(
+                    buffer_local,
+                    offset_push,
+                    0,
+                    &vec![0u8; high],
+                    ctx,
+                    instructions,
+                );
+                return;
+            }
+            // Signed: the sign bit is bit 7 of the payload's first byte at
+            // offset `high`. If set, the `high` bytes above it must all be
+            // 0xff; otherwise all 0x00.
+            let positive = ctx.next_label();
+            let done = ctx.next_label();
+            instructions.push(Instruction::LoadLocal(buffer_local));
+            instructions.extend(offset_push.iter().cloned());
+            instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+                BigInt::from(high as u64),
+            )));
+            instructions.push(Instruction::BinaryOp(BinaryOperator::Add));
+            instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+                BigInt::one(),
+            )));
+            instructions.push(Instruction::Substr);
+            instructions.push(Instruction::Convert {
+                target: ConvertTarget::ByteArray,
+            });
+            instructions.push(Instruction::Convert {
+                target: ConvertTarget::Integer,
+            });
+            instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+                BigInt::from(0x80u32),
+            )));
+            instructions.push(Instruction::BinaryOp(BinaryOperator::BitAnd));
+            instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+                BigInt::zero(),
+            )));
+            instructions.push(Instruction::BinaryOp(BinaryOperator::Eq));
+            // `Eq` true means positive (sign bit clear); JumpIf jumps on false
+            // (negative), so invert to branch to the positive arm.
+            instructions.push(Instruction::LogicalNot);
+            instructions.push(Instruction::JumpIf { target: positive });
+            emit_abi_decode_bytes_equal_guard(
+                buffer_local,
+                offset_push,
+                0,
+                &vec![0xffu8; high],
+                ctx,
+                instructions,
+            );
+            instructions.push(Instruction::Jump { target: done });
+            instructions.push(Instruction::Label(positive));
+            emit_abi_decode_bytes_equal_guard(
+                buffer_local,
+                offset_push,
+                0,
+                &vec![0u8; high],
+                ctx,
+                instructions,
+            );
+            instructions.push(Instruction::Label(done));
+        }
+        ValueType::Address => {
+            emit_abi_decode_bytes_equal_guard(
+                buffer_local,
+                offset_push,
+                0,
+                &vec![0u8; 12],
+                ctx,
+                instructions,
+            );
+        }
+        ValueType::ByteArray {
+            fixed_len: Some(len),
+        } if *len > 0 && *len < 32 => {
+            let len = *len as usize;
+            emit_abi_decode_bytes_equal_guard(
+                buffer_local,
+                offset_push,
+                len,
+                &vec![0u8; 32 - len],
+                ctx,
+                instructions,
+            );
+        }
+        _ => {}
+    }
+}

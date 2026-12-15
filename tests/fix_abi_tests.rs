@@ -854,3 +854,90 @@ contract C {
         result.return_data
     );
 }
+
+fn assert_decode_reverts(source: &str, what: &str) {
+    let result = compile_and_execute(source);
+    assert!(!result.success, "{what}: non-canonical ABI slot must revert");
+}
+
+#[test]
+fn abi_decode_rejects_noncanonical_narrow_slots() {
+    assert_decode_reverts(
+        r#"// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+contract C {
+    function check() public pure returns (uint8) {
+        bytes memory b = abi.encode(uint256(0x100));
+        return abi.decode(b, (uint8));
+    }
+}"#,
+        "uint8 with high byte set",
+    );
+    assert_decode_reverts(
+        r#"// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+contract C {
+    function check() public pure returns (int8) {
+        bytes memory b = abi.encode(uint256(0x100));
+        return abi.decode(b, (int8));
+    }
+}"#,
+        "int8 not sign-extended",
+    );
+    assert_decode_reverts(
+        r#"// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+contract C {
+    function check() public pure returns (int8) {
+        bytes memory b = abi.encode(uint256(0xff));
+        return abi.decode(b, (int8));
+    }
+}"#,
+        "int8 positive value with sign bit set",
+    );
+    assert_decode_reverts(
+        r#"// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+contract C {
+    function check() public pure returns (address) {
+        bytes memory b = new bytes(32);
+        b[0] = hex"01";
+        return abi.decode(b, (address));
+    }
+}"#,
+        "address with nonzero high bytes",
+    );
+    assert_decode_reverts(
+        r#"// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+contract C {
+    function check() public pure returns (bytes4) {
+        bytes memory b = new bytes(32);
+        b[0] = hex"11"; b[1] = hex"22"; b[2] = hex"33"; b[3] = hex"44";
+        b[31] = hex"01";
+        return abi.decode(b, (bytes4));
+    }
+}"#,
+        "bytes4 with nonzero trailing padding",
+    );
+}
+
+#[test]
+fn abi_decode_accepts_canonical_signed_and_bytesn_slots() {
+    assert_returns_true(
+        r#"// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+contract C {
+    function check() public pure returns (bool) {
+        bytes memory neg = abi.encode(int256(-1));
+        int8 a = abi.decode(neg, (int8));
+        bytes memory max = abi.encode(uint256(255));
+        uint8 b = abi.decode(max, (uint8));
+        bytes memory good = new bytes(32);
+        good[0] = hex"11"; good[1] = hex"22"; good[2] = hex"33"; good[3] = hex"44";
+        bytes4 c = abi.decode(good, (bytes4));
+        return a == -1 && b == 255 && c == bytes4(0x11223344);
+    }
+}"#,
+    );
+}

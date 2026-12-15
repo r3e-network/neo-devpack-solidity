@@ -40,6 +40,21 @@ pub(crate) fn try_lower_length_property(
         return None;
     }
 
+    // Fixed-size arrays reached through a local, state variable, struct field
+    // or fixed-array element have a compile-time `.length`. Resolving it from
+    // the declaration (rather than loading a length slot that only dynamic
+    // arrays maintain) covers struct-element arrays (`S[2] arr.length`),
+    // mapping-to-struct fixed fields (`ms[k].b.length`) and nested fixed
+    // dimensions. Dynamic arrays return `None` and keep the slot-read path.
+    if let Some(dims) = expression_fixed_array_dims(inner, ctx) {
+        if let Some(outer) = dims.first() {
+            instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+                BigInt::from(*outer as u64),
+            )));
+            return Some(true);
+        }
+    }
+
     // Keep the length consistent with the actual bytes returned by address.code.
     if let Expression::MemberAccess(_, code_inner, code_member) = inner {
         if code_member.name == "code"
@@ -71,7 +86,9 @@ pub(crate) fn try_lower_length_property(
                 // time constant: recover it from the state variable's declared
                 // type string (`uint256[3]` → outer dim 3) and push it.
                 if let Some(meta) = ctx.state_metadata(*state_index) {
-                    if let Some(dims) = parse_nested_fixed_array_shape(&meta.ty) {
+                    if let Some((dims, _leaf)) =
+                        parse_fixed_array_dim_string_with_leaf(&meta.ty)
+                    {
                         if let Some(outer) = dims.first() {
                             instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
                                 BigInt::from(*outer as u64),
@@ -303,4 +320,42 @@ fn storage_reference_fixed_array_outer_bound(
     }
     let (dims, _leaf) = parse_fixed_array_dim_string_with_leaf(&ty)?;
     dims.first().copied()
+}
+
+/// Declared fixed-array dimensions (outermost first) of the value denoted by
+/// `expr`, for `.length` resolution. Handles locals/params, direct fixed-array
+/// state variables, struct fields (`s.b`, `ms[k].b`) and fixed-array elements
+/// (`a[0]`); returns `None` for dynamic arrays, mappings and anything whose
+/// shape is not statically known.
+fn expression_fixed_array_dims(
+    expr: &Expression,
+    ctx: &LoweringContext,
+) -> Option<Vec<usize>> {
+    match expr {
+        Expression::Parenthesis(_, inner) => expression_fixed_array_dims(inner, ctx),
+        Expression::Variable(identifier) => {
+            if let Some(dims) = ctx.fixed_array_dims_for_name(&identifier.name) {
+                return Some(dims.to_vec());
+            }
+            let state_index = *ctx.state_index_map.get(&identifier.name)?;
+            let ty = ctx.state_metadata(state_index)?.ty.clone();
+            let (dims, _leaf) = parse_fixed_array_dim_string_with_leaf(&ty)?;
+            Some(dims)
+        }
+        Expression::MemberAccess(_, inner, member) => {
+            let ValueType::Struct { name, .. } = infer_type_from_expression(inner, ctx)? else {
+                return None;
+            };
+            ctx.struct_field_fixed_dims(&name, &member.name)
+        }
+        Expression::ArraySubscript(_, inner, Some(_)) => {
+            let dims = expression_fixed_array_dims(inner, ctx)?;
+            if dims.len() > 1 {
+                Some(dims[1..].to_vec())
+            } else {
+                None
+            }
+        }
+        _ => None,
+    }
 }
