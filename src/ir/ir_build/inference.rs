@@ -501,6 +501,23 @@ pub(crate) fn infer_type_from_expression_inner(
             // types for locals/parameters so struct member access can be lowered correctly.
             if index.is_none() {
                 array_ty.map(|inner| ValueType::Array(Box::new(inner)))
+            } else if is_type_expression(array) || is_named_type_expression(array, ctx) {
+                // Task #185: Fixed-size array type expression `T[N]` (e.g. the outer
+                // element type of a multi-dim declaration `uint[3][2] memory a;`).
+                // solang-parser represents this as `ArraySubscript(T, Some(N))` in type
+                // contexts — structurally identical to a value subscript `arr[i]`, but the
+                // base resolves to a scalar/struct type rather than an Array. When the
+                // base is structurally a type expression (`Type(_)` or nested
+                // `ArraySubscript(type_expr, _)`), wrap the inferred base type in
+                // `Array(..)` so inner-dimension `new T[N]` allocations receive the
+                // correct element type.
+                //
+                // This arm MUST run before the value `Array(inner)` arm below: a nested
+                // type expression such as `uint256[2][2]` infers its inner `uint256[2]`
+                // as `Array(uint256)`, which that arm would mistake for a subscript of a
+                // value array and collapse to `uint256` — so `uint256[2][2] memory a;`
+                // lost its array type entirely (and `delete a[0]` silently no-opped).
+                array_ty.map(|inner| ValueType::Array(Box::new(inner)))
             } else if let Some(ValueType::Array(inner)) = &array_ty {
                 // Value expression: `arr[i]`
                 Some((**inner).clone())
@@ -523,17 +540,6 @@ pub(crate) fn infer_type_from_expression_inner(
                 // `EQUAL(ByteString, Integer)` is false on a real node) and keeps
                 // cast / abi-encode paths consistent with the runtime type.
                 Some(ValueType::ByteArray { fixed_len: Some(1) })
-            } else if is_type_expression(array) || is_named_type_expression(array, ctx) {
-                // Task #185: Fixed-size array type expression `T[N]` (e.g. the outer
-                // element type of a multi-dim declaration `uint[3][2] memory a;`).
-                // solang-parser represents this as `ArraySubscript(T, Some(N))` in type
-                // contexts — structurally identical to a value subscript `arr[i]`, but the
-                // base resolves to a scalar/struct type rather than an Array. When the
-                // base is structurally a type expression (`Type(_)` or nested
-                // `ArraySubscript(type_expr, _)`), wrap the inferred base type in
-                // `Array(..)` so inner-dimension `new T[N]` allocations receive the
-                // correct element type.
-                array_ty.map(|inner| ValueType::Array(Box::new(inner)))
             } else {
                 None
             }

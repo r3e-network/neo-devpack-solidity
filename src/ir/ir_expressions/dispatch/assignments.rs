@@ -177,8 +177,18 @@ pub(crate) fn lower_delete(
     // Local/state variable delete.
     if let Expression::Variable(identifier) = target {
         if let Some(local_index) = ctx.resolve_local(&identifier.name) {
+            let fixed_dims = ctx.local_fixed_dims.get(&local_index).cloned();
             if let Some(value_type) = ctx.local_type(local_index).cloned() {
-                push_default_for_value_type(&value_type, ctx, instructions);
+                if let (Some(dims), ValueType::Array(inner)) = (fixed_dims, &value_type) {
+                    // A fixed-size local array keeps its compile-time length:
+                    // `delete a` zeroes each element in place, matching solc.
+                    // Storing the default `NEWARRAY 0` made every later
+                    // `a[i]` / `a.length` fault or read the wrong length.
+                    let leaf = strip_array_wrappers(inner);
+                    push_default_for_fixed_array(&dims, &leaf, ctx, instructions);
+                } else {
+                    push_default_for_value_type(&value_type, ctx, instructions);
+                }
             } else {
                 instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
                     BigInt::zero(),
@@ -240,6 +250,7 @@ pub(crate) fn lower_delete(
     // Memory array element delete: `delete arr[i]`.
     if let Expression::ArraySubscript(_, array, Some(index)) = target {
         if let Some(ValueType::Array(element_type)) = infer_type_from_expression(array, ctx) {
+            let element_dims = remaining_fixed_array_dims(array, ctx);
             let tmp_id = ctx.next_label();
             let array_local = ctx.allocate_local(format!("__delete_arr_{tmp_id}"), None);
             let index_local = ctx.allocate_local(format!("__delete_idx_{tmp_id}"), None);
@@ -256,7 +267,17 @@ pub(crate) fn lower_delete(
 
             instructions.push(Instruction::LoadLocal(array_local));
             instructions.push(Instruction::LoadLocal(index_local));
-            push_default_for_value_type(element_type.as_ref(), ctx, instructions);
+            if let (Some(dims), ValueType::Array(inner)) =
+                (element_dims, element_type.as_ref())
+            {
+                // Deleting an element that is itself a fixed-size array
+                // (`delete a[0]` on `uint256[2][2]`) must zero the inner
+                // elements in place, not replace the slot with an empty array.
+                let leaf = strip_array_wrappers(inner);
+                push_default_for_fixed_array(&dims, &leaf, ctx, instructions);
+            } else {
+                push_default_for_value_type(element_type.as_ref(), ctx, instructions);
+            }
             instructions.push(Instruction::ArraySet);
             instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
                 BigInt::zero(),
@@ -269,7 +290,7 @@ pub(crate) fn lower_delete(
     if let Expression::MemberAccess(_, inner, member) = target {
         if let Expression::Variable(base) = inner.as_ref() {
             if let Some(local_index) = ctx.resolve_local(&base.name) {
-                if let Some(ValueType::Struct { fields, .. }) =
+                if let Some(ValueType::Struct { name, fields }) =
                     infer_type_from_expression(inner, ctx)
                 {
                     if let Some((field_index, field)) = fields
@@ -281,7 +302,17 @@ pub(crate) fn lower_delete(
                         instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
                             BigInt::from(field_index as u64),
                         )));
-                        push_default_for_value_type(&field.ty, ctx, instructions);
+                        let fixed_dims = ctx.struct_field_fixed_dims(&name, &field.name);
+                        if let (Some(dims), ValueType::Array(inner)) =
+                            (fixed_dims, &field.ty)
+                        {
+                            // `delete s.b` for a `T[N] b` field resets every
+                            // element but keeps the declared length.
+                            let leaf = strip_array_wrappers(inner);
+                            push_default_for_fixed_array(&dims, &leaf, ctx, instructions);
+                        } else {
+                            push_default_for_value_type(&field.ty, ctx, instructions);
+                        }
                         instructions.push(Instruction::ArraySet);
                         instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
                             BigInt::zero(),
@@ -299,6 +330,53 @@ pub(crate) fn lower_delete(
         BigInt::zero(),
     )));
     true
+}
+
+/// Strip every `ValueType::Array` wrapper, returning the element leaf type.
+/// `ValueType::Array` collapses `T[N]` and `T[]`, so fixed bounds live in the
+/// lowering context and the leaf is all that remains in the value type.
+fn strip_array_wrappers(mut ty: &ValueType) -> ValueType {
+    while let ValueType::Array(inner) = ty {
+        ty = inner.as_ref();
+    }
+    ty.clone()
+}
+
+/// Declared fixed-array dimensions of the value denoted by `expr`, outermost
+/// first. Returns `None` when the shape is not statically known.
+fn memory_fixed_array_dims(
+    expr: &Expression,
+    ctx: &LoweringContext,
+) -> Option<Vec<usize>> {
+    match expr {
+        Expression::Variable(identifier) => ctx
+            .fixed_array_dims_for_name(&identifier.name)
+            .map(<[usize]>::to_vec),
+        // `a[i]` drops the outermost dimension of `a`.
+        Expression::ArraySubscript(_, inner, _) => remaining_fixed_array_dims(inner, ctx),
+        Expression::MemberAccess(_, inner, member) => {
+            let ValueType::Struct { name, .. } = infer_type_from_expression(inner, ctx)? else {
+                return None;
+            };
+            ctx.struct_field_fixed_dims(&name, &member.name)
+        }
+        Expression::Parenthesis(_, inner) => memory_fixed_array_dims(inner, ctx),
+        _ => None,
+    }
+}
+
+/// Fixed-array dimensions remaining after one subscript on `expr` (the dims of
+/// `expr[i]`). `None` when the result is a scalar or dynamic array.
+fn remaining_fixed_array_dims(
+    expr: &Expression,
+    ctx: &LoweringContext,
+) -> Option<Vec<usize>> {
+    let dims = memory_fixed_array_dims(expr, ctx)?;
+    if dims.len() > 1 {
+        Some(dims[1..].to_vec())
+    } else {
+        None
+    }
 }
 
 /// Lower `delete arr;` for a storage-backed array (top-level state variable
