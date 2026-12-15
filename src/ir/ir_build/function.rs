@@ -1,34 +1,6 @@
 use super::*;
 use crate::type_system::NeoType;
 
-/// Declared enum shape of a parameter type string: `(variant_count,
-/// array_depth)`. Returns `None` when the leaf type is not a declared enum.
-fn declared_enum_spec(
-    ty: &str,
-    enum_variant_map: &HashMap<String, HashMap<String, u64>>,
-) -> Option<(usize, usize)> {
-    let (leaf, depth) = declared_type_leaf_and_dim(ty)?;
-    let variants = enum_variant_map.get(&leaf).or_else(|| {
-        leaf.rsplit('.')
-            .next()
-            .and_then(|short| enum_variant_map.get(short))
-    })?;
-    Some((variants.len(), depth))
-}
-
-/// Normalize a declared type string to `(leaf type name, array depth)`.
-fn declared_type_leaf_and_dim(ty: &str) -> Option<(String, usize)> {
-    let compact: String = ty.chars().filter(|c| !c.is_ascii_whitespace()).collect();
-    let base = compact
-        .strip_suffix("memory")
-        .or_else(|| compact.strip_suffix("calldata"))
-        .or_else(|| compact.strip_suffix("storage"))
-        .unwrap_or(&compact);
-    let depth = base.matches('[').count();
-    let leaf = base.split('[').next()?;
-    Some((leaf.to_string(), depth))
-}
-
 impl Function {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn from_metadata_with_warnings(
@@ -268,62 +240,12 @@ impl Function {
             }
         }
 
-        // Solidity's ABI decoder rejects an enum argument whose index is
+        // Solidity's ABI decoder rejects enum arguments whose index is
         // outside `0..variant_count` (empty revert). Externally callable
-        // entries receive raw StackItems, so validate declared enum /
-        // enum-array parameters here.
+        // entries receive raw StackItems, so validate declared enum,
+        // enum-array and struct-containing-enum parameters here.
         if is_externally_callable {
-            for (param_index, param) in metadata.parameters.iter().enumerate() {
-                let Some((variants, depth)) =
-                    declared_enum_spec(&param.ty, enum_variant_map)
-                else {
-                    continue;
-                };
-                instructions.push(Instruction::LoadParameter(param_index));
-                if depth == 0 {
-                    emit_abi_decode_enum_guard(variants, &mut ctx, &mut instructions);
-                } else {
-                    emit_abi_decode_enum_array_guard_depth(
-                        variants,
-                        depth,
-                        &mut ctx,
-                        &mut instructions,
-                    );
-                }
-                instructions.push(Instruction::Drop(ValueType::Any));
-            }
-
-            // Also validate enum / enum-array fields of directly supplied
-            // struct arguments (a Neo caller can pass an arbitrary Array as
-            // the struct parameter). Scalar struct params only; arrays of
-            // structs and nested structs keep their previous behaviour.
-            for (param_index, param) in metadata.parameters.iter().enumerate() {
-                let Some((declared_name, 0)) = declared_type_leaf_and_dim(&param.ty) else {
-                    continue;
-                };
-                let fields = ctx.defined_struct_fields(&declared_name).or_else(|| {
-                    declared_name
-                        .rsplit('.')
-                        .next()
-                        .and_then(|short| ctx.defined_struct_fields(short))
-                });
-                let Some(fields) = fields else {
-                    continue;
-                };
-                let struct_name = declared_name;
-                for (field_index, field) in fields.iter().enumerate() {
-                    let Some(spec) = ctx.struct_field_enum(&struct_name, &field.name) else {
-                        continue;
-                    };
-                    instructions.push(Instruction::LoadParameter(param_index));
-                    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
-                        BigInt::from(field_index as u64),
-                    )));
-                    instructions.push(Instruction::ArrayGet);
-                    emit_abi_decode_struct_enum_guard(spec, &mut ctx, &mut instructions);
-                    instructions.push(Instruction::Drop(ValueType::Any));
-                }
-            }
+            emit_external_enum_param_guards(metadata, &mut ctx, &mut instructions);
         }
 
         let mut returned = false;

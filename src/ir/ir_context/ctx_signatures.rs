@@ -87,12 +87,15 @@ impl<'a> LoweringContext<'a> {
             .copied()
     }
 
-    /// Fields of the declared struct type `name` (looked up among the
-    /// compilation unit's defined struct types). Used to validate enum fields
-    /// of externally supplied struct parameters.
-    pub(crate) fn defined_struct_fields(&self, name: &str) -> Option<Vec<StructField>> {
+    /// Canonical name and fields of the declared struct type `name` (looked
+    /// up among the compilation unit's defined struct types, accepting a
+    /// short name when the metadata stores it contract-qualified). Used to
+    /// validate enum fields of externally supplied struct parameters.
+    pub(crate) fn defined_struct_fields(&self, name: &str) -> Option<(String, Vec<StructField>)> {
         self.defined_struct_types.iter().find_map(|ty| match ty {
-            ValueType::Struct { name: n, fields } if n == name => Some(fields.clone()),
+            ValueType::Struct { name: n, fields } if n == name => {
+                Some((n.clone(), fields.clone()))
+            }
             _ => None,
         })
     }
