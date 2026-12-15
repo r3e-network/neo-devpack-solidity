@@ -379,6 +379,39 @@ pub(crate) fn lower_storage_reference_pop(
 /// `bytes` storage `.push(b)` through a storage reference (`m[k].push(x)`,
 /// `s.b.push(x)`, `bytes storage p = b; p.push(x)`, `arr[i].push(x)`):
 /// `data = data ++ byte`, stored back through `emit_storage_store`.
+/// Append the 1-byte value emitted by `emit_value` to the storage `bytes`
+/// behind `reference`: `data = data ++ value`. The caller must already have
+/// captured any side-effecting reference keys (`capture_storage_keys`). On
+/// failure the emitted instructions are rolled back to the entry point.
+pub(crate) fn emit_storage_reference_bytes_append(
+    reference: &StorageReference,
+    ctx: &mut LoweringContext,
+    instructions: &mut Vec<Instruction>,
+    emit_value: impl FnOnce(&mut LoweringContext, &mut Vec<Instruction>) -> bool,
+) -> bool {
+    let pre_len = instructions.len();
+    if !emit_storage_load(reference, ctx, instructions) {
+        instructions.truncate(pre_len);
+        return false;
+    }
+    instructions.push(Instruction::Convert {
+        target: ConvertTarget::ByteArray,
+    });
+    if !emit_value(ctx, instructions) {
+        instructions.truncate(pre_len);
+        return false;
+    }
+    instructions.push(Instruction::CallBuiltin {
+        builtin: BuiltinCall::BytesConcat,
+        arg_count: 2,
+    });
+    if !emit_storage_store(reference, ctx, instructions) {
+        instructions.truncate(pre_len);
+        return false;
+    }
+    true
+}
+
 pub(crate) fn lower_storage_reference_bytes_push(
     reference: &StorageReference,
     args: &[Expression],
@@ -389,42 +422,43 @@ pub(crate) fn lower_storage_reference_bytes_push(
     if !capture_storage_keys(&mut captured, ctx, instructions) {
         return false;
     }
-    let reference = &captured;
-    let pre_len = instructions.len();
-    if !emit_storage_load(reference, ctx, instructions) {
-        instructions.truncate(pre_len);
-        return false;
-    }
-    instructions.push(Instruction::Convert {
-        target: ConvertTarget::ByteArray,
-    });
-
-    if let Some(arg) = args.first() {
-        let b1 = ValueType::ByteArray { fixed_len: Some(1) };
-        if !try_lower_bytesn_literal_canonical(arg, &b1, ctx, instructions) {
-            if !lower_expression(arg, ctx, instructions) {
-                instructions.truncate(pre_len);
-                return false;
+    let b1 = ValueType::ByteArray { fixed_len: Some(1) };
+    let ok = emit_storage_reference_bytes_append(
+        &captured,
+        ctx,
+        instructions,
+        |ctx, instructions| {
+            if let Some(arg) = args.first() {
+                // The element type is `bytes1` — canonicalize an
+                // integer-backed literal to its big-endian byte, else lower
+                // normally and coerce to ByteString.
+                if try_lower_bytesn_literal_canonical(arg, &b1, ctx, instructions) {
+                    true
+                } else if lower_expression(arg, ctx, instructions) {
+                    instructions.push(Instruction::Convert {
+                        target: ConvertTarget::ByteArray,
+                    });
+                    true
+                } else {
+                    false
+                }
+            } else {
+                instructions.push(Instruction::PushLiteral(LiteralValue::ByteArray(vec![
+                    0u8,
+                ])));
+                true
             }
-            instructions.push(Instruction::Convert {
-                target: ConvertTarget::ByteArray,
-            });
-        }
-    } else {
-        instructions.push(Instruction::PushLiteral(LiteralValue::ByteArray(vec![
-            0u8,
-        ])));
-    }
-
-    instructions.push(Instruction::CallBuiltin {
-        builtin: BuiltinCall::BytesConcat,
-        arg_count: 2,
-    });
-    if !emit_storage_store(reference, ctx, instructions) {
-        instructions.truncate(pre_len);
+        },
+    );
+    if !ok {
         return false;
     }
-    instructions.push(Instruction::PushLiteral(LiteralValue::Boolean(true)));
+    if args.is_empty() {
+        // Zero-arg `.push()` returns a reference to the appended zero byte.
+        instructions.push(Instruction::PushLiteral(LiteralValue::ByteArray(vec![0u8])));
+    } else {
+        instructions.push(Instruction::PushLiteral(LiteralValue::Boolean(true)));
+    }
     true
 }
 

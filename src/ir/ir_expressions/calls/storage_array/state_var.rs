@@ -89,7 +89,15 @@ pub(crate) fn lower_state_bytes_push(
         arg_count: 2,
     });
     instructions.push(Instruction::StoreState(state_index));
-    instructions.push(Instruction::PushLiteral(LiteralValue::Boolean(true)));
+    if args.is_empty() {
+        // `bytes storage` zero-arg `.push()` returns a reference to the newly
+        // appended byte, whose value is 0x00 (reading it yields bytes1(0)).
+        instructions.push(Instruction::PushLiteral(LiteralValue::ByteArray(vec![0u8])));
+    } else {
+        // `bytes.push(x)` returns nothing in Solidity; leave a truthy value
+        // for the expression-statement drop convention.
+        instructions.push(Instruction::PushLiteral(LiteralValue::Boolean(true)));
+    }
     true
 }
 

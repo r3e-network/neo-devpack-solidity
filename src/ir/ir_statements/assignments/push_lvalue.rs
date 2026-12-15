@@ -43,6 +43,46 @@ pub(crate) fn is_push_lvalue(expr: &Expression) -> bool {
     peel_push_root(expr).is_some()
 }
 
+/// Resolve an l-value that is a bare zero-argument `.push()` call on a
+/// storage `bytes`/`string` receiver (`b.push() = 0x41`) to its storage
+/// reference. The newly appended element is a single byte, so no further
+/// access steps are valid. Returns `None` for array receivers and for locals.
+pub(crate) fn resolve_bytes_push_reference(
+    expr: &Expression,
+    ctx: &LoweringContext,
+) -> Option<StorageReference> {
+    let (receiver, steps) = peel_push_root(expr)?;
+    if !steps.is_empty() {
+        return None;
+    }
+    let reference = storage_argument(receiver, ctx)?;
+    matches!(
+        reference.value_type,
+        ValueType::ByteArray { fixed_len: None }
+    )
+    .then_some(reference)
+}
+
+/// Lower the 1-byte value of a `bytes.push() = v` assignment onto the stack
+/// in canonical big-endian `bytes1` form. Returns `false` when lowering fails.
+pub(crate) fn lower_bytes_push_argument(
+    arg: &Expression,
+    ctx: &mut LoweringContext,
+    instructions: &mut Vec<Instruction>,
+) -> bool {
+    let b1 = ValueType::ByteArray { fixed_len: Some(1) };
+    if try_lower_bytesn_literal_canonical(arg, &b1, ctx, instructions) {
+        return true;
+    }
+    if !lower_expression(arg, ctx, instructions) {
+        return false;
+    }
+    instructions.push(Instruction::Convert {
+        target: ConvertTarget::ByteArray,
+    });
+    true
+}
+
 /// Resolve an l-value rooted at a storage array's zero-argument `.push()` call
 /// (`arr.push() = v`, `arr.push().field = v`, `arr.push()[i] = v`, compound
 /// variants, and nested storage references such as `m[k].push().field`).

@@ -39,6 +39,35 @@ pub(crate) fn lower_assignment(
         }
     }
 
+    // `b.push() = v` on storage `bytes`: append the byte value. Solidity
+    // models zero-arg `.push()` as a storage reference to the newly appended
+    // element; the value is written at the new index, which for `bytes` is a
+    // plain append (the element starts as 0x00, then v replaces it).
+    if let Some(mut reference) = resolve_bytes_push_reference(lhs, ctx) {
+        if !ctx.ensure_state_writable(reference.state_index) {
+            if lower_expression(rhs, ctx, instructions) {
+                instructions.push(Instruction::Drop(ValueType::Any));
+            }
+            return;
+        }
+        if !capture_storage_keys(&mut reference, ctx, instructions) {
+            return;
+        }
+        let pre_len = instructions.len();
+        if !emit_storage_reference_bytes_append(
+            &reference,
+            ctx,
+            instructions,
+            |ctx, instructions| lower_bytes_push_argument(rhs, ctx, instructions),
+        ) {
+            instructions.truncate(pre_len);
+            if lower_expression(rhs, ctx, instructions) {
+                instructions.push(Instruction::Drop(ValueType::Any));
+            }
+        }
+        return;
+    }
+
     // Task #117 regression guard: fix-117 widened `resolve_storage_reference`
     // so a bare `Expression::Variable` that names an Array- or Mapping-typed
     // state variable now returns a no-key/no-field StorageReference (needed so

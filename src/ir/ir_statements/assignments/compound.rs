@@ -245,6 +245,20 @@ pub(crate) fn lower_compound_assignment(
         }
     }
 
+    // `b.push() op= rhs` on storage `bytes`: zero-arg `.push()` yields a
+    // reference to a fresh 0x00 byte. Compute the compound result of
+    // `0x00 op rhs`, append it as the new byte, and leave that result on the
+    // stack as the assignment expression value.
+    if let Some(reference) = resolve_bytes_push_reference(lhs, ctx) {
+        return lower_bytes_push_compound_assignment(
+            &reference,
+            rhs,
+            ctx,
+            instructions,
+            op,
+        );
+    }
+
     if let Some(mapping) = resolve_mapping_access(lhs, ctx) {
         if !ctx.ensure_state_writable(mapping.state_index) {
             return false;
@@ -542,6 +556,73 @@ pub(crate) fn lower_compound_assignment(
 /// and index once, bounds-check with Panic(0x32), load the current byte,
 /// evaluate `rhs`, apply the bytes1 compound operator, and splice the result
 /// back through `emit_storage_store`.
+/// `b.push() op= rhs` on storage `bytes`: append `0x00 op rhs` as the new
+/// byte and leave that new byte as the expression result.
+fn lower_bytes_push_compound_assignment(
+    reference: &StorageReference,
+    rhs: &Expression,
+    ctx: &mut LoweringContext,
+    instructions: &mut Vec<Instruction>,
+    op: BinaryOperator,
+) -> bool {
+    if !ctx.ensure_state_writable(reference.state_index) {
+        return false;
+    }
+    let mut captured = reference.clone();
+    if !capture_storage_keys(&mut captured, ctx, instructions) {
+        return false;
+    }
+
+    let zero = || LiteralValue::ByteArray(vec![0u8]);
+    match op {
+        BinaryOperator::BitAnd => {
+            if !lower_expression(rhs, ctx, instructions) {
+                return false;
+            }
+            instructions.push(Instruction::Drop(ValueType::Any));
+            instructions.push(Instruction::PushLiteral(zero()));
+        }
+        BinaryOperator::BitOr | BinaryOperator::BitXor => {
+            if !lower_bytes_push_argument(rhs, ctx, instructions) {
+                return false;
+            }
+        }
+        BinaryOperator::Shl | BinaryOperator::Shr => {
+            if !lower_expression(rhs, ctx, instructions) {
+                return false;
+            }
+            instructions.push(Instruction::Drop(ValueType::Any));
+            instructions.push(Instruction::PushLiteral(zero()));
+        }
+        _ => {
+            // Solidity does not define arithmetic operators on bytes1; keep
+            // evaluation side effects and treat the result as the zero byte.
+            if !lower_expression(rhs, ctx, instructions) {
+                return false;
+            }
+            instructions.push(Instruction::Drop(ValueType::Any));
+            instructions.push(Instruction::PushLiteral(zero()));
+        }
+    }
+
+    let result_local = ctx.allocate_local("__bytes_push_compound_result".to_string(), None);
+    instructions.push(Instruction::StoreLocal(result_local));
+    let ok = emit_storage_reference_bytes_append(
+        &captured,
+        ctx,
+        instructions,
+        |_ctx, instructions| {
+            instructions.push(Instruction::LoadLocal(result_local));
+            true
+        },
+    );
+    if !ok {
+        return false;
+    }
+    instructions.push(Instruction::LoadLocal(result_local));
+    true
+}
+
 fn lower_storage_bytes_compound_element(
     reference: &StorageReference,
     lhs: &Expression,
