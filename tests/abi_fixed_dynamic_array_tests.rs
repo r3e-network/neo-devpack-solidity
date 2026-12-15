@@ -1,0 +1,110 @@
+//! Fixed-size arrays whose leaf element type is dynamic (`bytes[2]`,
+//! `string[2]`, `bytes[2][2]`, struct fields declared `bytes[2]`) are dynamic
+//! ABI types: they take a single head offset word and their tail has NO
+//! length prefix — just `dims[0]` element-offset words followed by element
+//! tails. Previously `abi.encode` fell back to a malformed runtime encoding
+//! and `abi.decode` failed.
+use neo_devpack_solidity::cli::compile_contracts;
+use neo_devpack_solidity::runtime::{NeoRuntime, RuntimeConfig};
+
+const PRE: &str = "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.19;\n";
+
+fn run(body: &str, method: &str) -> Vec<u8> {
+    let src = format!("{PRE}{body}");
+    let arts = compile_contracts(&src, false, 2).expect("compile");
+    let art = &arts[0];
+    let mut rt = NeoRuntime::new(RuntimeConfig::default()).expect("rt");
+    let r = rt
+        .call_method(&art.bytecode, &art.tokens, &art.manifest, method, &[])
+        .expect("call");
+    assert!(
+        r.success,
+        "{method} failed: {:?}",
+        r.exception.as_ref().map(|e| &e.message)
+    );
+    r.return_data
+}
+
+fn run_u256(body: &str, method: &str) -> num_bigint::BigInt {
+    let mut le = run(body, method);
+    le.resize(32, 0);
+    num_bigint::BigInt::from_bytes_le(num_bigint::Sign::Plus, &le)
+}
+
+#[test]
+fn abi_encode_fixed_array_of_bytes_matches_solc() {
+    let src = r#"contract C {
+        function go() external pure returns (bytes memory) {
+            bytes[2] memory a; a[0]=hex"aa"; a[1]=hex"bbcc";
+            return abi.encode(a);
+        }
+    }"#;
+    // solc 0.8.30 payload for abi.encode(bytes[2]{hex"aa", hex"bbcc"}):
+    //   outer offset 0x20, element offsets [0x40, 0x80], then both byte tails.
+    let expected = hex::decode(
+        "0000000000000000000000000000000000000000000000000000000000000020\
+         0000000000000000000000000000000000000000000000000000000000000040\
+         0000000000000000000000000000000000000000000000000000000000000080\
+         0000000000000000000000000000000000000000000000000000000000000001\
+         aa00000000000000000000000000000000000000000000000000000000000000\
+         0000000000000000000000000000000000000000000000000000000000000002\
+         bbcc000000000000000000000000000000000000000000000000000000000000",
+    )
+    .expect("hex");
+    assert_eq!(run(src, "go"), expected);
+}
+
+#[test]
+fn fixed_array_of_dynamic_elements_roundtrips() {
+    let src = r#"contract C {
+        function bytesArr() external pure returns (bytes memory) {
+            bytes[2] memory a; a[0]=hex"aa"; a[1]=hex"bbcc";
+            bytes[2] memory b = abi.decode(abi.encode(a), (bytes[2]));
+            return bytes.concat(b[0], b[1]);
+        }
+        function stringArr() external pure returns (bytes memory) {
+            string[2] memory a; a[0]="hi"; a[1]="yo";
+            string[2] memory b = abi.decode(abi.encode(a), (string[2]));
+            return bytes.concat(bytes(b[0]), bytes(b[1]));
+        }
+        function nested() external pure returns (uint256) {
+            bytes[2][2] memory a;
+            a[0][0]=hex"aa"; a[0][1]=hex""; a[1][0]=hex"bb"; a[1][1]=hex"ccdd";
+            bytes[2][2] memory b = abi.decode(abi.encode(a), (bytes[2][2]));
+            return uint256(b[0][0].length) * 1000 + uint256(b[0][1].length) * 100
+                + uint256(b[1][0].length) * 10 + uint256(b[1][1].length);
+        }
+        function tupleMember() external pure returns (uint256) {
+            bytes[2] memory a; a[0]=hex"aa"; a[1]=hex"bbcc";
+            (uint256 x, bytes[2] memory b) =
+                abi.decode(abi.encode(uint256(7), a), (uint256, bytes[2]));
+            return x * 10000 + uint256(b[0].length) * 100 + uint256(b[1].length);
+        }
+    }"#;
+    assert_eq!(run(src, "bytesArr"), hex::decode("aabbcc").unwrap());
+    assert_eq!(run(src, "stringArr"), b"hiyo".to_vec());
+    assert_eq!(run_u256(src, "nested"), num_bigint::BigInt::from(1012));
+    assert_eq!(run_u256(src, "tupleMember"), num_bigint::BigInt::from(70102));
+}
+
+#[test]
+fn struct_with_fixed_dynamic_array_field_roundtrips() {
+    let src = r#"contract C {
+        struct S { bytes[2] b; uint256 n; }
+        function go() external pure returns (uint256) {
+            S memory s;
+            s.b[0] = hex"aa";
+            s.b[1] = hex"bbcc";
+            s.n = 7;
+            S memory d = abi.decode(abi.encode(s), (S));
+            d.b[0][0] = 0x11;
+            return uint256(d.b[0].length) * 10000 + uint256(d.b[1].length) * 100
+                + d.n + uint256(uint8(d.b[0][0]));
+        }
+    }"#;
+    // 1*10000 + 2*100 + 7 + 0x11(17) = 10224.
+    assert_eq!(
+        run_u256(src, "go"),
+        num_bigint::BigInt::from(10224)
+    );
+}

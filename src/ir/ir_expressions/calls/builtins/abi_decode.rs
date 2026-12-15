@@ -54,8 +54,10 @@ pub(crate) fn lower_abi_decode_direct(
     // `ValueType::Array` collapses `T[N]` and `T[]`. Without the per-entry
     // dims it was taken for a dynamic array and read a bogus offset/length.
     let supported = entries.iter().all(|(value_type, dims)| {
+        let fixed_dynamic =
+            dims.is_some() && array_leaf_static_value_type_ctx(value_type, ctx).is_none();
         abi_decode_static_slots_for_entry(value_type, dims.as_deref(), ctx).is_some()
-            || (dims.is_none()
+            || ((dims.is_none() || fixed_dynamic)
                 && abi_dynamic_decode_value_type_is_supported_ctx(value_type, ctx))
     });
     if !supported {
@@ -89,7 +91,10 @@ pub(crate) fn lower_abi_decode_direct(
     instructions.push(Instruction::StoreLocal(buffer_local));
 
     let any_dynamic = entries.iter().any(|(value_type, dims)| {
-        dims.is_none() && abi_dynamic_decode_value_type_is_supported_ctx(value_type, ctx)
+        let fixed_dynamic =
+            dims.is_some() && array_leaf_static_value_type_ctx(value_type, ctx).is_none();
+        (dims.is_none() || fixed_dynamic)
+            && abi_dynamic_decode_value_type_is_supported_ctx(value_type, ctx)
     });
 
     if !any_dynamic {
@@ -152,16 +157,24 @@ pub(crate) fn lower_abi_decode_direct(
     if entries.len() == 1 {
         let (value_type, dims) = &entries[0];
         if let Some(dims) = dims {
-            let leaf = array_leaf_static_value_type_ctx(value_type, ctx)
-                .expect("fixed decode array leaf is static");
-            let _ = emit_abi_decode_fixed_array_at_slot(
-                buffer_local,
-                0,
-                dims,
-                &leaf,
-                ctx,
-                instructions,
-            );
+            if let Some(leaf) = array_leaf_static_value_type_ctx(value_type, ctx) {
+                let _ = emit_abi_decode_fixed_array_at_slot(
+                    buffer_local,
+                    0,
+                    dims,
+                    &leaf,
+                    ctx,
+                    instructions,
+                );
+            } else {
+                emit_abi_decode_dynamic_fixed_array_top_level(
+                    buffer_local,
+                    dims,
+                    value_type,
+                    ctx,
+                    instructions,
+                );
+            }
         } else if abi_dynamic_decode_value_type_is_supported_ctx(value_type, ctx) {
             emit_abi_decode_dynamic_top_level(buffer_local, value_type, ctx, instructions);
         } else {
@@ -193,22 +206,32 @@ pub(crate) fn lower_abi_decode_direct(
             BigInt::from(index as u64),
         )));
         if let Some(dims) = dims {
-            let leaf = array_leaf_static_value_type_ctx(value_type, ctx)
-                .expect("fixed decode array leaf is static");
-            let _ = emit_abi_decode_fixed_array_at_slot(
-                buffer_local,
-                head_slot,
-                dims,
-                &leaf,
-                ctx,
-                instructions,
-            );
-            head_slot += abi_decode_static_slots_for_entry(
-                value_type,
-                Some(dims.as_slice()),
-                ctx,
-            )
-            .unwrap_or(1);
+            if let Some(leaf) = array_leaf_static_value_type_ctx(value_type, ctx) {
+                let _ = emit_abi_decode_fixed_array_at_slot(
+                    buffer_local,
+                    head_slot,
+                    dims,
+                    &leaf,
+                    ctx,
+                    instructions,
+                );
+                head_slot += abi_decode_static_slots_for_entry(
+                    value_type,
+                    Some(dims.as_slice()),
+                    ctx,
+                )
+                .unwrap_or(1);
+            } else {
+                emit_abi_decode_dynamic_fixed_array_tuple_member(
+                    buffer_local,
+                    head_slot,
+                    dims,
+                    value_type,
+                    ctx,
+                    instructions,
+                );
+                head_slot += 1;
+            }
         } else if abi_dynamic_decode_value_type_is_supported_ctx(value_type, ctx) {
             // Tuple member is dynamic: head slot at index `head_slot` is a
             // u256 byte-offset (relative to the start of the encoded

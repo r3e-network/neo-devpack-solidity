@@ -249,6 +249,168 @@ pub(crate) fn emit_abi_decode_static_element_array_tail_runtime(
     instructions.push(Instruction::LoadLocal(arr_local));
 }
 
+/// Decode a fixed-size array with dynamic elements (`bytes[2]`, `string[2]`,
+/// nested shapes) at a runtime byte offset. Layout mirrors
+/// [`emit_abi_dynamic_fixed_array_tail`]: `dims[0]` 32-byte element offsets
+/// relative to the start of this array's encoding (NO leading length word),
+/// then each element tail at `array_start + offset`.
+pub(crate) fn emit_abi_decode_dynamic_fixed_array_at_runtime_offset(
+    buffer_local: usize,
+    offset_local: usize,
+    dims: &[usize],
+    value_type: &ValueType,
+    depth: usize,
+    ctx: &mut LoweringContext,
+    instructions: &mut Vec<Instruction>,
+) {
+    let Some(&n) = dims.first() else {
+        return;
+    };
+    let ValueType::Array(element_type) = value_type else {
+        return;
+    };
+    if n == 0 {
+        return;
+    }
+    let scratch = ctx.abi_nested_scratch_locals(depth, 5);
+    let base_local = scratch[0];
+    let arr_local = scratch[1];
+    let idx_local = scratch[2];
+    let head_off_local = scratch[3];
+    let elem_off_local = scratch[4];
+
+    emit_abi_decode_offset_range_guard(
+        buffer_local,
+        std::slice::from_ref(&Instruction::LoadLocal(offset_local)),
+        n * 32,
+        ctx,
+        instructions,
+    );
+    instructions.push(Instruction::LoadLocal(offset_local));
+    instructions.push(Instruction::StoreLocal(base_local));
+    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+        BigInt::from(n as u64),
+    )));
+    instructions.push(Instruction::NewArray {
+        element_type: (**element_type).clone(),
+    });
+    instructions.push(Instruction::StoreLocal(arr_local));
+    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+        BigInt::zero(),
+    )));
+    instructions.push(Instruction::StoreLocal(idx_local));
+
+    let loop_label = ctx.next_label();
+    let end_label = ctx.next_label();
+    instructions.push(Instruction::Label(loop_label));
+    instructions.push(Instruction::LoadLocal(idx_local));
+    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+        BigInt::from(n as u64),
+    )));
+    instructions.push(Instruction::BinaryOp(BinaryOperator::Lt));
+    instructions.push(Instruction::JumpIf { target: end_label });
+
+    // head_off = base + idx*32
+    instructions.push(Instruction::LoadLocal(idx_local));
+    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+        BigInt::from(32u8),
+    )));
+    instructions.push(Instruction::BinaryOp(BinaryOperator::Mul));
+    instructions.push(Instruction::LoadLocal(base_local));
+    instructions.push(Instruction::BinaryOp(BinaryOperator::Add));
+    instructions.push(Instruction::StoreLocal(head_off_local));
+
+    // elem_off = base + relative_offset(head_off)
+    instructions.push(Instruction::LoadLocal(base_local));
+    emit_abi_decode_u256_at_runtime(buffer_local, head_off_local, ctx, instructions);
+    instructions.push(Instruction::BinaryOp(BinaryOperator::Add));
+    instructions.push(Instruction::StoreLocal(elem_off_local));
+
+    instructions.push(Instruction::LoadLocal(arr_local));
+    instructions.push(Instruction::LoadLocal(idx_local));
+    if dims.len() == 1 {
+        emit_abi_decode_dynamic_tail_runtime(
+            buffer_local,
+            elem_off_local,
+            element_type,
+            depth + 1,
+            ctx,
+            instructions,
+        );
+    } else {
+        emit_abi_decode_dynamic_fixed_array_at_runtime_offset(
+            buffer_local,
+            elem_off_local,
+            &dims[1..],
+            element_type,
+            depth + 1,
+            ctx,
+            instructions,
+        );
+    }
+    instructions.push(Instruction::ArraySet);
+
+    instructions.push(Instruction::LoadLocal(idx_local));
+    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+        BigInt::one(),
+    )));
+    instructions.push(Instruction::BinaryOp(BinaryOperator::Add));
+    instructions.push(Instruction::StoreLocal(idx_local));
+    instructions.push(Instruction::Jump { target: loop_label });
+    instructions.push(Instruction::Label(end_label));
+    instructions.push(Instruction::LoadLocal(arr_local));
+}
+
+/// Decode a top-level fixed-size array with dynamic elements from the buffer
+/// in `buffer_local`. Reads the head offset word at slot 0 and decodes the
+/// fixed-array tail at that offset.
+pub(crate) fn emit_abi_decode_dynamic_fixed_array_top_level(
+    buffer_local: usize,
+    dims: &[usize],
+    value_type: &ValueType,
+    ctx: &mut LoweringContext,
+    instructions: &mut Vec<Instruction>,
+) {
+    let tmp_id = ctx.next_label();
+    let offset_local = ctx.allocate_local(format!("__abi_fixed_dyn_off_{tmp_id}"), None);
+    emit_abi_decode_u256_at(buffer_local, 0, ctx, instructions);
+    instructions.push(Instruction::StoreLocal(offset_local));
+    emit_abi_decode_dynamic_fixed_array_at_runtime_offset(
+        buffer_local,
+        offset_local,
+        dims,
+        value_type,
+        0,
+        ctx,
+        instructions,
+    );
+}
+
+/// Decode a tuple-member fixed-size array with dynamic elements: the head
+/// slot at index `index` holds a byte offset into the encoded buffer.
+pub(crate) fn emit_abi_decode_dynamic_fixed_array_tuple_member(
+    buffer_local: usize,
+    index: usize,
+    dims: &[usize],
+    value_type: &ValueType,
+    ctx: &mut LoweringContext,
+    instructions: &mut Vec<Instruction>,
+) {
+    let tmp_id = ctx.next_label();
+    let offset_local = ctx.allocate_local(format!("__abi_fixed_dyn_off_{tmp_id}"), None);
+    emit_abi_decode_u256_at(buffer_local, index * 32, ctx, instructions);
+    instructions.push(Instruction::StoreLocal(offset_local));
+    emit_abi_decode_dynamic_fixed_array_at_runtime_offset(
+        buffer_local,
+        offset_local,
+        dims,
+        value_type,
+        0,
+        ctx,
+        instructions,
+    );
+}
+
 /// Decode a `T[]` tail whose element type `T` is itself dynamic (string[],
 /// bytes[], T[][]) at a runtime byte offset. The mirror of
 /// [`emit_abi_dynamic_nested_array_tail`]: read the length, then for each
@@ -416,14 +578,29 @@ pub(crate) fn emit_abi_decode_dynamic_struct_tail_runtime(
             instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
                 BigInt::from(field_index as u64),
             )));
-            emit_abi_decode_dynamic_tail_runtime(
-                buffer_local,
-                field_off_local,
-                &field.ty,
-                depth + 1,
-                ctx,
-                instructions,
-            );
+            let fixed_dyn_dims = ctx
+                .struct_field_fixed_dims(struct_name, &field.name)
+                .filter(|_| array_leaf_static_value_type_ctx(&field.ty, ctx).is_none());
+            if let Some(dims) = fixed_dyn_dims {
+                emit_abi_decode_dynamic_fixed_array_at_runtime_offset(
+                    buffer_local,
+                    field_off_local,
+                    &dims,
+                    &field.ty,
+                    depth + 1,
+                    ctx,
+                    instructions,
+                );
+            } else {
+                emit_abi_decode_dynamic_tail_runtime(
+                    buffer_local,
+                    field_off_local,
+                    &field.ty,
+                    depth + 1,
+                    ctx,
+                    instructions,
+                );
+            }
             if let Some(spec) = ctx.struct_field_enum(struct_name, &field.name) {
                 emit_abi_decode_struct_enum_guard(spec, ctx, instructions);
             }

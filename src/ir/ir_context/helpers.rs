@@ -234,11 +234,11 @@ pub(crate) fn push_default_for_value_type(
                 // bounds live in the context because `ValueType::Array`
                 // collapses `T[N]` and `T[]`.
                 if let Some(dims) = ctx.struct_field_fixed_dims(name, &field.name) {
-                    if let Some(leaf) = array_leaf_static_value_type_ctx(&field.ty, ctx) {
-                        push_default_for_fixed_array(&dims, &leaf, ctx, instructions);
-                    } else {
-                        push_default_for_value_type(&field.ty, ctx, instructions);
+                    let mut leaf_type = &field.ty;
+                    while let ValueType::Array(inner) = leaf_type {
+                        leaf_type = inner;
                     }
+                    push_default_for_fixed_array(&dims, leaf_type, ctx, instructions);
                 } else {
                     push_default_for_value_type(&field.ty, ctx, instructions);
                 }

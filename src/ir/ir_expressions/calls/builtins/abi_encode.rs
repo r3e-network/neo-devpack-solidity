@@ -233,13 +233,19 @@ pub(crate) fn lower_abi_encode_head_tail_direct(
         .map(|arg| infer_type_from_expression(arg, ctx))
         .collect::<Option<Vec<_>>>()?;
 
-    // A declared fixed-size array is a static ABI type even though
-    // `ValueType::Array` is classified as dynamic, so it takes inline head
-    // slots and never an offset word.
+    // A declared fixed-size array is a STATIC ABI type when its leaf is
+    // static, even though `ValueType::Array` is classified as dynamic, so it
+    // takes inline head slots and never an offset word. A fixed-size array
+    // with a DYNAMIC leaf (`bytes[2]`, `string[2]`) is dynamic and takes one
+    // offset word like any other dynamic value.
     let is_dynamic: Vec<bool> = arg_types
         .iter()
         .zip(arg_dims.iter())
-        .map(|(value_type, dims)| dims.is_none() && abi_value_type_is_dynamic_ctx(value_type, ctx))
+        .map(|(value_type, dims)| {
+            let dynamic_shape = dims.is_none()
+                || array_leaf_static_value_type_ctx(value_type, ctx).is_none();
+            dynamic_shape && abi_value_type_is_dynamic_ctx(value_type, ctx)
+        })
         .collect();
 
     if !is_dynamic.iter().any(|dynamic| *dynamic) {
@@ -249,11 +255,16 @@ pub(crate) fn lower_abi_encode_head_tail_direct(
     let mut head_slot_count = 0usize;
     for (value_type, dims) in arg_types.iter().zip(arg_dims.iter()) {
         if let Some(dims) = dims {
-            let leaf = array_leaf_static_value_type_ctx(value_type, ctx)?;
-            head_slot_count += dims
-                .iter()
-                .try_fold(1usize, |acc, dim| acc.checked_mul(*dim))?
-                * abi_static_slot_count_ctx(&leaf, ctx)?;
+            if let Some(leaf) = array_leaf_static_value_type_ctx(value_type, ctx) {
+                head_slot_count += dims
+                    .iter()
+                    .try_fold(1usize, |acc, dim| acc.checked_mul(*dim))?
+                    * abi_static_slot_count_ctx(&leaf, ctx)?;
+            } else if abi_dynamic_value_type_is_supported_ctx(value_type, ctx) {
+                head_slot_count += 1;
+            } else {
+                return None;
+            }
             continue;
         }
         if abi_value_type_is_dynamic_ctx(value_type, ctx) {
@@ -345,16 +356,38 @@ pub(crate) fn emit_abi_tuple_locals_with_dims(
 
     for (index, (local, value_type)) in value_locals.iter().zip(arg_types.iter()).enumerate() {
         if let Some(dims) = arg_dims.get(index).and_then(Option::as_ref) {
-            let Some(leaf) = array_leaf_static_value_type_ctx(value_type, ctx) else {
+            if let Some(leaf) = array_leaf_static_value_type_ctx(value_type, ctx) {
+                instructions.push(Instruction::LoadLocal(*local));
+                let Some(words) = emit_abi_fixed_array_flat_slots(dims, &leaf, ctx, instructions)
+                else {
+                    instructions.truncate(pre_len);
+                    return None;
+                };
+                part_count += words;
+                continue;
+            }
+            // Fixed-size array with a dynamic leaf: dynamic layout (head
+            // offset word + fixed-array tail without a length prefix).
+            if !abi_dynamic_value_type_is_supported_ctx(value_type, ctx) {
                 instructions.truncate(pre_len);
                 return None;
-            };
+            }
+            instructions.push(Instruction::LoadLocal(offset_local));
+            emit_abi_u256_slot(ctx, instructions);
+            part_count += 1;
             instructions.push(Instruction::LoadLocal(*local));
-            let Some(words) = emit_abi_fixed_array_flat_slots(dims, &leaf, ctx, instructions) else {
+            if emit_abi_dynamic_fixed_array_tail(dims, value_type, 0, ctx, instructions).is_none() {
                 instructions.truncate(pre_len);
                 return None;
-            };
-            part_count += words;
+            }
+            let tail_local = ctx.allocate_local("__abi_tail".to_string(), None);
+            instructions.push(Instruction::StoreLocal(tail_local));
+            instructions.push(Instruction::LoadLocal(offset_local));
+            instructions.push(Instruction::LoadLocal(tail_local));
+            instructions.push(Instruction::GetSize);
+            instructions.push(Instruction::BinaryOp(BinaryOperator::Add));
+            instructions.push(Instruction::StoreLocal(offset_local));
+            tail_locals.push(tail_local);
             continue;
         }
         if abi_value_type_is_dynamic_ctx(value_type, ctx) {

@@ -127,6 +127,113 @@ pub(crate) fn emit_abi_dynamic_static_array_tail(
 ///
 /// where `off_i = n*32 + Σ_{j<i} len(tail_j)` and each `tail_i` is produced by
 /// recursively encoding element `i` via [`emit_abi_dynamic_tail_for_value_type`].
+/// Emit the ABI encoding of a fixed-size array whose leaf element type is
+/// dynamic (`bytes[2]`, `string[3]`, nested fixed shapes such as
+/// `bytes[2][3]`). Unlike `T[]`, the fixed shape has NO leading length word;
+/// layout is a head section of `dims[0]` offset words (relative to the start
+/// of this array's encoding) followed by the element tails.
+/// Consumes the array from the stack top and leaves the encoded bytes.
+pub(crate) fn emit_abi_dynamic_fixed_array_tail(
+    dims: &[usize],
+    value_type: &ValueType,
+    depth: usize,
+    ctx: &mut LoweringContext,
+    instructions: &mut Vec<Instruction>,
+) -> Option<()> {
+    let n = *dims.first()?;
+    if n == 0 || dims.iter().any(|dim| *dim == 0) {
+        return None;
+    }
+    let ValueType::Array(element_type) = value_type else {
+        return None;
+    };
+    let scratch = ctx.abi_nested_scratch_locals(depth, 6);
+    let arr_local = scratch[0];
+    let off_local = scratch[1];
+    let heads_local = scratch[2];
+    let tails_local = scratch[3];
+    let idx_local = scratch[4];
+    let et_local = scratch[5];
+
+    instructions.push(Instruction::StoreLocal(arr_local));
+    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+        BigInt::from((n * 32) as u64),
+    )));
+    instructions.push(Instruction::StoreLocal(off_local));
+    instructions.push(Instruction::PushLiteral(
+        LiteralValue::ByteArray(Vec::new()),
+    ));
+    instructions.push(Instruction::StoreLocal(heads_local));
+    instructions.push(Instruction::PushLiteral(
+        LiteralValue::ByteArray(Vec::new()),
+    ));
+    instructions.push(Instruction::StoreLocal(tails_local));
+    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+        BigInt::zero(),
+    )));
+    instructions.push(Instruction::StoreLocal(idx_local));
+
+    let loop_label = ctx.next_label();
+    let end_label = ctx.next_label();
+    instructions.push(Instruction::Label(loop_label));
+    instructions.push(Instruction::LoadLocal(idx_local));
+    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+        BigInt::from(n as u64),
+    )));
+    instructions.push(Instruction::BinaryOp(BinaryOperator::Lt));
+    instructions.push(Instruction::JumpIf { target: end_label });
+
+    instructions.push(Instruction::LoadLocal(arr_local));
+    instructions.push(Instruction::LoadLocal(idx_local));
+    instructions.push(Instruction::ArrayGet);
+    if dims.len() == 1 {
+        emit_abi_dynamic_tail_for_value_type(element_type, depth + 1, ctx, instructions)?;
+    } else {
+        emit_abi_dynamic_fixed_array_tail(&dims[1..], element_type, depth + 1, ctx, instructions)?;
+    }
+    instructions.push(Instruction::StoreLocal(et_local));
+
+    instructions.push(Instruction::LoadLocal(heads_local));
+    instructions.push(Instruction::LoadLocal(off_local));
+    emit_abi_u256_slot(ctx, instructions);
+    instructions.push(Instruction::CallBuiltin {
+        builtin: BuiltinCall::BytesConcat,
+        arg_count: 2,
+    });
+    instructions.push(Instruction::StoreLocal(heads_local));
+
+    instructions.push(Instruction::LoadLocal(off_local));
+    instructions.push(Instruction::LoadLocal(et_local));
+    instructions.push(Instruction::GetSize);
+    instructions.push(Instruction::BinaryOp(BinaryOperator::Add));
+    instructions.push(Instruction::StoreLocal(off_local));
+
+    instructions.push(Instruction::LoadLocal(tails_local));
+    instructions.push(Instruction::LoadLocal(et_local));
+    instructions.push(Instruction::CallBuiltin {
+        builtin: BuiltinCall::BytesConcat,
+        arg_count: 2,
+    });
+    instructions.push(Instruction::StoreLocal(tails_local));
+
+    instructions.push(Instruction::LoadLocal(idx_local));
+    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+        BigInt::one(),
+    )));
+    instructions.push(Instruction::BinaryOp(BinaryOperator::Add));
+    instructions.push(Instruction::StoreLocal(idx_local));
+    instructions.push(Instruction::Jump { target: loop_label });
+    instructions.push(Instruction::Label(end_label));
+
+    instructions.push(Instruction::LoadLocal(heads_local));
+    instructions.push(Instruction::LoadLocal(tails_local));
+    instructions.push(Instruction::CallBuiltin {
+        builtin: BuiltinCall::BytesConcat,
+        arg_count: 2,
+    });
+    Some(())
+}
+
 pub(crate) fn emit_abi_dynamic_nested_array_tail(
     element_type: &ValueType,
     depth: usize,
@@ -294,7 +401,20 @@ pub(crate) fn emit_abi_dynamic_struct_tail(
                 BigInt::from(field_index as u64),
             )));
             instructions.push(Instruction::ArrayGet);
-            emit_abi_dynamic_tail_for_value_type(&field.ty, depth + 1, ctx, instructions)?;
+            let fixed_dynamic_dims = ctx
+                .struct_field_fixed_dims(struct_name, &field.name)
+                .filter(|_| array_leaf_static_value_type_ctx(&field.ty, ctx).is_none());
+            if let Some(dims) = fixed_dynamic_dims {
+                emit_abi_dynamic_fixed_array_tail(
+                    &dims,
+                    &field.ty,
+                    depth + 1,
+                    ctx,
+                    instructions,
+                )?;
+            } else {
+                emit_abi_dynamic_tail_for_value_type(&field.ty, depth + 1, ctx, instructions)?;
+            }
             let tail_local =
                 ctx.allocate_local(format!("__abi_dstruct_tail_{tmp_id}_{field_index}"), None);
             instructions.push(Instruction::StoreLocal(tail_local));
