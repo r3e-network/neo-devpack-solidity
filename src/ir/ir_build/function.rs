@@ -113,7 +113,7 @@ impl Function {
             // `ValueType::Array` collapses `T[N]` and `T[]`; keep the declared
             // bounds so `abi.encode(arr)` can emit the static flat layout that
             // solc produces instead of the dynamic offset+length wrapper.
-            if let Some(dims) = parse_nested_fixed_array_shape(&param.ty) {
+            if let Some((dims, _)) = parse_fixed_array_dim_string_with_leaf(&param.ty) {
                 ctx.param_fixed_dims.insert(index, dims);
             }
             let ty = param.ty.rsplit('.').next().unwrap_or(&param.ty);

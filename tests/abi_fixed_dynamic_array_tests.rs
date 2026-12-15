@@ -5,6 +5,7 @@
 //! tails. Previously `abi.encode` fell back to a malformed runtime encoding
 //! and `abi.decode` failed.
 use neo_devpack_solidity::cli::compile_contracts;
+use neo_devpack_solidity::runtime::types::StackItem;
 use neo_devpack_solidity::runtime::{NeoRuntime, RuntimeConfig};
 
 const PRE: &str = "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.19;\n";
@@ -216,4 +217,60 @@ fn fixed_array_returning_call_keeps_declared_dims_in_encode() {
         }
     }"#;
     assert_eq!(run_u256(dynamic_src, "go"), num_bigint::BigInt::from(101));
+}
+
+
+fn run_args(body: &str, method: &str, args: &[StackItem]) -> Vec<u8> {
+    let src = format!("{PRE}{body}");
+    let arts = compile_contracts(&src, false, 2).expect("compile");
+    let art = &arts[0];
+    let mut rt = NeoRuntime::new(RuntimeConfig::default()).expect("rt");
+    let r = rt
+        .call_method(&art.bytecode, &art.tokens, &art.manifest, method, args)
+        .expect("call");
+    assert!(
+        r.success,
+        "{method} failed: {:?}",
+        r.exception.as_ref().map(|e| &e.message)
+    );
+    r.return_data
+}
+
+#[test]
+fn fixed_dynamic_array_parameters_keep_declared_dims() {
+    let src = r#"contract C {
+        function enc(bytes[2] memory a) external pure returns (bytes memory) {
+            return abi.encode(a);
+        }
+        function sub(bytes[2][2] memory a) external pure returns (bytes memory) {
+            return abi.encode(a[0]);
+        }
+        function len(bytes[2] calldata a) external pure returns (uint256) {
+            return a.length;
+        }
+    }"#;
+    let expected = hex::decode(
+        "0000000000000000000000000000000000000000000000000000000000000020\
+         0000000000000000000000000000000000000000000000000000000000000040\
+         0000000000000000000000000000000000000000000000000000000000000080\
+         0000000000000000000000000000000000000000000000000000000000000001\
+         aa00000000000000000000000000000000000000000000000000000000000000\
+         0000000000000000000000000000000000000000000000000000000000000002\
+         bbcc000000000000000000000000000000000000000000000000000000000000",
+    )
+    .expect("hex");
+    let arr = StackItem::array(vec![
+        StackItem::byte_array(vec![0xaa]),
+        StackItem::byte_array(vec![0xbb, 0xcc]),
+    ]);
+    assert_eq!(run_args(src, "enc", &[arr.clone()]), expected);
+    let nested = StackItem::array(vec![arr.clone(), arr.clone()]);
+    assert_eq!(run_args(src, "sub", &[nested]), expected);
+    let len = run_args(src, "len", &[arr]);
+    let mut le = len;
+    le.resize(32, 0);
+    assert_eq!(
+        num_bigint::BigInt::from_bytes_le(num_bigint::Sign::Plus, &le),
+        num_bigint::BigInt::from(2)
+    );
 }
