@@ -153,3 +153,51 @@ fn storage_bytes_element_write_out_of_bounds_reverts() {
         "writing past the storage bytes length must revert"
     );
 }
+
+#[test]
+fn storage_string_bytes_cast_is_a_mutable_storage_reference() {
+    let src = r#"contract C {
+        struct S { string s; }
+        S st;
+        mapping(uint256 => string) m;
+        string top;
+
+        function elementWrite() external returns (bytes memory) {
+            top = "abc";
+            bytes(top)[1] = 0x58;
+            return bytes(top);
+        }
+        function aliasPush() external returns (bytes memory) {
+            top = "abc";
+            bytes storage b = bytes(top);
+            b.push(0x64);
+            return bytes(top);
+        }
+        function directPush() external returns (bytes memory) {
+            top = "abc";
+            bytes(top).push(0x64);
+            return bytes(top);
+        }
+        function directPop() external returns (bytes memory) {
+            top = "abc";
+            bytes(top).pop();
+            return bytes(top);
+        }
+        function structField() external returns (bytes memory) {
+            st.s = "abc";
+            bytes(st.s)[0] = 0x58;
+            return bytes(st.s);
+        }
+        function mappingValue() external returns (bytes memory) {
+            m[1] = "abc";
+            bytes(m[1])[2] = 0x58;
+            return bytes(m[1]);
+        }
+    }"#;
+    assert_eq!(run_ok(src, "elementWrite"), vec![0x61, 0x58, 0x63]);
+    assert_eq!(run_ok(src, "aliasPush"), b"abcd".to_vec());
+    assert_eq!(run_ok(src, "directPush"), b"abcd".to_vec());
+    assert_eq!(run_ok(src, "directPop"), b"ab".to_vec());
+    assert_eq!(run_ok(src, "structField"), vec![0x58, 0x62, 0x63]);
+    assert_eq!(run_ok(src, "mappingValue"), vec![0x61, 0x62, 0x58]);
+}

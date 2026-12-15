@@ -43,6 +43,25 @@ pub(crate) fn resolve_storage_reference(
     expression: &Expression,
     ctx: &LoweringContext,
 ) -> Option<StorageReference> {
+    // `bytes(s)` on a storage `string`/`bytes` value is a storage-pointer
+    // conversion (same slot, different static view), not a copy:
+    // `bytes(s)[i] = v`, `bytes(s).push(v)`, `bytes storage b = bytes(s)` and
+    // `delete bytes(s)` all mutate the original storage string. Resolve the
+    // operand as a storage reference and rewrite its value type to dynamic
+    // bytes; memory/calldata casts are handled by the value lowering path.
+    if let Expression::FunctionCall(_, func, args) = expression {
+        if args.len() == 1 && matches!(func.as_ref(), Expression::Type(_, PtType::DynamicBytes)) {
+            let mut reference = storage_argument(&args[0], ctx)?;
+            if matches!(
+                reference.value_type,
+                ValueType::String | ValueType::ByteArray { fixed_len: None }
+            ) {
+                reference.value_type = ValueType::ByteArray { fixed_len: None };
+                return Some(reference);
+            }
+            return None;
+        }
+    }
     if let Some(mapping) = resolve_mapping_access(expression, ctx) {
         return Some(mapping.to_storage_reference());
     }
