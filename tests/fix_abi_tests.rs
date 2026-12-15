@@ -921,7 +921,10 @@ contract C {
 
 fn assert_decode_reverts(source: &str, what: &str) {
     let result = compile_and_execute(source);
-    assert!(!result.success, "{what}: non-canonical ABI slot must revert");
+    assert!(
+        !result.success,
+        "{what}: non-canonical ABI slot must revert"
+    );
 }
 
 #[test]

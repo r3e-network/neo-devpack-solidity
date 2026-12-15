@@ -1,8 +1,8 @@
 //! A Solidity storage reference is a path into Neo storage. Its .slot is
 //! an opaque byte key, including the same field hashes as a typed access.
 use super::*;
-use solang_parser::pt::YulExpression as Expr;
 use solang_parser::pt::CodeLocation;
+use solang_parser::pt::YulExpression as Expr;
 
 /// Resolve a Yul operand to the storage reference it names.
 ///

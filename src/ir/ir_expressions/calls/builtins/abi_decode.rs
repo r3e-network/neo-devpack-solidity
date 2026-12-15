@@ -54,8 +54,9 @@ pub(crate) fn lower_abi_decode_direct(
     // `ValueType::Array` collapses `T[N]` and `T[]`. Without the per-entry
     // dims it was taken for a dynamic array and read a bogus offset/length.
     let supported = entries.iter().all(|(value_type, dims)| {
-        let fixed_dynamic =
-            dims.as_deref().is_some_and(|dims| fixed_array_static_leaf_type_ctx(value_type, dims, ctx).is_none());
+        let fixed_dynamic = dims
+            .as_deref()
+            .is_some_and(|dims| fixed_array_static_leaf_type_ctx(value_type, dims, ctx).is_none());
         abi_decode_static_slots_for_entry(value_type, dims.as_deref(), ctx).is_some()
             || ((dims.is_none() || fixed_dynamic)
                 && abi_dynamic_decode_value_type_is_supported_ctx(value_type, ctx))
@@ -91,8 +92,9 @@ pub(crate) fn lower_abi_decode_direct(
     instructions.push(Instruction::StoreLocal(buffer_local));
 
     let any_dynamic = entries.iter().any(|(value_type, dims)| {
-        let fixed_dynamic =
-            dims.as_deref().is_some_and(|dims| fixed_array_static_leaf_type_ctx(value_type, dims, ctx).is_none());
+        let fixed_dynamic = dims
+            .as_deref()
+            .is_some_and(|dims| fixed_array_static_leaf_type_ctx(value_type, dims, ctx).is_none());
         (dims.is_none() || fixed_dynamic)
             && abi_dynamic_decode_value_type_is_supported_ctx(value_type, ctx)
     });
@@ -215,12 +217,9 @@ pub(crate) fn lower_abi_decode_direct(
                     ctx,
                     instructions,
                 );
-                head_slot += abi_decode_static_slots_for_entry(
-                    value_type,
-                    Some(dims.as_slice()),
-                    ctx,
-                )
-                .unwrap_or(1);
+                head_slot +=
+                    abi_decode_static_slots_for_entry(value_type, Some(dims.as_slice()), ctx)
+                        .unwrap_or(1);
             } else {
                 emit_abi_decode_dynamic_fixed_array_tuple_member(
                     buffer_local,
@@ -269,13 +268,14 @@ struct AbiEnumSpec {
 /// (`E[]`, `E[2]`) or a parenthesized variant, else `None`.
 fn abi_decode_enum_spec(ty_expr: &Expression, ctx: &LoweringContext) -> Option<AbiEnumSpec> {
     match ty_expr {
-        Expression::Variable(identifier) => ctx
-            .enum_variant_map
-            .get(&identifier.name)
-            .map(|variants| AbiEnumSpec {
-                variants: variants.len(),
-                array_depth: 0,
-            }),
+        Expression::Variable(identifier) => {
+            ctx.enum_variant_map
+                .get(&identifier.name)
+                .map(|variants| AbiEnumSpec {
+                    variants: variants.len(),
+                    array_depth: 0,
+                })
+        }
         Expression::Parenthesis(_, inner) => abi_decode_enum_spec(inner, ctx),
         Expression::ArraySubscript(_, inner, _) => {
             abi_decode_enum_spec(inner, ctx).map(|spec| AbiEnumSpec {
@@ -365,9 +365,7 @@ pub(crate) fn emit_abi_decode_enum_array_guard_depth(
     )));
     instructions.push(Instruction::BinaryOp(BinaryOperator::Add));
     instructions.push(Instruction::StoreLocal(idx_local));
-    instructions.push(Instruction::Jump {
-        target: loop_start,
-    });
+    instructions.push(Instruction::Jump { target: loop_start });
     instructions.push(Instruction::Label(done));
     instructions.push(Instruction::LoadLocal(arr_local));
 }

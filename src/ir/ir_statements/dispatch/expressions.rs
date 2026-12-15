@@ -171,11 +171,7 @@ pub(crate) fn lower_variable_definition_statement(
                                             // preserving alias identity for
                                             // existing Buffers and copying
                                             // immutable storage/decoded bytes.
-                                            emit_memory_buffer_normalization(
-                                                ty,
-                                                ctx,
-                                                instructions,
-                                            );
+                                            emit_memory_buffer_normalization(ty, ctx, instructions);
                                         }
                                     }
                                     handled = true;

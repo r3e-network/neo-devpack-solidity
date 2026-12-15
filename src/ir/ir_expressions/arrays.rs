@@ -232,8 +232,7 @@ pub(crate) fn mapping_terminal_hits_array(
                     // brackets right-to-left. We only need the
                     // outermost bracket at `step` depth-from-the-end
                     // for fixed-size detection of THIS access level.
-                    if let Some(fixed_n) =
-                        extract_fixed_array_bound_at_depth(&current_ty_str, step)
+                    if let Some(fixed_n) = extract_fixed_array_bound_at_depth(&current_ty_str, step)
                     {
                         return Some(StorageArrayBound::FixedSizeKnown(fixed_n));
                     }

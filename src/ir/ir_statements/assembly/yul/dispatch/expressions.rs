@@ -177,16 +177,12 @@ pub(crate) fn lower_yul_function_call_as_expression(
             .or_else(|| word_call::saved(&call.arguments, state, ctx, instructions))
             .or_else(|| word_call::encoded(&call.arguments, state, ctx, instructions))
             .or_else(|| forwarded::encoded(&call.arguments, state, ctx, instructions))
-            .or_else(|| {
-                payload_call::lower(&call.arguments, false, state, ctx, instructions)
-            })
+            .or_else(|| payload_call::lower(&call.arguments, false, state, ctx, instructions))
             .is_some(),
         "staticcall" => system_calls::lower(&call.arguments, state, ctx, instructions)
             .or_else(|| static_call::encoded(&call.arguments, state, ctx, instructions))
             .or_else(|| forwarded::encoded(&call.arguments, state, ctx, instructions))
-            .or_else(|| {
-                payload_call::lower(&call.arguments, true, state, ctx, instructions)
-            })
+            .or_else(|| payload_call::lower(&call.arguments, true, state, ctx, instructions))
             .is_some(),
         "calldataload" => {
             let [addr] = call.arguments.as_slice() else {

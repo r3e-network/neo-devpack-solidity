@@ -359,11 +359,7 @@ pub(crate) fn try_lower_type_constructor_call(
                     // `bytes20(address)` must reverse to match Solidity's numeric value.
                     let reverse = matches!(
                         infer_type_from_expression(arg, ctx),
-                        Some(
-                            ValueType::Integer { .. }
-                                | ValueType::Boolean
-                                | ValueType::Address
-                        )
+                        Some(ValueType::Integer { .. } | ValueType::Boolean | ValueType::Address)
                     );
 
                     if lower_expression(arg, ctx, instructions) {

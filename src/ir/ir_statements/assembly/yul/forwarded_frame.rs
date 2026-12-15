@@ -416,9 +416,7 @@ fn validate_dynamic_tail(
             let members: Vec<ValueType> = fields.iter().map(|field| field.ty.clone()).collect();
             validate_region(data, &members, &base, cursor, failed, ctx, out)
         }
-        ValueType::Array(element) => {
-            validate_array(data, element, &base, cursor, failed, ctx, out)
-        }
+        ValueType::Array(element) => validate_array(data, element, &base, cursor, failed, ctx, out),
         // `decodable` admits no other dynamic shape.
         _ => {}
     }
@@ -754,7 +752,14 @@ fn materialize(
             for (field, offset) in fields.iter().zip(offsets).rev() {
                 let field_pos =
                     store_pos(&region_base, offset * 32, format!("#field_{id}"), ctx, out);
-                materialize(data, &field.ty, &LoadLocal(field_pos), &region_base, ctx, out);
+                materialize(
+                    data,
+                    &field.ty,
+                    &LoadLocal(field_pos),
+                    &region_base,
+                    ctx,
+                    out,
+                );
             }
             out.extend([int(fields.len()), Pack]);
         }

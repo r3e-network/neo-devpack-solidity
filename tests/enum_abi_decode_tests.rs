@@ -202,7 +202,10 @@ fn enum_decode_validates_dynamic_and_fixed_enum_arrays() {
     );
     for method in ["badDyn", "badFix", "badTuple"] {
         let out = call(&src, method);
-        assert!(!out.success, "{method}: out-of-range enum array must revert");
+        assert!(
+            !out.success,
+            "{method}: out-of-range enum array must revert"
+        );
         assert!(
             out.return_data.is_empty(),
             "{method}: must revert empty, got {}",
@@ -262,7 +265,10 @@ fn enum_decode_validates_enum_array_struct_fields() {
     );
     for method in ["badSfix", "badSdyn"] {
         let out = call(&pre, method);
-        assert!(!out.success, "{method}: out-of-range struct enum array must revert");
+        assert!(
+            !out.success,
+            "{method}: out-of-range struct enum array must revert"
+        );
         assert!(
             out.return_data.is_empty(),
             "{method}: must revert empty, got {}",
@@ -270,7 +276,6 @@ fn enum_decode_validates_enum_array_struct_fields() {
         );
     }
 }
-
 
 #[test]
 fn external_enum_parameters_validate_range() {
@@ -308,22 +313,16 @@ fn external_enum_parameters_validate_range() {
     }
 
     let good_arr = StackItem::array(vec![StackItem::Integer(1), StackItem::Integer(2)]);
-    let out = call_args(&src, "dyn", &[good_arr.clone()]);
+    let out = call_args(&src, "dyn", std::slice::from_ref(&good_arr));
     assert!(out.success, "valid enum array arg must succeed");
-    assert_eq!(
-        as_u256(&out.return_data),
-        num_bigint::BigInt::from(2)
-    );
-    let out = call_args(&src, "fix", &[good_arr]);
+    assert_eq!(as_u256(&out.return_data), num_bigint::BigInt::from(2));
+    let out = call_args(&src, "fix", std::slice::from_ref(&good_arr));
     assert!(out.success, "valid fixed enum array arg must succeed");
-    assert_eq!(
-        as_u256(&out.return_data),
-        num_bigint::BigInt::from(2)
-    );
+    assert_eq!(as_u256(&out.return_data), num_bigint::BigInt::from(2));
 
     let bad_arr = StackItem::array(vec![StackItem::Integer(1), StackItem::Integer(5)]);
     for method in ["dyn", "fix"] {
-        let out = call_args(&src, method, &[bad_arr.clone()]);
+        let out = call_args(&src, method, std::slice::from_ref(&bad_arr));
         assert!(!out.success, "{method}: invalid enum array arg must revert");
         assert!(
             out.return_data.is_empty(),
@@ -386,7 +385,10 @@ fn enum_decode_validates_nested_enum_arrays() {
     }
     for method in ["nestedDynBad", "nestedFixBad"] {
         let out = call(&src, method);
-        assert!(!out.success, "{method}: invalid nested enum array must revert");
+        assert!(
+            !out.success,
+            "{method}: invalid nested enum array must revert"
+        );
         assert!(
             out.return_data.is_empty(),
             "{method}: must revert empty, got {}",
@@ -414,9 +416,7 @@ fn external_struct_array_and_nested_struct_enum_parameters_validate() {
             }}
         }}"
     );
-    let s = |e: i64, n: i64| {
-        StackItem::array(vec![StackItem::Integer(e), StackItem::Integer(n)])
-    };
+    let s = |e: i64, n: i64| StackItem::array(vec![StackItem::Integer(e), StackItem::Integer(n)]);
     let as_u256 = |data: &[u8]| {
         let mut le = data.to_vec();
         le.resize(32, 0);
@@ -431,7 +431,10 @@ fn external_struct_array_and_nested_struct_enum_parameters_validate() {
 
         let bad = StackItem::array(vec![s(1, 5), s(5, 6)]);
         let out = call_args(&src, method, &[bad]);
-        assert!(!out.success, "{method}: invalid enum field in struct array must revert");
+        assert!(
+            !out.success,
+            "{method}: invalid enum field in struct array must revert"
+        );
         assert!(
             out.return_data.is_empty(),
             "{method}: must revert empty, got {}",
@@ -444,7 +447,10 @@ fn external_struct_array_and_nested_struct_enum_parameters_validate() {
         StackItem::Integer(9),
     ]);
     let out = call_args(&src, "outer", &[good_outer]);
-    assert!(out.success, "nested struct param with valid enum must succeed");
+    assert!(
+        out.success,
+        "nested struct param with valid enum must succeed"
+    );
     assert_eq!(as_u256(&out.return_data), num_bigint::BigInt::from(2));
 
     let bad_outer = StackItem::array(vec![
@@ -452,7 +458,10 @@ fn external_struct_array_and_nested_struct_enum_parameters_validate() {
         StackItem::Integer(9),
     ]);
     let out = call_args(&src, "outer", &[bad_outer]);
-    assert!(!out.success, "nested struct param with invalid enum must revert");
+    assert!(
+        !out.success,
+        "nested struct param with invalid enum must revert"
+    );
     assert!(
         out.return_data.is_empty(),
         "nested struct must revert empty, got {}",

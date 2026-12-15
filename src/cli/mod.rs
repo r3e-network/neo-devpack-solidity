@@ -35,8 +35,6 @@ use crate::ir;
 use crate::solidity::{validate_contract, ContractMetadata, FunctionKind, FunctionMetadata};
 #[cfg(test)]
 use serde_json::{json, Value};
-#[cfg(test)]
-use sha3::{Digest, Keccak256};
 
 #[cfg(test)]
 pub(crate) use crate::codegen::generate_contract_bytecode;

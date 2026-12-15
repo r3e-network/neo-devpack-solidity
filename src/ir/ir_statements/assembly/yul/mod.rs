@@ -45,10 +45,7 @@ pub(crate) fn lower_yul_block(
         // A block rejected by a whole-shape recognizer never reaches the
         // statement dispatcher, so it records no construct of its own.
         if ctx.yul_unsupported.is_none() {
-            ctx.yul_unsupported = block
-                .statements
-                .first()
-                .map(|stmt| dispatch::head_construct(stmt));
+            ctx.yul_unsupported = block.statements.first().map(dispatch::head_construct);
         }
     }
     ok
@@ -271,8 +268,8 @@ mod linear;
 mod logs;
 mod memory_call;
 mod modexp;
-mod payload_call;
 mod opcodes;
+mod payload_call;
 mod pointers;
 mod selector_call;
 mod slots;

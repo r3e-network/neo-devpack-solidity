@@ -25,13 +25,17 @@ pub(crate) fn emit_abi_dynamic_tail_for_value_type(
             emit_abi_dynamic_bytes_tail(ctx, instructions);
             Some(())
         }
-        ValueType::Array(element_type) if abi_static_slot_count_ctx(element_type, ctx).is_some() => {
+        ValueType::Array(element_type)
+            if abi_static_slot_count_ctx(element_type, ctx).is_some() =>
+        {
             emit_abi_dynamic_static_array_tail(element_type, ctx, instructions)
         }
         // `T[]` where each element is itself dynamic (string[], bytes[],
         // uint256[][], ...). The element offsets form a head section and the
         // element encodings a tail section, recursively — full EVM layout.
-        ValueType::Array(element_type) if abi_dynamic_value_type_is_supported_ctx(element_type, ctx) => {
+        ValueType::Array(element_type)
+            if abi_dynamic_value_type_is_supported_ctx(element_type, ctx) =>
+        {
             emit_abi_dynamic_nested_array_tail(element_type, depth, ctx, instructions)
         }
         // Dynamic struct → encode as a tuple of its fields (head+tail).
@@ -141,7 +145,7 @@ pub(crate) fn emit_abi_dynamic_fixed_array_tail(
     instructions: &mut Vec<Instruction>,
 ) -> Option<()> {
     let n = *dims.first()?;
-    if n == 0 || dims.iter().any(|dim| *dim == 0) {
+    if n == 0 || dims.contains(&0) {
         return None;
     }
     let ValueType::Array(element_type) = value_type else {
@@ -405,13 +409,7 @@ pub(crate) fn emit_abi_dynamic_struct_tail(
                 .struct_field_fixed_dims(struct_name, &field.name)
                 .filter(|dims| fixed_array_static_leaf_type_ctx(&field.ty, dims, ctx).is_none());
             if let Some(dims) = fixed_dynamic_dims {
-                emit_abi_dynamic_fixed_array_tail(
-                    &dims,
-                    &field.ty,
-                    depth + 1,
-                    ctx,
-                    instructions,
-                )?;
+                emit_abi_dynamic_fixed_array_tail(&dims, &field.ty, depth + 1, ctx, instructions)?;
             } else {
                 emit_abi_dynamic_tail_for_value_type(&field.ty, depth + 1, ctx, instructions)?;
             }

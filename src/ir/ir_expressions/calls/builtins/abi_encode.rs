@@ -134,9 +134,7 @@ pub(crate) fn lower_abi_encode_args_direct_impl(
         .map(|arg| abi_fixed_array_dims(arg, ctx))
         .collect();
 
-    if let Some(result) =
-        lower_abi_encode_head_tail_direct(args, ctx, instructions, &arg_dims)
-    {
+    if let Some(result) = lower_abi_encode_head_tail_direct(args, ctx, instructions, &arg_dims) {
         return Some(result);
     }
 
@@ -182,10 +180,7 @@ pub(crate) fn lower_abi_encode_args_direct_impl(
 /// the declared type of the parameter or local (`ValueType` collapses fixed
 /// and dynamic arrays), not in the value's inferred type. Anything else — a
 /// call result, a member access, a literal — keeps the dynamic lowering.
-pub(crate) fn abi_fixed_array_dims(
-    expr: &Expression,
-    ctx: &LoweringContext,
-) -> Option<Vec<usize>> {
+pub(crate) fn abi_fixed_array_dims(expr: &Expression, ctx: &LoweringContext) -> Option<Vec<usize>> {
     let mut current = expr;
     while let Expression::Parenthesis(_, inner) = current {
         current = inner.as_ref();

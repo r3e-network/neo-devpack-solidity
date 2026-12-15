@@ -423,11 +423,8 @@ pub(crate) fn lower_storage_reference_bytes_push(
         return false;
     }
     let b1 = ValueType::ByteArray { fixed_len: Some(1) };
-    let ok = emit_storage_reference_bytes_append(
-        &captured,
-        ctx,
-        instructions,
-        |ctx, instructions| {
+    let ok =
+        emit_storage_reference_bytes_append(&captured, ctx, instructions, |ctx, instructions| {
             if let Some(arg) = args.first() {
                 // The element type is `bytes1` — canonicalize an
                 // integer-backed literal to its big-endian byte, else lower
@@ -443,13 +440,10 @@ pub(crate) fn lower_storage_reference_bytes_push(
                     false
                 }
             } else {
-                instructions.push(Instruction::PushLiteral(LiteralValue::ByteArray(vec![
-                    0u8,
-                ])));
+                instructions.push(Instruction::PushLiteral(LiteralValue::ByteArray(vec![0u8])));
                 true
             }
-        },
-    );
+        });
     if !ok {
         return false;
     }

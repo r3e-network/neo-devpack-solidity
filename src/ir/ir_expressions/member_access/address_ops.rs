@@ -86,9 +86,7 @@ pub(crate) fn try_lower_length_property(
                 // time constant: recover it from the state variable's declared
                 // type string (`uint256[3]` → outer dim 3) and push it.
                 if let Some(meta) = ctx.state_metadata(*state_index) {
-                    if let Some((dims, _leaf)) =
-                        parse_fixed_array_dim_string_with_leaf(&meta.ty)
-                    {
+                    if let Some((dims, _leaf)) = parse_fixed_array_dim_string_with_leaf(&meta.ty) {
                         if let Some(outer) = dims.first() {
                             instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
                                 BigInt::from(*outer as u64),
@@ -327,10 +325,7 @@ fn storage_reference_fixed_array_outer_bound(
 /// state variables, struct fields (`s.b`, `ms[k].b`) and fixed-array elements
 /// (`a[0]`); returns `None` for dynamic arrays, mappings and anything whose
 /// shape is not statically known.
-fn expression_fixed_array_dims(
-    expr: &Expression,
-    ctx: &LoweringContext,
-) -> Option<Vec<usize>> {
+fn expression_fixed_array_dims(expr: &Expression, ctx: &LoweringContext) -> Option<Vec<usize>> {
     match expr {
         Expression::Parenthesis(_, inner) => expression_fixed_array_dims(inner, ctx),
         Expression::Variable(identifier) => {

@@ -52,9 +52,9 @@ pub(crate) fn resolve_storage_reference(
     if let Expression::FunctionCall(_, func, args) = expression {
         if args.len() == 1 {
             if let Some(cast_target) = match func.as_ref() {
-                Expression::Type(_, PtType::DynamicBytes) => Some(ValueType::ByteArray {
-                    fixed_len: None,
-                }),
+                Expression::Type(_, PtType::DynamicBytes) => {
+                    Some(ValueType::ByteArray { fixed_len: None })
+                }
                 Expression::Type(_, PtType::String) => Some(ValueType::String),
                 _ => None,
             } {
@@ -284,9 +284,7 @@ fn emit_storage_fixed_array_value_load(
     instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
         BigInt::from(dims[0] as u64),
     )));
-    instructions.push(Instruction::NewArray {
-        element_type,
-    });
+    instructions.push(Instruction::NewArray { element_type });
     instructions.push(Instruction::StoreLocal(arr_local));
 
     let idx_name = format!("__storage_fixed_idx_{tmp_id}");
@@ -353,7 +351,8 @@ fn emit_storage_dynamic_array_value_load(
         bits: 256,
     };
 
-    let len_local = ctx.allocate_local(format!("__storage_dyn_len_{tmp_id}"), Some(uint256.clone()));
+    let len_local =
+        ctx.allocate_local(format!("__storage_dyn_len_{tmp_id}"), Some(uint256.clone()));
     if reference.key_expressions.is_empty()
         && reference.field_path.is_empty()
         && reference.trailing_key_expressions.is_empty()

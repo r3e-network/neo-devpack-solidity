@@ -20,13 +20,7 @@ pub(crate) fn lower_array_store(
                 reference.value_type,
                 ValueType::ByteArray { fixed_len: None }
             ) {
-                lower_storage_bytes_element_store(
-                    &reference,
-                    index,
-                    rhs,
-                    ctx,
-                    instructions,
-                );
+                lower_storage_bytes_element_store(&reference, index, rhs, ctx, instructions);
                 return;
             }
         }
@@ -55,9 +49,9 @@ pub(crate) fn lower_array_store(
                 emit_memory_array_store_bounds_guard(array_local, index_local, ctx, instructions);
                 instructions.push(Instruction::LoadLocal(array_local));
                 instructions.push(Instruction::LoadLocal(index_local));
-                let coerced = elem_ty
-                    .as_ref()
-                    .is_some_and(|et| try_lower_bytesn_literal_canonical(rhs, et, ctx, instructions));
+                let coerced = elem_ty.as_ref().is_some_and(|et| {
+                    try_lower_bytesn_literal_canonical(rhs, et, ctx, instructions)
+                });
                 if coerced || lower_expression(rhs, ctx, instructions) {
                     if !coerced {
                         if let Some(et) = elem_ty.as_ref() {
@@ -155,9 +149,7 @@ pub(crate) fn begin_storage_bytes_element_target(
         BigInt::zero(),
     )));
     instructions.push(Instruction::BinaryOp(BinaryOperator::Lt));
-    instructions.push(Instruction::JumpIf {
-        target: nonneg_ok,
-    });
+    instructions.push(Instruction::JumpIf { target: nonneg_ok });
     emit_panic(0x32, instructions);
     instructions.push(Instruction::Label(nonneg_ok));
 
@@ -188,7 +180,11 @@ pub(crate) fn emit_storage_bytes_element_splice(
     instructions: &mut Vec<Instruction>,
     emit_value: impl FnOnce(&mut LoweringContext, &mut Vec<Instruction>) -> bool,
 ) -> bool {
-    let StorageBytesElementTarget { reference, buf, idx } = target;
+    let StorageBytesElementTarget {
+        reference,
+        buf,
+        idx,
+    } = target;
 
     // head = buf[0 : idx]
     instructions.push(Instruction::LoadLocal(*buf));

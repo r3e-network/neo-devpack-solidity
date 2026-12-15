@@ -274,9 +274,8 @@ pub(crate) fn lower_delete(
                         ctx,
                         instructions,
                         |_ctx, instructions| {
-                            instructions.push(Instruction::PushLiteral(
-                                LiteralValue::ByteArray(vec![0u8]),
-                            ));
+                            instructions
+                                .push(Instruction::PushLiteral(LiteralValue::ByteArray(vec![0u8])));
                             true
                         },
                     );
@@ -315,9 +314,7 @@ pub(crate) fn lower_delete(
 
             instructions.push(Instruction::LoadLocal(array_local));
             instructions.push(Instruction::LoadLocal(index_local));
-            if let (Some(dims), ValueType::Array(inner)) =
-                (element_dims, element_type.as_ref())
-            {
+            if let (Some(dims), ValueType::Array(inner)) = (element_dims, element_type.as_ref()) {
                 // Deleting an element that is itself a fixed-size array
                 // (`delete a[0]` on `uint256[2][2]`) must zero the inner
                 // elements in place, not replace the slot with an empty array.
@@ -351,9 +348,7 @@ pub(crate) fn lower_delete(
                             BigInt::from(field_index as u64),
                         )));
                         let fixed_dims = ctx.struct_field_fixed_dims(&name, &field.name);
-                        if let (Some(dims), ValueType::Array(inner)) =
-                            (fixed_dims, &field.ty)
-                        {
+                        if let (Some(dims), ValueType::Array(inner)) = (fixed_dims, &field.ty) {
                             // `delete s.b` for a `T[N] b` field resets every
                             // element but keeps the declared length.
                             let leaf = strip_array_wrappers(inner);
@@ -392,10 +387,7 @@ fn strip_array_wrappers(mut ty: &ValueType) -> ValueType {
 
 /// Declared fixed-array dimensions of the value denoted by `expr`, outermost
 /// first. Returns `None` when the shape is not statically known.
-fn memory_fixed_array_dims(
-    expr: &Expression,
-    ctx: &LoweringContext,
-) -> Option<Vec<usize>> {
+fn memory_fixed_array_dims(expr: &Expression, ctx: &LoweringContext) -> Option<Vec<usize>> {
     match expr {
         Expression::Variable(identifier) => ctx
             .fixed_array_dims_for_name(&identifier.name)
@@ -415,10 +407,7 @@ fn memory_fixed_array_dims(
 
 /// Fixed-array dimensions remaining after one subscript on `expr` (the dims of
 /// `expr[i]`). `None` when the result is a scalar or dynamic array.
-fn remaining_fixed_array_dims(
-    expr: &Expression,
-    ctx: &LoweringContext,
-) -> Option<Vec<usize>> {
+fn remaining_fixed_array_dims(expr: &Expression, ctx: &LoweringContext) -> Option<Vec<usize>> {
     let dims = memory_fixed_array_dims(expr, ctx)?;
     if dims.len() > 1 {
         Some(dims[1..].to_vec())
@@ -435,6 +424,7 @@ fn remaining_fixed_array_dims(
 ///   * root/mapping references walk the declared state type string together
 ///     with the consumed key chain, peeling mappings and array layers until
 ///     the remaining type string is a fixed-size array type.
+///
 /// Returns `None` for dynamic arrays and shapes whose declaration metadata is
 /// not available (callers keep the legacy path).
 pub(crate) fn storage_reference_fixed_array_dims(
@@ -489,7 +479,11 @@ pub(crate) fn storage_reference_fixed_array_dims(
     }
 
     let mut current = ctx.state_type(reference.state_index)?.clone();
-    let mut type_str = ctx.state_metadata(reference.state_index)?.ty.trim().to_string();
+    let mut type_str = ctx
+        .state_metadata(reference.state_index)?
+        .ty
+        .trim()
+        .to_string();
     for _ in 0..reference.key_expressions.len() {
         match current {
             ValueType::Mapping { value, .. } => {
@@ -523,7 +517,7 @@ fn strip_outer_array_type_layer(ty: &str) -> Option<String> {
 /// them with variable loads, so a per-element clear loop reuses the values
 /// without repeating side effects.
 fn capture_delete_key_locals(
-    expressions: &mut Vec<Expression>,
+    expressions: &mut [Expression],
     types: &[ValueType],
     ctx: &mut LoweringContext,
     instructions: &mut Vec<Instruction>,
@@ -531,9 +525,9 @@ fn capture_delete_key_locals(
     let tmp_id = ctx.next_label();
     for (index, expr) in expressions.iter_mut().enumerate() {
         let key_ty = types.get(index).cloned();
-        let canonical = key_ty.as_ref().is_some_and(|ty| {
-            try_lower_bytesn_literal_canonical(expr, ty, ctx, instructions)
-        });
+        let canonical = key_ty
+            .as_ref()
+            .is_some_and(|ty| try_lower_bytesn_literal_canonical(expr, ty, ctx, instructions));
         if !canonical && !lower_expression(expr, ctx, instructions) {
             return false;
         }

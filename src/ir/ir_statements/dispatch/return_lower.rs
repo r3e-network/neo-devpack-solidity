@@ -508,12 +508,8 @@ pub(crate) fn wrap_external_single_array_return_value(
                         // like `uint[1000000000][1000000000] memory` cannot
                         // make the compiler emit billions of instructions.
                         let pre_len = instructions.len();
-                        match emit_abi_fixed_array_flat_slots(
-                            &dims,
-                            &leaf_type,
-                            ctx,
-                            instructions,
-                        ) {
+                        match emit_abi_fixed_array_flat_slots(&dims, &leaf_type, ctx, instructions)
+                        {
                             Some(words) => {
                                 instructions.push(Instruction::CallBuiltin {
                                     builtin: BuiltinCall::BytesConcat,
@@ -639,8 +635,7 @@ pub(crate) fn emit_external_multi_return(
         } else {
             push_default_for_value_type(value_type, ctx, instructions);
         }
-        if static_slot_return
-            && !emit_static_abi_slot_for_value_type(value_type, ctx, instructions)
+        if static_slot_return && !emit_static_abi_slot_for_value_type(value_type, ctx, instructions)
         {
             ctx.record_error("failed to encode static ABI return slot");
             return false;

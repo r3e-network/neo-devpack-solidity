@@ -64,10 +64,7 @@ pub(crate) fn emit_memory_buffer_normalization(
         }
         ValueType::Struct { fields, .. } => {
             let fields = fields.clone();
-            let local = ctx.allocate_local(
-                "__mem_buf_norm_struct".to_string(),
-                Some(ty.clone()),
-            );
+            let local = ctx.allocate_local("__mem_buf_norm_struct".to_string(), Some(ty.clone()));
             instructions.push(Instruction::StoreLocal(local));
             for (index, field) in fields.iter().enumerate() {
                 if !memory_type_needs_buffer_normalization(&field.ty) {
@@ -89,10 +86,7 @@ pub(crate) fn emit_memory_buffer_normalization(
         }
         ValueType::Array(element) => {
             let element = (**element).clone();
-            let arr_local = ctx.allocate_local(
-                "__mem_buf_norm_arr".to_string(),
-                Some(ty.clone()),
-            );
+            let arr_local = ctx.allocate_local("__mem_buf_norm_arr".to_string(), Some(ty.clone()));
             let idx_local = ctx.allocate_local("__mem_buf_norm_idx".to_string(), None);
             let elem_local = ctx.allocate_local("__mem_buf_norm_elem".to_string(), None);
             let loop_start = ctx.next_label();
@@ -126,9 +120,7 @@ pub(crate) fn emit_memory_buffer_normalization(
             )));
             instructions.push(Instruction::BinaryOp(BinaryOperator::Add));
             instructions.push(Instruction::StoreLocal(idx_local));
-            instructions.push(Instruction::Jump {
-                target: loop_start,
-            });
+            instructions.push(Instruction::Jump { target: loop_start });
             instructions.push(Instruction::Label(done));
             instructions.push(Instruction::LoadLocal(arr_local));
         }
@@ -271,7 +263,11 @@ pub(crate) fn push_default_for_fixed_array(
         .iter()
         .try_fold(1usize, |acc, dim| acc.checked_mul(*dim));
     if !matches!(total, Some(1..=MAX_FIXED_ARRAY_LEAVES)) {
-        push_default_for_value_type(&ValueType::Array(Box::new(leaf_type.clone())), ctx, instructions);
+        push_default_for_value_type(
+            &ValueType::Array(Box::new(leaf_type.clone())),
+            ctx,
+            instructions,
+        );
         return;
     }
     let element_type = if dims.len() == 1 {

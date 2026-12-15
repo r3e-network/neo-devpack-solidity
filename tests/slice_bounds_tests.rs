@@ -114,9 +114,7 @@ fn uint_array_arg(values: &[i64]) -> StackItem {
 #[test]
 fn calldata_array_slices_match_solc() {
     let arr = uint_array_arg(&[10, 20, 30, 40]);
-    let slice_one_to_three = |s: i64, e: i64| {
-        vec![arr.clone(), uint(s), uint(e)]
-    };
+    let slice_one_to_three = |s: i64, e: i64| vec![arr.clone(), uint(s), uint(e)];
 
     fn word(v: u64) -> [u8; 32] {
         let mut w = [0u8; 32];

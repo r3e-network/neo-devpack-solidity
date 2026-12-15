@@ -167,12 +167,7 @@ pub(crate) fn lower_assignment(
         }
 
         if matches!(reference.value_type, ValueType::Array(_))
-            && lower_storage_reference_array_assign_from_memory(
-                &reference,
-                rhs,
-                ctx,
-                instructions,
-            )
+            && lower_storage_reference_array_assign_from_memory(&reference, rhs, ctx, instructions)
         {
             return;
         }

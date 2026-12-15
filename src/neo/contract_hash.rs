@@ -103,20 +103,6 @@ fn hash160(data: &[u8]) -> [u8; 20] {
     out
 }
 
-/// Emit a NeoVM PUSHDATA1 / PUSHDATA2 / PUSHDATA4 + payload. Bytecode-
-/// identical to `cli::bytecode::bytecode_builtins::data::push_data` but
-/// kept local: exposing it from the `cli` module would widen its
-/// visibility (currently private) just to share 13 lines of stable,
-/// well-tested opcode emission. The duplication risk is small because
-/// the compiler pipeline drives both call sites through the same
-/// deployment path; any divergence would surface immediately in the
-/// `compute_contract_hash` unit tests.
-#[cfg(test)]
-fn emit_push_bytes(script: &mut Vec<u8>, data: &[u8]) {
-    push_data_header(script, data.len());
-    script.extend_from_slice(data);
-}
-
 fn emit_push_u32(script: &mut Vec<u8>, value: u32) {
     if value == 0 {
         script.push(OpCode::PUSH0.byte());

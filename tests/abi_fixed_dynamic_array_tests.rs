@@ -85,7 +85,10 @@ fn fixed_array_of_dynamic_elements_roundtrips() {
     assert_eq!(run(src, "bytesArr"), hex::decode("aabbcc").unwrap());
     assert_eq!(run(src, "stringArr"), b"hiyo".to_vec());
     assert_eq!(run_u256(src, "nested"), num_bigint::BigInt::from(1012));
-    assert_eq!(run_u256(src, "tupleMember"), num_bigint::BigInt::from(70102));
+    assert_eq!(
+        run_u256(src, "tupleMember"),
+        num_bigint::BigInt::from(70102)
+    );
 }
 
 #[test]
@@ -104,10 +107,7 @@ fn struct_with_fixed_dynamic_array_field_roundtrips() {
         }
     }"#;
     // 1*10000 + 2*100 + 7 + 0x11(17) = 10224.
-    assert_eq!(
-        run_u256(src, "go"),
-        num_bigint::BigInt::from(10224)
-    );
+    assert_eq!(run_u256(src, "go"), num_bigint::BigInt::from(10224));
 }
 
 #[test]
@@ -219,7 +219,6 @@ fn fixed_array_returning_call_keeps_declared_dims_in_encode() {
     assert_eq!(run_u256(dynamic_src, "go"), num_bigint::BigInt::from(101));
 }
 
-
 fn run_args(body: &str, method: &str, args: &[StackItem]) -> Vec<u8> {
     let src = format!("{PRE}{body}");
     let arts = compile_contracts(&src, false, 2).expect("compile");
@@ -263,7 +262,7 @@ fn fixed_dynamic_array_parameters_keep_declared_dims() {
         StackItem::byte_array(vec![0xaa]),
         StackItem::byte_array(vec![0xbb, 0xcc]),
     ]);
-    assert_eq!(run_args(src, "enc", &[arr.clone()]), expected);
+    assert_eq!(run_args(src, "enc", std::slice::from_ref(&arr)), expected);
     let nested = StackItem::array(vec![arr.clone(), arr.clone()]);
     assert_eq!(run_args(src, "sub", &[nested]), expected);
     let len = run_args(src, "len", &[arr]);

@@ -68,8 +68,7 @@ pub(crate) fn try_lower_low_level_address_call(
             // The receiver is an opaque `address` parameter in that helper, so
             // the self-check happens at runtime; a non-self target still falls
             // through to the trap below.
-            if let Some(result) =
-                try_lower_self_delegate(inner, &args[0], which, ctx, instructions)
+            if let Some(result) = try_lower_self_delegate(inner, &args[0], which, ctx, instructions)
             {
                 return Some(result);
             }

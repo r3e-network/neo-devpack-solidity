@@ -88,9 +88,7 @@ pub(crate) fn emit_abi_decode_offset_range_guard(
         BigInt::zero(),
     )));
     instructions.push(Instruction::BinaryOp(BinaryOperator::Lt)); // offset < 0
-    instructions.push(Instruction::JumpIf {
-        target: nonneg_ok,
-    });
+    instructions.push(Instruction::JumpIf { target: nonneg_ok });
     emit_panic(0x41, instructions);
     instructions.push(Instruction::Label(nonneg_ok));
 
@@ -130,9 +128,7 @@ pub(crate) fn emit_abi_decode_length_guard(
         BigInt::zero(),
     )));
     instructions.push(Instruction::BinaryOp(BinaryOperator::Lt)); // length < 0
-    instructions.push(Instruction::JumpIf {
-        target: nonneg_ok,
-    });
+    instructions.push(Instruction::JumpIf { target: nonneg_ok });
     emit_panic(0x41, instructions);
     instructions.push(Instruction::Label(nonneg_ok));
 
@@ -425,7 +421,7 @@ pub(crate) fn emit_abi_decode_static_slot_canonical_guard(
                 buffer_local,
                 offset_push,
                 0,
-                &vec![0u8; 12],
+                &[0u8; 12],
                 ctx,
                 instructions,
             );

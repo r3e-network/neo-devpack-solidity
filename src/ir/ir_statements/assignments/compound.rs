@@ -250,13 +250,7 @@ pub(crate) fn lower_compound_assignment(
     // `0x00 op rhs`, append it as the new byte, and leave that result on the
     // stack as the assignment expression value.
     if let Some(reference) = resolve_bytes_push_reference(lhs, ctx) {
-        return lower_bytes_push_compound_assignment(
-            &reference,
-            rhs,
-            ctx,
-            instructions,
-            op,
-        );
+        return lower_bytes_push_compound_assignment(&reference, rhs, ctx, instructions, op);
     }
 
     if let Some(mapping) = resolve_mapping_access(lhs, ctx) {
@@ -550,7 +544,6 @@ pub(crate) fn lower_compound_assignment(
     success
 }
 
-
 /// `b[i] op= rhs` on a storage `bytes` value (direct state var, alias,
 /// mapping value, struct field or array element): capture the reference keys
 /// and index once, bounds-check with Panic(0x32), load the current byte,
@@ -607,15 +600,11 @@ fn lower_bytes_push_compound_assignment(
 
     let result_local = ctx.allocate_local("__bytes_push_compound_result".to_string(), None);
     instructions.push(Instruction::StoreLocal(result_local));
-    let ok = emit_storage_reference_bytes_append(
-        &captured,
-        ctx,
-        instructions,
-        |_ctx, instructions| {
+    let ok =
+        emit_storage_reference_bytes_append(&captured, ctx, instructions, |_ctx, instructions| {
             instructions.push(Instruction::LoadLocal(result_local));
             true
-        },
-    );
+        });
     if !ok {
         return false;
     }

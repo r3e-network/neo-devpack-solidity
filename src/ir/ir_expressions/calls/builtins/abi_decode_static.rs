@@ -232,9 +232,8 @@ pub(crate) fn emit_abi_decode_static_slot(
     ctx: &mut LoweringContext,
     instructions: &mut Vec<Instruction>,
 ) {
-    let slot_offset = Instruction::PushLiteral(LiteralValue::Integer(BigInt::from(
-        (index * 32) as u64,
-    )));
+    let slot_offset =
+        Instruction::PushLiteral(LiteralValue::Integer(BigInt::from((index * 32) as u64)));
     emit_abi_decode_static_slot_canonical_guard(
         buffer_local,
         std::slice::from_ref(&slot_offset),
@@ -357,7 +356,6 @@ pub(crate) fn emit_abi_decode_static_slot(
     }
 }
 
-
 /// Decode a fixed-size array whose inline ABI words start at runtime byte
 /// offset `base_offset_local`, building the nested Neo array shape the rest
 /// of the compiler uses for `T[N]` values.
@@ -375,9 +373,10 @@ pub(crate) fn emit_abi_decode_fixed_array_at_runtime_offset(
     let Some(leaf_slots) = abi_static_slot_count_ctx(leaf_type, ctx) else {
         return;
     };
-    let Some(row_bytes) = dims[1..].iter().try_fold(leaf_slots * 32, |acc, dim| {
-        acc.checked_mul(*dim)
-    }) else {
+    let Some(row_bytes) = dims[1..]
+        .iter()
+        .try_fold(leaf_slots * 32, |acc, dim| acc.checked_mul(*dim))
+    else {
         return;
     };
     let tmp_id = ctx.next_label();

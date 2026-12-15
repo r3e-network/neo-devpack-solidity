@@ -137,7 +137,7 @@ fn self_methods(ctx: &LoweringContext) -> Vec<SelfMethod> {
     }
     // `external_methods` is a HashMap — sort so the emitted dispatch order and
     // therefore the compiled script bytes are reproducible.
-    methods.sort_by(|a, b| a.key.cmp(&b.key));
+    methods.sort_by_key(|a| a.key);
     methods
 }
 
@@ -162,7 +162,8 @@ fn build_self_method(
     // against the DECLARED input types so `f(uint256)` never dispatches to
     // `f(address)`; an ambiguous bucket is skipped rather than guessed.
     let arg_types: Vec<Option<ValueType>> = types.iter().cloned().map(Some).collect();
-    let neo_name = ctx.resolve_overload(&declaration.name, arity, &arg_types, &vec![false; arity])?;
+    let neo_name =
+        ctx.resolve_overload(&declaration.name, arity, &arg_types, &vec![false; arity])?;
 
     let mut words = Vec::new();
     let mut spans = Vec::with_capacity(arity);
@@ -640,9 +641,7 @@ fn emit_decode_array(
             int(1),
             Instruction::BinaryOp(BinaryOperator::Add),
             Instruction::StoreLocal(index),
-            Instruction::Jump {
-                target: head_check,
-            },
+            Instruction::Jump { target: head_check },
             Instruction::Label(done),
             Instruction::LoadLocal(run),
             Instruction::StoreLocal(cursor),
@@ -1025,9 +1024,9 @@ pub(crate) fn try_lower_self_delegate(
             arg_count: method.arg_count,
         });
         match &method.returns {
-            ReturnShape::Void => {
-                out.push(Instruction::PushLiteral(LiteralValue::ByteArray(Vec::new())))
-            }
+            ReturnShape::Void => out.push(Instruction::PushLiteral(LiteralValue::ByteArray(
+                Vec::new(),
+            ))),
             ReturnShape::Encoded => out.push(Instruction::Convert {
                 target: ConvertTarget::ByteArray,
             }),

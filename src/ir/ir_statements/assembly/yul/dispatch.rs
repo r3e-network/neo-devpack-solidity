@@ -25,7 +25,7 @@ pub(super) fn head_construct(stmt: &solang_parser::pt::YulStatement) -> String {
         Stmt::VariableDeclaration(_, _, Some(init)) => format!("let := {}", expr_construct(init)),
         Stmt::VariableDeclaration(..) => "let".to_string(),
         Stmt::Assign(_, targets, value) => {
-            let names: Vec<_> = targets.iter().filter_map(|t| expr_construct_opt(t)).collect();
+            let names: Vec<_> = targets.iter().filter_map(expr_construct_opt).collect();
             if names.is_empty() {
                 format!(":= {}", expr_construct(value))
             } else {
@@ -102,11 +102,7 @@ pub(crate) fn watched_constructs(block: &solang_parser::pt::YulBlock) -> Vec<&'s
     fn visit(stmts: &[Stmt], found: &mut Vec<&'static str>) {
         for stmt in stmts {
             match stmt {
-                Stmt::VariableDeclaration(_, _, init) => {
-                    if let Some(init) = init {
-                        visit_expr(init, found);
-                    }
-                }
+                Stmt::VariableDeclaration(_, _, Some(init)) => visit_expr(init, found),
                 Stmt::Assign(_, targets, value) => {
                     for target in targets {
                         visit_expr(target, found);
@@ -696,10 +692,7 @@ fn hash_memory(
 /// were not already named. A block that mentions a principled builtin cannot
 /// be lowered in full no matter how much of the rest is supported, so it is
 /// called out separately rather than left for a reader to infer.
-pub(crate) fn no_op_detail(
-    block: &solang_parser::pt::YulBlock,
-    first: Option<&str>,
-) -> String {
+pub(crate) fn no_op_detail(block: &solang_parser::pt::YulBlock, first: Option<&str>) -> String {
     let mut detail = first
         .map(|construct| format!(" The first unsupported construct is `{construct}`."))
         .unwrap_or_default();

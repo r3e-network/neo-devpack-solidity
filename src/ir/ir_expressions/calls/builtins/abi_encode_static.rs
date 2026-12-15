@@ -24,7 +24,10 @@ pub(crate) fn lower_static_abi_slots_for_expr(
 ) -> Option<usize> {
     let value_type = infer_type_from_expression(expr, ctx)?;
     match value_type {
-        ValueType::Struct { ref name, ref fields } => {
+        ValueType::Struct {
+            ref name,
+            ref fields,
+        } => {
             if fields.is_empty() {
                 return None;
             }
@@ -41,12 +44,8 @@ pub(crate) fn lower_static_abi_slots_for_expr(
                     for (index, field) in fields.iter().enumerate() {
                         instructions.push(Instruction::LoadParameter(param_slot));
                         calldata_field(&value_type, index, ctx, instructions);
-                        slots += emit_abi_struct_field_static_slots_ctx(
-                            name,
-                            field,
-                            ctx,
-                            instructions,
-                        )?;
+                        slots +=
+                            emit_abi_struct_field_static_slots_ctx(name, field, ctx, instructions)?;
                     }
                     return Some(slots);
                 }

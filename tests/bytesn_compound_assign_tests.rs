@@ -475,15 +475,15 @@ contract C {
     let arts = compile_contracts(src, false, 2).expect("compile");
     let art = arts.iter().find(|a| a.metadata.name == "C").expect("C");
     let mut rt = NeoRuntime::new(RuntimeConfig::default()).expect("runtime");
-    for (method, expected) in [
-        ("orLit", 0x82u8),
-        ("andLit", 0x02u8),
-        ("xorLit", 0xfdu8),
-    ] {
+    for (method, expected) in [("orLit", 0x82u8), ("andLit", 0x02u8), ("xorLit", 0xfdu8)] {
         let res = rt
             .call_method(&art.bytecode, &art.tokens, &art.manifest, method, &[])
             .expect("call");
-        assert!(res.success, "{method} must succeed; exc={:?}", res.exception);
+        assert!(
+            res.success,
+            "{method} must succeed; exc={:?}",
+            res.exception
+        );
         assert_encodes(&res.return_data, &[expected], method);
     }
 }

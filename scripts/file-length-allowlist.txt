@@ -1,2 +1,6 @@
 # Reviewed production Rust file-length exceptions.
 # Keep entries repository-relative and remove them when the module is split.
+src/ir/ir_build/inference.rs
+src/ir/ir_expressions/calls/self_delegate.rs
+src/ir/ir_expressions/dispatch/assignments.rs
+src/ir/ir_statements/assembly/yul/forwarded_frame.rs

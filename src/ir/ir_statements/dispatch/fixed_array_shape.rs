@@ -56,9 +56,7 @@ pub(crate) fn parse_nested_fixed_array_shape(ty_str: &str) -> Option<Vec<usize>>
 /// type text alongside the dimensions. Unlike [`parse_nested_fixed_array_shape`]
 /// this does not constrain the leaf type: the caller resolves the leaf from
 /// the IR `ValueType`, which also covers struct fields and fixed-bytes leaves.
-pub(crate) fn parse_fixed_array_dim_string_with_leaf(
-    ty_str: &str,
-) -> Option<(Vec<usize>, String)> {
+pub(crate) fn parse_fixed_array_dim_string_with_leaf(ty_str: &str) -> Option<(Vec<usize>, String)> {
     let cleaned: String = ty_str
         .chars()
         .filter(|c| !c.is_ascii_whitespace())

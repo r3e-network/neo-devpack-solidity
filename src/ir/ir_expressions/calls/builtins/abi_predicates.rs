@@ -99,7 +99,10 @@ pub(crate) fn is_static_abi_type_value(ty: &ValueType) -> bool {
         // `AbiEncode` handler and were serialised as a Neo `Array` instead of
         // ABI words.
         ValueType::Struct { fields, .. } => {
-            !fields.is_empty() && fields.iter().all(|field| is_static_abi_type_value(&field.ty))
+            !fields.is_empty()
+                && fields
+                    .iter()
+                    .all(|field| is_static_abi_type_value(&field.ty))
         }
         ValueType::Any => false,
     }
@@ -207,7 +210,6 @@ pub(crate) fn abi_dynamic_value_type_is_supported(value_type: &ValueType) -> boo
         _ => false,
     }
 }
-
 
 // ---------------------------------------------------------------------------
 // Context-aware ABI classification

@@ -296,10 +296,7 @@ pub(crate) fn build_selector_registry(
                         }
                     })
                     .collect();
-                own_selectors.insert(compute_function_selector(
-                    &function.name,
-                    &param_signatures,
-                ));
+                own_selectors.insert(compute_function_selector(&function.name, &param_signatures));
             }
             let mut id = [0u8; 4];
             for selector in own_selectors {

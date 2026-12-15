@@ -75,7 +75,10 @@ fn memory_fixed_array_write_out_of_bounds_panics_0x32() {
         }"#
     );
     let (ok, ret, msg) = call(&src, "go", &[StackItem::Integer(2)]);
-    assert!(!ok, "out-of-range fixed-array write must panic, ret={ret:02x?}");
+    assert!(
+        !ok,
+        "out-of-range fixed-array write must panic, ret={ret:02x?}"
+    );
     assert!(
         is_panic_0x32(&ret),
         "expected Panic(0x32) envelope, got ret={ret:02x?} msg={msg}"

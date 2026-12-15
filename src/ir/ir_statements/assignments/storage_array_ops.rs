@@ -651,7 +651,9 @@ fn assign_dynamic_array_local_to_storage(
     instructions.push(Instruction::LoadLocal(idx_local));
     instructions.push(Instruction::LoadLocal(old_len_local));
     instructions.push(Instruction::BinaryOp(BinaryOperator::Lt));
-    instructions.push(Instruction::JumpIf { target: del_end_label });
+    instructions.push(Instruction::JumpIf {
+        target: del_end_label,
+    });
 
     let mut tail_cell = base.clone();
     tail_cell.value_type = element_type.clone();
@@ -702,8 +704,7 @@ fn assign_dynamic_array_local_to_storage(
                 element_type: ValueType::Any,
             });
             instructions.push(Instruction::StoreLocal(elem_local));
-            if !assign_array_local_to_storage_reference(&tail_cell, elem_local, ctx, instructions)
-            {
+            if !assign_array_local_to_storage_reference(&tail_cell, elem_local, ctx, instructions) {
                 return false;
             }
         }
@@ -721,7 +722,9 @@ fn assign_dynamic_array_local_to_storage(
     )));
     instructions.push(Instruction::BinaryOp(BinaryOperator::Add));
     instructions.push(Instruction::StoreLocal(idx_local));
-    instructions.push(Instruction::Jump { target: del_cond_label });
+    instructions.push(Instruction::Jump {
+        target: del_cond_label,
+    });
     instructions.push(Instruction::Label(del_end_label));
     true
 }

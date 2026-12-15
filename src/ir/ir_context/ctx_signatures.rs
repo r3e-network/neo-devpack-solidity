@@ -93,9 +93,7 @@ impl<'a> LoweringContext<'a> {
     /// validate enum fields of externally supplied struct parameters.
     pub(crate) fn defined_struct_fields(&self, name: &str) -> Option<(String, Vec<StructField>)> {
         self.defined_struct_types.iter().find_map(|ty| match ty {
-            ValueType::Struct { name: n, fields } if n == name => {
-                Some((n.clone(), fields.clone()))
-            }
+            ValueType::Struct { name: n, fields } if n == name => Some((n.clone(), fields.clone())),
             _ => None,
         })
     }

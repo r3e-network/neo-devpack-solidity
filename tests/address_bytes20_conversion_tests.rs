@@ -107,7 +107,6 @@ fn abi_encode_of_address_and_bytes20_matches_solc_layout() {
     );
     assert_eq!(
         run(&src, "encAddress"),
-        hex::decode("0000000000000000000000000000000000000000000000000000000000000001")
-            .unwrap()
+        hex::decode("0000000000000000000000000000000000000000000000000000000000000001").unwrap()
     );
 }

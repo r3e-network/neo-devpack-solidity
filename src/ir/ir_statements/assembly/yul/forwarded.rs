@@ -202,7 +202,13 @@ pub(crate) fn forward_solidity(
         read_only,
         amount: amount.map(LoadLocal),
     };
-    forward(frame, LoadParameter(data), &mut YulLoweringState::new(), ctx, out)?;
+    forward(
+        frame,
+        LoadParameter(data),
+        &mut YulLoweringState::new(),
+        ctx,
+        out,
+    )?;
     out.extend([Instruction::LoadReturnData, Instruction::Swap, int(2), Pack]);
     Some(())
 }
@@ -253,7 +259,8 @@ pub(super) fn forward(
 
 pub(super) fn supported(decl: &ExternalMethod) -> bool {
     decl.inputs.iter().all(|s| {
-        super::forwarded_frame::frame_type(s).is_some_and(|ty| super::forwarded_frame::decodable(&ty))
+        super::forwarded_frame::frame_type(s)
+            .is_some_and(|ty| super::forwarded_frame::decodable(&ty))
     }) && decl.output.as_ref().is_none_or(|ty| {
         matches!(
             ValueType::from_neotype(ty),

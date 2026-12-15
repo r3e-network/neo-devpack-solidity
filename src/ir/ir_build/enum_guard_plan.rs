@@ -33,9 +33,7 @@ fn build_external_enum_param_plan(ty: &str, ctx: &LoweringContext) -> Option<Enu
     Some(if depth == 0 {
         base
     } else {
-        (0..depth).fold(base, |inner, _| {
-            EnumGuardPlan::Array(Box::new(inner))
-        })
+        (0..depth).fold(base, |inner, _| EnumGuardPlan::Array(Box::new(inner)))
     })
 }
 
@@ -125,7 +123,11 @@ fn emit_plan(plan: &EnumGuardPlan, ctx: &mut LoweringContext, instructions: &mut
 
 /// Validate each element of the array on the stack top against `inner`,
 /// leaving the array on the stack.
-fn emit_array_plan(inner: &EnumGuardPlan, ctx: &mut LoweringContext, instructions: &mut Vec<Instruction>) {
+fn emit_array_plan(
+    inner: &EnumGuardPlan,
+    ctx: &mut LoweringContext,
+    instructions: &mut Vec<Instruction>,
+) {
     let arr_local = ctx.allocate_local("__param_enum_arr".to_string(), None);
     let idx_local = ctx.allocate_local("__param_enum_idx".to_string(), None);
     let loop_start = ctx.next_label();
@@ -154,9 +156,7 @@ fn emit_array_plan(inner: &EnumGuardPlan, ctx: &mut LoweringContext, instruction
     )));
     instructions.push(Instruction::BinaryOp(BinaryOperator::Add));
     instructions.push(Instruction::StoreLocal(idx_local));
-    instructions.push(Instruction::Jump {
-        target: loop_start,
-    });
+    instructions.push(Instruction::Jump { target: loop_start });
     instructions.push(Instruction::Label(done));
     instructions.push(Instruction::LoadLocal(arr_local));
 }
