@@ -50,16 +50,24 @@ pub(crate) fn resolve_storage_reference(
     // operand as a storage reference and rewrite its value type to dynamic
     // bytes; memory/calldata casts are handled by the value lowering path.
     if let Expression::FunctionCall(_, func, args) = expression {
-        if args.len() == 1 && matches!(func.as_ref(), Expression::Type(_, PtType::DynamicBytes)) {
-            let mut reference = storage_argument(&args[0], ctx)?;
-            if matches!(
-                reference.value_type,
-                ValueType::String | ValueType::ByteArray { fixed_len: None }
-            ) {
-                reference.value_type = ValueType::ByteArray { fixed_len: None };
-                return Some(reference);
+        if args.len() == 1 {
+            if let Some(cast_target) = match func.as_ref() {
+                Expression::Type(_, PtType::DynamicBytes) => Some(ValueType::ByteArray {
+                    fixed_len: None,
+                }),
+                Expression::Type(_, PtType::String) => Some(ValueType::String),
+                _ => None,
+            } {
+                let mut reference = storage_argument(&args[0], ctx)?;
+                if matches!(
+                    reference.value_type,
+                    ValueType::String | ValueType::ByteArray { fixed_len: None }
+                ) {
+                    reference.value_type = cast_target;
+                    return Some(reference);
+                }
+                return None;
             }
-            return None;
         }
     }
     if let Some(mapping) = resolve_mapping_access(expression, ctx) {

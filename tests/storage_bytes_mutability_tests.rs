@@ -201,3 +201,30 @@ fn storage_string_bytes_cast_is_a_mutable_storage_reference() {
     assert_eq!(run_ok(src, "structField"), vec![0x58, 0x62, 0x63]);
     assert_eq!(run_ok(src, "mappingValue"), vec![0x61, 0x62, 0x58]);
 }
+
+#[test]
+fn storage_bytes_to_string_cast_alias_reads_same_slot() {
+    let src = r#"contract C {
+        bytes b;
+        function len() external returns (uint256) {
+            b = hex"6162";
+            string storage s = string(b);
+            return bytes(s).length;
+        }
+        function sameSlot() external returns (bytes memory) {
+            b = hex"6162";
+            string storage s = string(b);
+            b[0] = 0x58;
+            return bytes(s);
+        }
+    }"#;
+    let arts = compile_contracts(&format!("{PRE}{src}"), false, 2).expect("compile");
+    let art = &arts[0];
+    let mut rt = NeoRuntime::new(RuntimeConfig::default()).expect("rt");
+    let out = call_with(art, &mut rt, "len", &[]);
+    assert!(out.success, "len failed");
+    assert_eq!(out.return_data, vec![2, 0, 0, 0, 0, 0, 0, 0]);
+    let out = call_with(art, &mut rt, "sameSlot", &[]);
+    assert!(out.success, "sameSlot failed");
+    assert_eq!(out.return_data, vec![0x58, 0x62]);
+}
