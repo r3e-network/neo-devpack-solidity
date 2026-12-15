@@ -855,6 +855,70 @@ contract C {
     );
 }
 
+#[test]
+fn abi_decode_validates_enum_variant_range() {
+    // solc decodes an enum from its ABI word and rejects values outside the
+    // declared variant count. `uint8` inference previously let any byte pass.
+    assert_returns_true(
+        r#"// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+contract C {
+    enum E { A, B, C }
+    function check() public pure returns (bool) {
+        E e = abi.decode(abi.encode(uint256(2)), (E));
+        return uint256(e) == 2;
+    }
+}"#,
+    );
+    assert_returns_true(
+        r#"// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+contract C {
+    enum E { A, B, C }
+    function check() public pure returns (bool) {
+        (uint256 a, E e) = abi.decode(abi.encode(uint256(7), uint256(1)), (uint256, E));
+        return a == 7 && uint256(e) == 1;
+    }
+}"#,
+    );
+    assert_decode_reverts(
+        r#"// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+contract C {
+    enum E { A, B, C }
+    function check() public pure returns (uint256) {
+        E e = abi.decode(abi.encode(uint256(3)), (E));
+        return uint256(e);
+    }
+}"#,
+        "enum direct decode at variant_count",
+    );
+    assert_decode_reverts(
+        r#"// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+contract C {
+    enum E { A, B, C }
+    function check() public pure returns (uint256) {
+        E e = abi.decode(abi.encode(uint256(255)), (E));
+        return uint256(e);
+    }
+}"#,
+        "enum direct decode far out of range",
+    );
+    assert_decode_reverts(
+        r#"// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+contract C {
+    enum E { A, B, C }
+    function check() public pure returns (uint256) {
+        (uint256 a, E e) = abi.decode(abi.encode(uint256(7), uint256(9)), (uint256, E));
+        return a + uint256(e);
+    }
+}"#,
+        "enum tuple member out of range",
+    );
+}
+
 fn assert_decode_reverts(source: &str, what: &str) {
     let result = compile_and_execute(source);
     assert!(!result.success, "{what}: non-canonical ABI slot must revert");

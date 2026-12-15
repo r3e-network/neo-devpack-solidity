@@ -62,6 +62,25 @@ pub(crate) fn lower_abi_decode_direct(
         return None;
     }
 
+    // Solidity ABI-decodes an enum as its uint8 variant index and rejects a
+    // value outside `0..variant_count` (solc reverts). `infer_type_from_expression`
+    // represents every enum as `uint8`, so recover the variant count from the
+    // declared decode-type AST and guard the decoded value.
+    let enum_counts: Vec<Option<usize>> = match &args[1] {
+        Expression::List(_, params) => params
+            .iter()
+            .map(|(_, param)| {
+                param
+                    .as_ref()
+                    .and_then(|param| abi_decode_enum_variants(&param.ty, ctx))
+            })
+            .collect(),
+        Expression::Parenthesis(_, inner) => {
+            vec![abi_decode_enum_variants(inner, ctx)]
+        }
+        other => vec![abi_decode_enum_variants(other, ctx)],
+    };
+
     let pre_len = instructions.len();
     if !lower_expression(&args[0], ctx, instructions) {
         instructions.truncate(pre_len);
@@ -149,6 +168,11 @@ pub(crate) fn lower_abi_decode_direct(
             emit_abi_decode_dynamic_top_level(buffer_local, value_type, ctx, instructions);
         } else {
             emit_abi_decode_static_slot(buffer_local, 0, value_type, ctx, instructions);
+            if dims.is_none() {
+                if let Some(Some(variants)) = enum_counts.first() {
+                    emit_abi_decode_enum_guard(*variants, ctx, instructions);
+                }
+            }
         }
         return Some(true);
     }
@@ -207,6 +231,9 @@ pub(crate) fn lower_abi_decode_direct(
             head_slot += 1;
         } else {
             emit_abi_decode_static_slot(buffer_local, head_slot, value_type, ctx, instructions);
+            if let Some(Some(variants)) = enum_counts.get(index) {
+                emit_abi_decode_enum_guard(*variants, ctx, instructions);
+            }
             head_slot += abi_static_slot_count_ctx(value_type, ctx).unwrap_or(1);
         }
         instructions.push(Instruction::ArraySet);
@@ -214,6 +241,40 @@ pub(crate) fn lower_abi_decode_direct(
 
     instructions.push(Instruction::LoadLocal(tuple_local));
     Some(true)
+}
+
+/// Variant count when `ty_expr` names a declared enum (`E`), else `None`.
+fn abi_decode_enum_variants(ty_expr: &Expression, ctx: &LoweringContext) -> Option<usize> {
+    match ty_expr {
+        Expression::Variable(identifier) => ctx
+            .enum_variant_map
+            .get(&identifier.name)
+            .map(|variants| variants.len()),
+        Expression::Parenthesis(_, inner) => abi_decode_enum_variants(inner, ctx),
+        _ => None,
+    }
+}
+
+/// Validate a decoded enum variant index on the stack top: `value < variants`.
+/// Out-of-range values revert like an invalid `abi.decode` payload (Panic 0x41),
+/// matching solc's rejection of enum values outside the declaration.
+pub(crate) fn emit_abi_decode_enum_guard(
+    variants: usize,
+    ctx: &mut LoweringContext,
+    instructions: &mut Vec<Instruction>,
+) {
+    let ok = ctx.next_label();
+    instructions.extend([
+        // Preserve the decoded value: the comparison consumes its operands.
+        Instruction::Dup,
+        Instruction::PushLiteral(LiteralValue::Integer(BigInt::from(variants as u64))),
+        // `Ge` is true for the INVALID case; JumpIf jumps when the condition
+        // is false (value < variants) to `ok`, otherwise fall through to revert.
+        Instruction::BinaryOp(BinaryOperator::Ge),
+        Instruction::JumpIf { target: ok },
+    ]);
+    emit_panic(0x41, instructions);
+    instructions.push(Instruction::Label(ok));
 }
 
 /// Number of 32-byte head slots a declared decode type occupies, honouring a
