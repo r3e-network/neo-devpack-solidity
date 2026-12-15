@@ -1,6 +1,23 @@
 use super::*;
 use crate::type_system::NeoType;
 
+/// Declared enum shape of a parameter type string: `(variant_count,
+/// array_depth)`. Returns `None` when the leaf type is not a declared enum.
+fn declared_enum_spec(
+    ty: &str,
+    enum_variant_map: &HashMap<String, HashMap<String, u64>>,
+) -> Option<(usize, usize)> {
+    let compact: String = ty.chars().filter(|c| !c.is_ascii_whitespace()).collect();
+    let base = compact
+        .strip_suffix("memory")
+        .or_else(|| compact.strip_suffix("calldata"))
+        .or_else(|| compact.strip_suffix("storage"))
+        .unwrap_or(&compact);
+    let depth = base.matches('[').count();
+    let leaf = base.split('[').next()?.rsplit('.').next()?;
+    enum_variant_map.get(leaf).map(|variants| (variants.len(), depth))
+}
+
 impl Function {
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn from_metadata_with_warnings(
@@ -237,6 +254,30 @@ impl Function {
                 instructions.push(Instruction::LoadParameter(param_index));
                 emit_buffer_conversion(&mut instructions);
                 instructions.push(Instruction::StoreParameter(param_index));
+            }
+        }
+
+        // Solidity's ABI decoder rejects an enum argument whose index is
+        // outside `0..variant_count` (empty revert). Externally callable
+        // entries receive raw StackItems, so validate declared enum /
+        // enum-array parameters here.
+        if is_externally_callable {
+            for (param_index, param) in metadata.parameters.iter().enumerate() {
+                let Some((variants, depth)) =
+                    declared_enum_spec(&param.ty, enum_variant_map)
+                else {
+                    continue;
+                };
+                if depth > 1 {
+                    continue;
+                }
+                instructions.push(Instruction::LoadParameter(param_index));
+                if depth == 0 {
+                    emit_abi_decode_enum_guard(variants, &mut ctx, &mut instructions);
+                } else {
+                    emit_abi_decode_enum_array_guard(variants, &mut ctx, &mut instructions);
+                }
+                instructions.push(Instruction::Drop(ValueType::Any));
             }
         }
 

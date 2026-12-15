@@ -6,6 +6,7 @@
 //! struct fields `struct S { E e; uint256 n; }`, and enum fields inside a
 //! dynamic struct (`bytes` member) whose tail decoder walks the head/tail.
 use neo_devpack_solidity::cli::compile_contracts;
+use neo_devpack_solidity::runtime::types::StackItem;
 use neo_devpack_solidity::runtime::{NeoRuntime, RuntimeConfig};
 
 struct Outcome {
@@ -14,11 +15,15 @@ struct Outcome {
 }
 
 fn call(src: &str, method: &str) -> Outcome {
+    call_args(src, method, &[])
+}
+
+fn call_args(src: &str, method: &str, args: &[StackItem]) -> Outcome {
     let arts = compile_contracts(src, false, 2).expect("compile");
     let art = &arts[0];
     let mut rt = NeoRuntime::new(RuntimeConfig::default()).expect("rt");
     let r = rt
-        .call_method(&art.bytecode, &art.tokens, &art.manifest, method, &[])
+        .call_method(&art.bytecode, &art.tokens, &art.manifest, method, args)
         .expect("call");
     Outcome {
         success: r.success,
@@ -258,6 +263,65 @@ fn enum_decode_validates_enum_array_struct_fields() {
     for method in ["badSfix", "badSdyn"] {
         let out = call(&pre, method);
         assert!(!out.success, "{method}: out-of-range struct enum array must revert");
+        assert!(
+            out.return_data.is_empty(),
+            "{method}: must revert empty, got {}",
+            hex::encode(&out.return_data)
+        );
+    }
+}
+
+
+#[test]
+fn external_enum_parameters_validate_range() {
+    let src = source(
+        r#"function scalar(E e) external pure returns (uint256) {
+                return uint256(e);
+            }
+            function dyn(E[] memory es) external pure returns (uint256) {
+                return uint256(es[1]);
+            }
+            function fix(E[2] memory es) external pure returns (uint256) {
+                return uint256(es[1]);
+            }"#,
+    );
+    let as_u256 = |data: &[u8]| {
+        let mut le = data.to_vec();
+        le.resize(32, 0);
+        num_bigint::BigInt::from_bytes_le(num_bigint::Sign::Plus, &le)
+    };
+
+    let out = call_args(&src, "scalar", &[StackItem::Integer(2)]);
+    assert!(out.success, "valid enum arg must succeed");
+    assert_eq!(as_u256(&out.return_data), num_bigint::BigInt::from(2));
+    for bad in [3i64, 5, 255] {
+        let out = call_args(&src, "scalar", &[StackItem::Integer(bad)]);
+        assert!(!out.success, "enum arg {bad} must revert");
+        assert!(
+            out.return_data.is_empty(),
+            "enum arg {bad} must revert empty, got {}",
+            hex::encode(&out.return_data)
+        );
+    }
+
+    let good_arr = StackItem::array(vec![StackItem::Integer(1), StackItem::Integer(2)]);
+    let out = call_args(&src, "dyn", &[good_arr.clone()]);
+    assert!(out.success, "valid enum array arg must succeed");
+    assert_eq!(
+        as_u256(&out.return_data),
+        num_bigint::BigInt::from(2)
+    );
+    let out = call_args(&src, "fix", &[good_arr]);
+    assert!(out.success, "valid fixed enum array arg must succeed");
+    assert_eq!(
+        as_u256(&out.return_data),
+        num_bigint::BigInt::from(2)
+    );
+
+    let bad_arr = StackItem::array(vec![StackItem::Integer(1), StackItem::Integer(5)]);
+    for method in ["dyn", "fix"] {
+        let out = call_args(&src, method, &[bad_arr.clone()]);
+        assert!(!out.success, "{method}: invalid enum array arg must revert");
         assert!(
             out.return_data.is_empty(),
             "{method}: must revert empty, got {}",
