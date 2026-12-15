@@ -42,26 +42,38 @@ pub(crate) fn lower_array_store(
             Some(ValueType::Array(e)) => Some(*e),
             _ => None,
         };
-        if lower_expression(array, ctx, instructions) && lower_expression(index, ctx, instructions)
-        {
-            let coerced = elem_ty
-                .as_ref()
-                .is_some_and(|et| try_lower_bytesn_literal_canonical(rhs, et, ctx, instructions));
-            if coerced || lower_expression(rhs, ctx, instructions) {
-                if !coerced
-                    && matches!(
-                        elem_ty.as_ref(),
-                        Some(
-                            ValueType::ByteArray { fixed_len: None }
-                                | ValueType::String
+        // Bind the receiver and index once, then range-check `0 <= i < size`
+        // with Panic(0x32) like solc. Without the guard an out-of-range write
+        // faults inside SETITEM with empty returndata instead of the
+        // EVM-canonical Panic envelope (reads already emit this guard).
+        let array_local = ctx.allocate_local("__array_store_base".to_string(), None);
+        let index_local = ctx.allocate_local("__array_store_index".to_string(), None);
+        if lower_expression(array, ctx, instructions) {
+            instructions.push(Instruction::StoreLocal(array_local));
+            if lower_expression(index, ctx, instructions) {
+                instructions.push(Instruction::StoreLocal(index_local));
+                emit_memory_array_store_bounds_guard(array_local, index_local, ctx, instructions);
+                instructions.push(Instruction::LoadLocal(array_local));
+                instructions.push(Instruction::LoadLocal(index_local));
+                let coerced = elem_ty
+                    .as_ref()
+                    .is_some_and(|et| try_lower_bytesn_literal_canonical(rhs, et, ctx, instructions));
+                if coerced || lower_expression(rhs, ctx, instructions) {
+                    if !coerced
+                        && matches!(
+                            elem_ty.as_ref(),
+                            Some(
+                                ValueType::ByteArray { fixed_len: None }
+                                    | ValueType::String
+                            )
                         )
-                    )
-                {
-                    emit_buffer_conversion(instructions);
+                    {
+                        emit_buffer_conversion(instructions);
+                    }
+                    // No Swap; Drop needed: real NeoVM MEMCPY pushes nothing.
+                    instructions.push(Instruction::ArraySet);
+                    return;
                 }
-                // No Swap; Drop needed: real NeoVM MEMCPY pushes nothing.
-                instructions.push(Instruction::ArraySet);
-                return;
             }
         }
         instructions.truncate(checkpoint);
@@ -69,6 +81,37 @@ pub(crate) fn lower_array_store(
 
     load_expression(rhs, ctx, instructions);
     instructions.push(Instruction::Drop(ValueType::Any));
+}
+
+/// Range-check a memory array element write (`0 <= index < size`) with
+/// Panic(0x32), matching Solidity 0.8. The guard only reads locals, so the
+/// stack is unchanged for the subsequent `array index value -> SETITEM`.
+fn emit_memory_array_store_bounds_guard(
+    array_local: usize,
+    index_local: usize,
+    ctx: &mut LoweringContext,
+    instructions: &mut Vec<Instruction>,
+) {
+    // Guard 1: index < 0 -> Panic(0x32).
+    let nonneg_ok = ctx.next_label();
+    instructions.push(Instruction::LoadLocal(index_local));
+    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+        BigInt::zero(),
+    )));
+    instructions.push(Instruction::BinaryOp(BinaryOperator::Lt));
+    instructions.push(Instruction::JumpIf { target: nonneg_ok });
+    emit_panic(0x32, instructions);
+    instructions.push(Instruction::Label(nonneg_ok));
+
+    // Guard 2: index >= size(array) -> Panic(0x32).
+    let fits_ok = ctx.next_label();
+    instructions.push(Instruction::LoadLocal(index_local));
+    instructions.push(Instruction::LoadLocal(array_local));
+    instructions.push(Instruction::GetSize);
+    instructions.push(Instruction::BinaryOp(BinaryOperator::Ge));
+    instructions.push(Instruction::JumpIf { target: fits_ok });
+    emit_panic(0x32, instructions);
+    instructions.push(Instruction::Label(fits_ok));
 }
 
 /// A storage `bytes` element target prepared for a read-modify-write: the
