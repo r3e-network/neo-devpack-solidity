@@ -277,23 +277,28 @@ fn apply_abi_decode_enum_spec(
     };
     match spec.array_depth {
         0 => emit_abi_decode_enum_guard(spec.variants, ctx, instructions),
-        1 => emit_abi_decode_enum_array_guard(spec.variants, ctx, instructions),
-        _ => {}
+        depth => emit_abi_decode_enum_array_guard_depth(spec.variants, depth, ctx, instructions),
     }
 }
 
-/// Validate every element of a one-dimensional enum array on the stack top
-/// (`arr[i] < variants`). On an out-of-range element reverts with EMPTY
-/// returndata like solc; on success leaves the array on the stack.
-pub(crate) fn emit_abi_decode_enum_array_guard(
+/// Validate every leaf element of an enum array with `depth` nested array
+/// dimensions on the stack top (`leaf < variants`). On an out-of-range leaf
+/// reverts with EMPTY returndata like solc; on success leaves the array on
+/// the stack. Each nesting level emits its own loop over the runtime array
+/// length.
+pub(crate) fn emit_abi_decode_enum_array_guard_depth(
     variants: usize,
+    depth: usize,
     ctx: &mut LoweringContext,
     instructions: &mut Vec<Instruction>,
 ) {
+    if depth == 0 {
+        emit_abi_decode_enum_guard(variants, ctx, instructions);
+        return;
+    }
     let arr_local = ctx.allocate_local("__abi_enum_arr".to_string(), None);
     let idx_local = ctx.allocate_local("__abi_enum_idx".to_string(), None);
     let loop_start = ctx.next_label();
-    let valid = ctx.next_label();
     let done = ctx.next_label();
     instructions.push(Instruction::StoreLocal(arr_local));
     instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
@@ -308,18 +313,27 @@ pub(crate) fn emit_abi_decode_enum_array_guard(
     instructions.push(Instruction::BinaryOp(BinaryOperator::Lt));
     instructions.push(Instruction::JumpIf { target: done });
 
-    // value = arr[idx]; invalid (>= variants) reverts bare.
+    // value = arr[idx]
     instructions.push(Instruction::LoadLocal(arr_local));
     instructions.push(Instruction::LoadLocal(idx_local));
     instructions.push(Instruction::ArrayGet);
-    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
-        BigInt::from(variants as u64),
-    )));
-    instructions.push(Instruction::BinaryOp(BinaryOperator::Ge));
-    instructions.push(Instruction::JumpIf { target: valid });
-    instructions.push(Instruction::PushLiteral(LiteralValue::Null));
-    instructions.push(Instruction::Throw);
-    instructions.push(Instruction::Label(valid));
+    if depth == 1 {
+        // Scalar leaf: invalid (`>= variants`) reverts bare.
+        let valid = ctx.next_label();
+        instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+            BigInt::from(variants as u64),
+        )));
+        instructions.push(Instruction::BinaryOp(BinaryOperator::Ge));
+        instructions.push(Instruction::JumpIf { target: valid });
+        instructions.push(Instruction::PushLiteral(LiteralValue::Null));
+        instructions.push(Instruction::Throw);
+        instructions.push(Instruction::Label(valid));
+    } else {
+        // Nested array element: validate recursively, then discard the
+        // preserved inner-array value.
+        emit_abi_decode_enum_array_guard_depth(variants, depth - 1, ctx, instructions);
+        instructions.push(Instruction::Drop(ValueType::Any));
+    }
 
     // idx += 1
     instructions.push(Instruction::LoadLocal(idx_local));
@@ -344,8 +358,7 @@ pub(crate) fn emit_abi_decode_struct_enum_guard(
 ) {
     match spec.array_depth {
         0 => emit_abi_decode_enum_guard(spec.variants, ctx, instructions),
-        1 => emit_abi_decode_enum_array_guard(spec.variants, ctx, instructions),
-        _ => {}
+        depth => emit_abi_decode_enum_array_guard_depth(spec.variants, depth, ctx, instructions),
     }
 }
 

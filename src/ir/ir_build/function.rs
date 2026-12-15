@@ -268,14 +268,16 @@ impl Function {
                 else {
                     continue;
                 };
-                if depth > 1 {
-                    continue;
-                }
                 instructions.push(Instruction::LoadParameter(param_index));
                 if depth == 0 {
                     emit_abi_decode_enum_guard(variants, &mut ctx, &mut instructions);
                 } else {
-                    emit_abi_decode_enum_array_guard(variants, &mut ctx, &mut instructions);
+                    emit_abi_decode_enum_array_guard_depth(
+                        variants,
+                        depth,
+                        &mut ctx,
+                        &mut instructions,
+                    );
                 }
                 instructions.push(Instruction::Drop(ValueType::Any));
             }

@@ -329,3 +329,52 @@ fn external_enum_parameters_validate_range() {
         );
     }
 }
+
+#[test]
+fn enum_decode_validates_nested_enum_arrays() {
+    let src = source(
+        r#"function nestedDynOk() external pure returns (uint256) {
+                uint256[][] memory raw = new uint256[][](2);
+                raw[0] = new uint256[](1); raw[0][0] = 1;
+                raw[1] = new uint256[](2); raw[1][0] = 2; raw[1][1] = 0;
+                E[][] memory es = abi.decode(abi.encode(raw), (E[][]));
+                return uint256(es[1][0]);
+            }
+            function nestedDynBad() external pure returns (uint256) {
+                uint256[][] memory raw = new uint256[][](2);
+                raw[0] = new uint256[](1); raw[0][0] = 1;
+                raw[1] = new uint256[](2); raw[1][0] = 2; raw[1][1] = 5;
+                E[][] memory es = abi.decode(abi.encode(raw), (E[][]));
+                return uint256(es[1][1]);
+            }
+            function nestedFixOk() external pure returns (uint256) {
+                uint256[2][2] memory raw; raw[0][0]=1; raw[0][1]=2; raw[1][0]=1; raw[1][1]=2;
+                E[2][2] memory es = abi.decode(abi.encode(raw), (E[2][2]));
+                return uint256(es[1][1]);
+            }
+            function nestedFixBad() external pure returns (uint256) {
+                uint256[2][2] memory raw; raw[0][0]=1; raw[0][1]=2; raw[1][0]=1; raw[1][1]=5;
+                E[2][2] memory es = abi.decode(abi.encode(raw), (E[2][2]));
+                return uint256(es[1][1]);
+            }"#,
+    );
+    for method in ["nestedDynOk", "nestedFixOk"] {
+        let out = call(&src, method);
+        assert!(out.success, "{method}: valid nested enum array must decode");
+        let mut le = out.return_data.clone();
+        le.resize(32, 0);
+        assert_eq!(
+            num_bigint::BigInt::from_bytes_le(num_bigint::Sign::Plus, &le),
+            num_bigint::BigInt::from(2)
+        );
+    }
+    for method in ["nestedDynBad", "nestedFixBad"] {
+        let out = call(&src, method);
+        assert!(!out.success, "{method}: invalid nested enum array must revert");
+        assert!(
+            out.return_data.is_empty(),
+            "{method}: must revert empty, got {}",
+            hex::encode(&out.return_data)
+        );
+    }
+}
