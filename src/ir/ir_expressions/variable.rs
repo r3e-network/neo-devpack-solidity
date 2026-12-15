@@ -153,9 +153,10 @@ pub(crate) fn lower_state_value(
         return lowered;
     }
 
-    // Struct-typed state variables are stored field-by-field in derived slots. Loading the
-    // base slot does not materialize the struct value, so build it by reading each field.
-    if let Some(vt @ ValueType::Struct { .. }) = state_type {
+    // Aggregate state variables (structs and arrays) are stored field/element
+    // by field in derived slots. Loading the base slot does not materialize
+    // the aggregate value, so build it through the storage value loader.
+    if let Some(vt @ (ValueType::Struct { .. } | ValueType::Array(_))) = state_type {
         let reference = StorageReference {
             transparent: false,
             state_index,
@@ -166,7 +167,7 @@ pub(crate) fn lower_state_value(
             trailing_key_expressions: Vec::new(),
             trailing_key_types: Vec::new(),
         };
-        return emit_storage_load(&reference, ctx, instructions);
+        return emit_storage_value_load(&reference, ctx, instructions);
     }
 
     instructions.push(Instruction::LoadState(state_index));

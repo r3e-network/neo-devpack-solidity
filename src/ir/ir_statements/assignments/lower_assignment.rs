@@ -496,6 +496,12 @@ pub(crate) fn lower_assignment(
                 }
                 Ok(None) => {
                     let dst_type = ctx.local_type(index).cloned();
+                    if matches!(dst_type, Some(ValueType::Array(_)))
+                        && try_copy_storage_array(rhs, index, ctx, instructions)
+                    {
+                        ctx.clear_call_data_local(index);
+                        return;
+                    }
                     let decoded = match dst_type.as_ref() {
                         Some(ty) => try_lower_abi_array_assign(index, rhs, ty, ctx, instructions),
                         None => false,

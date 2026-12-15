@@ -130,6 +130,267 @@ pub(crate) fn resolve_storage_reference(
     }
 }
 
+fn storage_value_array_leaf(mut ty: &ValueType) -> ValueType {
+    while let ValueType::Array(inner) = ty {
+        ty = inner.as_ref();
+    }
+    ty.clone()
+}
+
+fn append_storage_index_key(
+    reference: &mut StorageReference,
+    expr: Expression,
+    uint256: &ValueType,
+) {
+    if reference.field_path.is_empty() {
+        reference.key_expressions.push(expr);
+        reference.key_types.push(uint256.clone());
+    } else {
+        reference.trailing_key_expressions.push(expr);
+        reference.trailing_key_types.push(uint256.clone());
+    }
+}
+
+/// Materialize a storage aggregate (struct or array) as an in-memory NeoVM
+/// value. Unlike scalar storage reads, aggregates cannot be fetched from a
+/// single slot: struct fields live at `keccak256(field_key || slot)`, array
+/// elements at `keccak256(index || slot)`, and fixed-size arrays have no length
+/// slot (their bound comes from declaration metadata). This builder walks the
+/// declared shape and reads every leaf through the same scalar paths normal
+/// member/subscript reads use.
+pub(crate) fn emit_storage_value_load(
+    reference: &StorageReference,
+    ctx: &mut LoweringContext,
+    instructions: &mut Vec<Instruction>,
+) -> bool {
+    let mut base = reference.clone();
+    if !capture_storage_keys(&mut base, ctx, instructions) {
+        return false;
+    }
+    emit_storage_value_load_captured(&base, ctx, instructions)
+}
+
+fn emit_storage_value_load_captured(
+    reference: &StorageReference,
+    ctx: &mut LoweringContext,
+    instructions: &mut Vec<Instruction>,
+) -> bool {
+    match &reference.value_type {
+        ValueType::Struct { fields, .. } => {
+            let fields = fields.clone();
+            let tmp_id = ctx.next_label();
+            let struct_local = ctx.allocate_local(
+                format!("__storage_struct_{tmp_id}"),
+                Some(reference.value_type.clone()),
+            );
+            instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+                BigInt::from(fields.len() as u64),
+            )));
+            instructions.push(Instruction::NewArray {
+                element_type: ValueType::Any,
+            });
+            instructions.push(Instruction::StoreLocal(struct_local));
+            for (index, field) in fields.iter().enumerate() {
+                instructions.push(Instruction::LoadLocal(struct_local));
+                instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+                    BigInt::from(index as u64),
+                )));
+                if matches!(field.ty, ValueType::Mapping { .. }) {
+                    // Mapping members have no loadable aggregate value.
+                    instructions.push(Instruction::PushLiteral(LiteralValue::Null));
+                    instructions.push(Instruction::ArraySet);
+                    continue;
+                }
+                let mut child = reference.clone();
+                child.select_field(field.key, field.ty.clone());
+                if !emit_storage_value_load_captured(&child, ctx, instructions) {
+                    return false;
+                }
+                instructions.push(Instruction::ArraySet);
+            }
+            instructions.push(Instruction::LoadLocal(struct_local));
+            true
+        }
+        ValueType::Array(_) => {
+            if let Some(dims) = crate::ir::storage_reference_fixed_array_dims(reference, ctx) {
+                if !dims.is_empty() {
+                    let leaf = storage_value_array_leaf(&reference.value_type);
+                    return emit_storage_fixed_array_value_load(
+                        reference,
+                        &dims,
+                        &leaf,
+                        ctx,
+                        instructions,
+                    );
+                }
+            }
+            emit_storage_dynamic_array_value_load(reference, ctx, instructions)
+        }
+        _ => emit_storage_load(reference, ctx, instructions),
+    }
+}
+
+fn emit_storage_fixed_array_value_load(
+    base: &StorageReference,
+    dims: &[usize],
+    leaf: &ValueType,
+    ctx: &mut LoweringContext,
+    instructions: &mut Vec<Instruction>,
+) -> bool {
+    let total = dims
+        .iter()
+        .try_fold(1usize, |acc, dim| acc.checked_mul(*dim));
+    if !matches!(total, Some(1..=MAX_FIXED_ARRAY_LEAVES)) {
+        return false;
+    }
+    let tmp_id = ctx.next_label();
+    let uint256 = ValueType::Integer {
+        signed: false,
+        bits: 256,
+    };
+    let arr_local = ctx.allocate_local(format!("__storage_fixed_arr_{tmp_id}"), None);
+    let element_type = if dims.len() > 1 {
+        ValueType::Array(Box::new(leaf.clone()))
+    } else {
+        leaf.clone()
+    };
+    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+        BigInt::from(dims[0] as u64),
+    )));
+    instructions.push(Instruction::NewArray {
+        element_type,
+    });
+    instructions.push(Instruction::StoreLocal(arr_local));
+
+    let idx_name = format!("__storage_fixed_idx_{tmp_id}");
+    let idx_local = ctx.allocate_local(idx_name.clone(), Some(uint256.clone()));
+    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+        BigInt::zero(),
+    )));
+    instructions.push(Instruction::StoreLocal(idx_local));
+    let cond_label = ctx.next_label();
+    let end_label = ctx.next_label();
+    instructions.push(Instruction::Label(cond_label));
+    instructions.push(Instruction::LoadLocal(idx_local));
+    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+        BigInt::from(dims[0] as u64),
+    )));
+    instructions.push(Instruction::BinaryOp(BinaryOperator::Lt));
+    instructions.push(Instruction::JumpIf { target: end_label });
+
+    instructions.push(Instruction::LoadLocal(arr_local));
+    instructions.push(Instruction::LoadLocal(idx_local));
+    let mut child = base.clone();
+    let idx_expr = Expression::Variable(Identifier {
+        loc: solang_parser::pt::Loc::Implicit,
+        name: idx_name,
+    });
+    append_storage_index_key(&mut child, idx_expr, &uint256);
+    if dims.len() == 1 {
+        child.value_type = leaf.clone();
+        if !emit_storage_value_load_captured(&child, ctx, instructions) {
+            return false;
+        }
+    } else {
+        child.value_type = ValueType::Array(Box::new(leaf.clone()));
+        if !emit_storage_fixed_array_value_load(&child, &dims[1..], leaf, ctx, instructions) {
+            return false;
+        }
+    }
+    instructions.push(Instruction::ArraySet);
+
+    instructions.push(Instruction::LoadLocal(idx_local));
+    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+        BigInt::one(),
+    )));
+    instructions.push(Instruction::BinaryOp(BinaryOperator::Add));
+    instructions.push(Instruction::StoreLocal(idx_local));
+    instructions.push(Instruction::Jump { target: cond_label });
+    instructions.push(Instruction::Label(end_label));
+    instructions.push(Instruction::LoadLocal(arr_local));
+    true
+}
+
+fn emit_storage_dynamic_array_value_load(
+    reference: &StorageReference,
+    ctx: &mut LoweringContext,
+    instructions: &mut Vec<Instruction>,
+) -> bool {
+    let ValueType::Array(element) = &reference.value_type else {
+        return false;
+    };
+    let element_type = (**element).clone();
+    let tmp_id = ctx.next_label();
+    let uint256 = ValueType::Integer {
+        signed: false,
+        bits: 256,
+    };
+
+    let len_local = ctx.allocate_local(format!("__storage_dyn_len_{tmp_id}"), Some(uint256.clone()));
+    if reference.key_expressions.is_empty()
+        && reference.field_path.is_empty()
+        && reference.trailing_key_expressions.is_empty()
+    {
+        instructions.push(Instruction::LoadState(reference.state_index));
+    } else {
+        let mut len_reference = reference.clone();
+        len_reference.value_type = uint256.clone();
+        if let Some(last) = len_reference.field_path.last_mut() {
+            last.ty = uint256.clone();
+        }
+        if !emit_storage_load(&len_reference, ctx, instructions) {
+            return false;
+        }
+    }
+    instructions.push(Instruction::StoreLocal(len_local));
+
+    let arr_local = ctx.allocate_local(format!("__storage_dyn_arr_{tmp_id}"), None);
+    instructions.push(Instruction::LoadLocal(len_local));
+    instructions.push(Instruction::NewArray {
+        element_type: element_type.clone(),
+    });
+    instructions.push(Instruction::StoreLocal(arr_local));
+
+    let idx_name = format!("__storage_dyn_idx_{tmp_id}");
+    let idx_local = ctx.allocate_local(idx_name.clone(), Some(uint256.clone()));
+    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+        BigInt::zero(),
+    )));
+    instructions.push(Instruction::StoreLocal(idx_local));
+    let cond_label = ctx.next_label();
+    let end_label = ctx.next_label();
+    instructions.push(Instruction::Label(cond_label));
+    instructions.push(Instruction::LoadLocal(idx_local));
+    instructions.push(Instruction::LoadLocal(len_local));
+    instructions.push(Instruction::BinaryOp(BinaryOperator::Lt));
+    instructions.push(Instruction::JumpIf { target: end_label });
+
+    instructions.push(Instruction::LoadLocal(arr_local));
+    instructions.push(Instruction::LoadLocal(idx_local));
+    let mut child = reference.clone();
+    child.value_type = element_type.clone();
+    let idx_expr = Expression::Variable(Identifier {
+        loc: solang_parser::pt::Loc::Implicit,
+        name: idx_name,
+    });
+    append_storage_index_key(&mut child, idx_expr, &uint256);
+    if !emit_storage_value_load_captured(&child, ctx, instructions) {
+        return false;
+    }
+    instructions.push(Instruction::ArraySet);
+
+    instructions.push(Instruction::LoadLocal(idx_local));
+    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+        BigInt::one(),
+    )));
+    instructions.push(Instruction::BinaryOp(BinaryOperator::Add));
+    instructions.push(Instruction::StoreLocal(idx_local));
+    instructions.push(Instruction::Jump { target: cond_label });
+    instructions.push(Instruction::Label(end_label));
+    instructions.push(Instruction::LoadLocal(arr_local));
+    true
+}
+
 pub(crate) fn emit_storage_load(
     reference: &StorageReference,
     ctx: &mut LoweringContext,
@@ -159,6 +420,13 @@ pub(crate) fn emit_storage_load(
         instructions.push(Instruction::LoadLocal(slot));
         return true;
     }
+    // Aggregates are materialized field/element by element: storage keeps them
+    // in derived slots (no single blob), and fixed-size arrays have no length
+    // slot at all. `emit_storage_load` below only reads one scalar slot.
+    if matches!(reference.value_type, ValueType::Struct { .. }) {
+        return emit_storage_value_load(reference, ctx, instructions);
+    }
+
     if reference.key_types.is_empty()
         && reference.field_path.is_empty()
         && matches!(

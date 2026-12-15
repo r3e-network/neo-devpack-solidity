@@ -123,3 +123,96 @@ contract C {
 }"#;
     assert_eq!(run_u256(src, "test"), expect(695));
 }
+
+#[test]
+fn delete_fixed_storage_arrays_clears_leaf_slots_in_every_shape() {
+    let src = r#"// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+contract C {
+    struct S { uint256[2] b; uint256 x; }
+    S s;
+    uint256[2][3] nested;
+    mapping(uint256 => uint256[2]) m;
+
+    function structField() external returns (uint256) {
+        s.b[0] = 7; s.b[1] = 8; s.x = 5;
+        delete s.b;
+        return s.b[0] * 10000 + s.b[1] * 100 + s.x;
+    }
+    function nestedRow() external returns (uint256) {
+        nested[0][0] = 1; nested[0][1] = 2;
+        nested[1][0] = 3; nested[1][1] = 4;
+        nested[2][0] = 5; nested[2][1] = 6;
+        delete nested[0];
+        return nested[0][0] + nested[0][1] * 10
+            + nested[1][0] * 100 + nested[1][1] * 1000
+            + nested[2][0] * 10000 + nested[2][1] * 100000;
+    }
+    function nestedWhole() external returns (uint256) {
+        nested[0][0] = 1; nested[0][1] = 2;
+        nested[1][0] = 3; nested[1][1] = 4;
+        nested[2][0] = 5; nested[2][1] = 6;
+        delete nested;
+        return nested[0][0] + nested[1][1] + nested[2][0] + nested[2][1];
+    }
+    function mappingValue() external returns (uint256) {
+        m[1][0] = 7; m[1][1] = 8;
+        delete m[1];
+        return m[1].length * 100 + m[1][0] * 10 + m[1][1];
+    }
+}"#;
+    assert_eq!(run_u256(src, "structField"), expect(5));
+    // Row 0 cleared, rows 1 and 2 intact.
+    assert_eq!(run_u256(src, "nestedRow"), expect(654300));
+    assert_eq!(run_u256(src, "nestedWhole"), expect(0));
+    assert_eq!(run_u256(src, "mappingValue"), expect(200));
+}
+
+#[test]
+fn storage_aggregates_materialize_with_declared_fixed_bounds() {
+    let src = r#"// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+contract C {
+    struct S { uint256 x; uint256[2] b; uint256[] d; }
+    S s;
+    S[2] sarr;
+    uint256[2][2] nested;
+    uint256[][] dynNested;
+
+    function fixedNestedCopy() external returns (uint256) {
+        nested[0][0] = 1; nested[0][1] = 2;
+        nested[1][0] = 3; nested[1][1] = 4;
+        uint256[2][2] memory m;
+        m = nested;
+        return m[0][1] * 100 + m[1][0];
+    }
+    function structCopy() external returns (uint256) {
+        s.x = 5; s.b[0] = 7; s.b[1] = 8; s.d.push(9);
+        S memory m = s;
+        return m.x * 10000 + m.b[0] * 1000 + m.b[1] * 100
+            + m.d.length * 10 + m.d[0];
+    }
+    function fixedStructArrayCopy() external returns (uint256) {
+        sarr[0].x = 7; sarr[1].b[1] = 6;
+        S[2] memory m = sarr;
+        return m[0].x * 100 + m[1].b[1];
+    }
+    function nestedDynamicCopy() external returns (uint256) {
+        dynNested.push(); dynNested.push();
+        dynNested[0].push(7); dynNested[0].push(8); dynNested[1].push(9);
+        uint256[][] memory m = dynNested;
+        return m.length * 100 + m[0].length * 10 + m[1][0];
+    }
+    function storageToStorage() external returns (uint256) {
+        s.x = 5; s.b[0] = 7; s.b[1] = 8; s.d.push(9);
+        S storage dst = s;
+        S memory viaAlias = dst;
+        return viaAlias.x * 100 + viaAlias.b[1];
+    }
+}"#;
+    assert_eq!(run_u256(src, "fixedNestedCopy"), expect(203));
+    assert_eq!(run_u256(src, "structCopy"), expect(57819));
+    assert_eq!(run_u256(src, "fixedStructArrayCopy"), expect(706));
+    assert_eq!(run_u256(src, "nestedDynamicCopy"), expect(229));
+    assert_eq!(run_u256(src, "storageToStorage"), expect(508));
+}

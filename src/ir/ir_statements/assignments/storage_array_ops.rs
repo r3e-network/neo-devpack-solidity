@@ -186,98 +186,17 @@ pub(crate) fn try_copy_storage_array(
     let Some(mut reference) = resolve_storage_reference(expr, ctx) else {
         return false;
     };
-    let ValueType::Array(element) = &reference.value_type else {
+    if !matches!(reference.value_type, ValueType::Array(_)) {
         return false;
-    };
-    let element_type = (**element).clone();
+    }
     if !capture_storage_keys(&mut reference, ctx, instructions) {
         return true;
     }
-    let state_index = reference.state_index;
-    let uint256 = ValueType::Integer {
-        signed: false,
-        bits: 256,
-    };
-    // len = length scalar in the state slot.
-    let len_local = ctx.allocate_local("__arr_copy_len".to_string(), Some(uint256.clone()));
-    if reference.key_types.is_empty() && reference.field_path.is_empty() {
-        instructions.push(Instruction::LoadState(state_index));
-    } else if !emit_storage_load(&reference, ctx, instructions) {
-        ctx.record_error("cannot read storage array length");
+    if !crate::ir::emit_storage_value_load(&reference, ctx, instructions) {
+        ctx.record_error("cannot read storage array value");
         return true;
     }
-    instructions.push(Instruction::StoreLocal(len_local));
-
-    // dst = new array[len] (zero-initialized; overwritten below).
-    instructions.push(Instruction::LoadLocal(len_local));
-    instructions.push(Instruction::NewArray {
-        element_type: element_type.clone(),
-    });
     instructions.push(Instruction::StoreLocal(dst_slot));
-
-    // for (i = 0; i < len; i++) { dst[i] = storage[i] }
-    let cond_label = ctx.next_label();
-    let end_label = ctx.next_label();
-    let idx_local = ctx.allocate_local("__arr_copy_idx".to_string(), Some(uint256.clone()));
-    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
-        BigInt::zero(),
-    )));
-    instructions.push(Instruction::StoreLocal(idx_local));
-
-    instructions.push(Instruction::Label(cond_label));
-    instructions.push(Instruction::LoadLocal(idx_local));
-    instructions.push(Instruction::LoadLocal(len_local));
-    instructions.push(Instruction::BinaryOp(BinaryOperator::Lt));
-    // IR JumpIf branches when the condition is FALSE → exit once idx >= len.
-    instructions.push(Instruction::JumpIf { target: end_label });
-
-    // dst[idx] = storage[idx]  (SETITEM pops value, index, array).
-    instructions.push(Instruction::LoadLocal(dst_slot));
-    instructions.push(Instruction::LoadLocal(idx_local));
-    instructions.push(Instruction::LoadLocal(idx_local));
-    for key in reference
-        .trailing_key_expressions
-        .iter()
-        .rev()
-        .chain(reference.key_expressions.iter().rev())
-    {
-        load_expression(key, ctx, instructions);
-    }
-    if !reference.trailing_key_expressions.is_empty() {
-        let mut trailing_key_types = reference.trailing_key_types.clone();
-        trailing_key_types.push(uint256);
-        instructions.push(Instruction::LoadStructFieldMappingElement {
-            state_index,
-            key_types: reference.key_types.clone(),
-            field_keys: reference.field_keys(),
-            trailing_key_types,
-            value_type: element_type,
-        });
-    } else if !reference.field_path.is_empty() || matches!(element_type, ValueType::Struct { .. }) {
-        instructions.push(Instruction::LoadStructArrayElement {
-            state_index,
-            key_types: reference.key_types.clone(),
-            field_keys: reference.field_keys(),
-            element_type,
-        });
-    } else {
-        reference.key_types.push(uint256);
-        instructions.push(Instruction::LoadMappingElement {
-            state_index,
-            key_types: reference.key_types,
-        });
-    }
-    instructions.push(Instruction::ArraySet);
-
-    // idx += 1
-    instructions.push(Instruction::LoadLocal(idx_local));
-    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
-        BigInt::one(),
-    )));
-    instructions.push(Instruction::BinaryOp(BinaryOperator::Add));
-    instructions.push(Instruction::StoreLocal(idx_local));
-    instructions.push(Instruction::Jump { target: cond_label });
-    instructions.push(Instruction::Label(end_label));
     true
 }
 

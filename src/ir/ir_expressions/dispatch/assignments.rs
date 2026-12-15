@@ -150,15 +150,24 @@ pub(crate) fn lower_delete(
         // fixed-size `T[N]` arrays the bounds guard uses the compile-time
         // constant N (never the base slot), so without the element-clearing
         // loop every `arr[i]` read returns the pre-delete value.
-        if matches!(reference.value_type, ValueType::Array(_))
-            && reference.field_path.is_empty()
-            && reference.trailing_key_expressions.is_empty()
-            && lower_delete_storage_array(&reference, ctx, instructions)
-        {
-            instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
-                BigInt::zero(),
-            )));
-            return true;
+        if matches!(reference.value_type, ValueType::Array(_)) {
+            if let Some(dims) = storage_reference_fixed_array_dims(&reference, ctx) {
+                if lower_delete_storage_fixed_array(&reference, &dims, ctx, instructions) {
+                    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+                        BigInt::zero(),
+                    )));
+                    return true;
+                }
+            }
+            if reference.field_path.is_empty()
+                && reference.trailing_key_expressions.is_empty()
+                && lower_delete_storage_array(&reference, ctx, instructions)
+            {
+                instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+                    BigInt::zero(),
+                )));
+                return true;
+            }
         }
 
         push_default_for_storage_value_type(&reference.value_type, ctx, instructions);
@@ -377,6 +386,273 @@ fn remaining_fixed_array_dims(
     } else {
         None
     }
+}
+
+/// Declared fixed-array dimensions (outermost first) of the array value a
+/// resolved storage reference currently denotes. `ValueType::Array` collapses
+/// `T[N]` and `T[]`, so the bounds come from declaration metadata:
+///   * field-path references read the owning struct's field metadata (minus
+///     any trailing subscripts into the field's own array layers);
+///   * root/mapping references walk the declared state type string together
+///     with the consumed key chain, peeling mappings and array layers until
+///     the remaining type string is a fixed-size array type.
+/// Returns `None` for dynamic arrays and shapes whose declaration metadata is
+/// not available (callers keep the legacy path).
+pub(crate) fn storage_reference_fixed_array_dims(
+    reference: &StorageReference,
+    ctx: &LoweringContext,
+) -> Option<Vec<usize>> {
+    if !matches!(reference.value_type, ValueType::Array(_)) {
+        return None;
+    }
+    if !reference.field_path.is_empty() {
+        let mut current = ctx.state_type(reference.state_index)?.clone();
+        let mut consumed_keys = 0usize;
+        let mut last_field_dims = None;
+        for field in &reference.field_path {
+            if field.key.after_keys > reference.key_expressions.len() {
+                return None;
+            }
+            while consumed_keys < field.key.after_keys {
+                current = match current {
+                    ValueType::Mapping { value, .. } => *value,
+                    ValueType::Array(element) => *element,
+                    _ => return None,
+                };
+                consumed_keys += 1;
+            }
+            let ValueType::Struct { name, fields } = &current else {
+                return None;
+            };
+            let struct_field = fields
+                .iter()
+                .find(|candidate| candidate.key == field.key.key)?;
+            last_field_dims = ctx.struct_field_fixed_dims(name, &struct_field.name);
+            current = struct_field.ty.clone();
+        }
+        while consumed_keys < reference.key_expressions.len() {
+            current = match current {
+                ValueType::Mapping { value, .. } => *value,
+                ValueType::Array(element) => *element,
+                _ => return None,
+            };
+            consumed_keys += 1;
+        }
+        let dims = last_field_dims?;
+        let trailing = reference.trailing_key_expressions.len();
+        if trailing == 0 {
+            return Some(dims);
+        }
+        if trailing >= dims.len() || !matches!(current, ValueType::Array(_)) {
+            return None;
+        }
+        return Some(dims[trailing..].to_vec());
+    }
+
+    let mut current = ctx.state_type(reference.state_index)?.clone();
+    let mut type_str = ctx.state_metadata(reference.state_index)?.ty.trim().to_string();
+    for _ in 0..reference.key_expressions.len() {
+        match current {
+            ValueType::Mapping { value, .. } => {
+                type_str = mapping_value_type_str(&type_str)?;
+                current = *value;
+            }
+            ValueType::Array(element) => {
+                type_str = strip_outer_array_type_layer(&type_str)?;
+                current = *element;
+            }
+            _ => return None,
+        }
+    }
+    if !matches!(current, ValueType::Array(_)) {
+        return None;
+    }
+    let (dims, _) = parse_fixed_array_dim_string_with_leaf(&type_str)?;
+    Some(dims)
+}
+
+fn strip_outer_array_type_layer(ty: &str) -> Option<String> {
+    let trimmed = ty.trim_end();
+    if !trimmed.ends_with(']') {
+        return None;
+    }
+    let open = trimmed.rfind('[')?;
+    Some(trimmed[..open].trim_end().to_string())
+}
+
+/// Evaluate a reference's subscript expressions once into locals and replace
+/// them with variable loads, so a per-element clear loop reuses the values
+/// without repeating side effects.
+fn capture_delete_key_locals(
+    expressions: &mut Vec<Expression>,
+    types: &[ValueType],
+    ctx: &mut LoweringContext,
+    instructions: &mut Vec<Instruction>,
+) -> bool {
+    let tmp_id = ctx.next_label();
+    for (index, expr) in expressions.iter_mut().enumerate() {
+        let key_ty = types.get(index).cloned();
+        let canonical = key_ty.as_ref().is_some_and(|ty| {
+            try_lower_bytesn_literal_canonical(expr, ty, ctx, instructions)
+        });
+        if !canonical && !lower_expression(expr, ctx, instructions) {
+            return false;
+        }
+        let name = format!("__delete_fixed_key_{tmp_id}_{index}");
+        let local = ctx.allocate_local(name.clone(), key_ty);
+        instructions.push(Instruction::StoreLocal(local));
+        *expr = Expression::Variable(Identifier {
+            loc: solang_parser::pt::Loc::Implicit,
+            name,
+        });
+    }
+    true
+}
+
+/// Clear every leaf cell of a fixed-size storage array denoted by
+/// `reference`. Storage fixed arrays keep elements at chained hashed slots
+/// `keccak256(serialize(index_i) || slot)` with no length slot, so each
+/// coordinate tuple is materialised as a concrete reference and stored with
+/// the same per-element path the normal write lowering produces (including
+/// struct-field and nested-array shapes).
+fn lower_delete_storage_fixed_array(
+    reference: &StorageReference,
+    dims: &[usize],
+    ctx: &mut LoweringContext,
+    instructions: &mut Vec<Instruction>,
+) -> bool {
+    if dims.is_empty() {
+        return false;
+    }
+    let total = dims
+        .iter()
+        .try_fold(1usize, |acc, dim| acc.checked_mul(*dim));
+    if !matches!(total, Some(1..=MAX_FIXED_ARRAY_LEAVES)) {
+        return false;
+    }
+    let leaf = strip_array_wrappers(&reference.value_type);
+    if matches!(leaf, ValueType::Mapping { .. } | ValueType::Any) {
+        return false;
+    }
+    let mut base = reference.clone();
+    if !capture_delete_key_locals(
+        &mut base.key_expressions,
+        &base.key_types,
+        ctx,
+        instructions,
+    ) {
+        return false;
+    }
+    if !capture_delete_key_locals(
+        &mut base.trailing_key_expressions,
+        &base.trailing_key_types,
+        ctx,
+        instructions,
+    ) {
+        return false;
+    }
+    let tmp_id = ctx.next_label();
+    let uint256 = ValueType::Integer {
+        signed: false,
+        bits: 256,
+    };
+    let mut coord_names = Vec::with_capacity(dims.len());
+    let mut coord_locals = Vec::with_capacity(dims.len());
+    for level in 0..dims.len() {
+        let name = format!("__delete_fixed_idx_{tmp_id}_{level}");
+        let local = ctx.allocate_local(name.clone(), Some(uint256.clone()));
+        coord_names.push(name);
+        coord_locals.push(local);
+    }
+    let field_path_empty = base.field_path.is_empty();
+    emit_delete_fixed_array_level(
+        &base,
+        dims,
+        0,
+        &coord_names,
+        &coord_locals,
+        field_path_empty,
+        &leaf,
+        &uint256,
+        ctx,
+        instructions,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_delete_fixed_array_level(
+    base: &StorageReference,
+    dims: &[usize],
+    level: usize,
+    coord_names: &[String],
+    coord_locals: &[usize],
+    field_path_empty: bool,
+    leaf: &ValueType,
+    uint256: &ValueType,
+    ctx: &mut LoweringContext,
+    instructions: &mut Vec<Instruction>,
+) -> bool {
+    if level == dims.len() {
+        let mut cell = base.clone();
+        cell.value_type = leaf.clone();
+        for name in coord_names {
+            let expr = Expression::Variable(Identifier {
+                loc: solang_parser::pt::Loc::Implicit,
+                name: name.clone(),
+            });
+            if field_path_empty {
+                cell.key_expressions.push(expr);
+                cell.key_types.push(uint256.clone());
+            } else {
+                cell.trailing_key_expressions.push(expr);
+                cell.trailing_key_types.push(uint256.clone());
+            }
+        }
+        push_default_for_storage_value_type(&cell.value_type, ctx, instructions);
+        if !emit_storage_store(&cell, ctx, instructions) {
+            instructions.push(Instruction::Drop(ValueType::Any));
+            return false;
+        }
+        return true;
+    }
+    let loop_label = ctx.next_label();
+    let end_label = ctx.next_label();
+    // Reset this level's counter on every entry so nested loops restart
+    // their inner coordinates for each outer step.
+    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+        BigInt::zero(),
+    )));
+    instructions.push(Instruction::StoreLocal(coord_locals[level]));
+    instructions.push(Instruction::Label(loop_label));
+    instructions.push(Instruction::LoadLocal(coord_locals[level]));
+    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+        BigInt::from(dims[level] as u64),
+    )));
+    instructions.push(Instruction::BinaryOp(BinaryOperator::Lt));
+    instructions.push(Instruction::JumpIf { target: end_label });
+    if !emit_delete_fixed_array_level(
+        base,
+        dims,
+        level + 1,
+        coord_names,
+        coord_locals,
+        field_path_empty,
+        leaf,
+        uint256,
+        ctx,
+        instructions,
+    ) {
+        return false;
+    }
+    instructions.push(Instruction::LoadLocal(coord_locals[level]));
+    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+        BigInt::one(),
+    )));
+    instructions.push(Instruction::BinaryOp(BinaryOperator::Add));
+    instructions.push(Instruction::StoreLocal(coord_locals[level]));
+    instructions.push(Instruction::Jump { target: loop_label });
+    instructions.push(Instruction::Label(end_label));
+    true
 }
 
 /// Lower `delete arr;` for a storage-backed array (top-level state variable
