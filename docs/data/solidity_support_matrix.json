@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "sourceDate": "2026-12-13",
+  "sourceDate": "2026-12-15",
   "compilerVersionSource": "Cargo.toml",
   "compilerRange": "0.5.x-0.8.x",
   "target": "NeoVM (Neo N3, node v3.11.2)",
@@ -2055,7 +2055,7 @@
       "sourceRefs": [
         "docs/SOLIDITY_SUPPORT_MATRIX.md"
       ],
-      "notes": "Default mode warns and emits a runtime trap. Strict mode rejects these calls. Neo N3 has no equivalent caller-storage execution context.",
+      "notes": "Self-targeting `address(this).delegatecall` lowers to same-frame internal dispatch; other targets warn and trap. Strict mode rejects these calls. Neo N3 has no equivalent caller-storage execution context.",
       "compileStatus": "warning",
       "runtimeStatus": "trap",
       "strictCompileStatus": "blocked"

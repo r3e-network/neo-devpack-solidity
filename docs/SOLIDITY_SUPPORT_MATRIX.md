@@ -1,10 +1,10 @@
 # Solidity Support Matrix
 
-> **Compiler**: neo-devpack-solidity v0.34.0
+> **Compiler**: neo-devpack-solidity v0.35.0
 > **Parser**: foundry-solang-parser 0.3.9
 > **Target**: NeoVM (Neo N3, node v3.11.2)
 > **Solidity versions**: 0.5.x–0.8.x accepted (0.8.19–0.8.38 primary/best-supported)
-> **Release update**: 2026-12-13
+> **Release update**: 2026-12-15
 
 Legend:
 
@@ -210,7 +210,7 @@ see `docs/internals/parity-and-limitations.md`.
 | `selfdestruct(addr)`                    | ✅     | Auto-mapped to `ContractManagement.destroy()` with warning                                                                          |
 | `address.call(...)`                     | ✅     | Maps to `System.Contract.Call`. `scripts/check_low_level_call.py` verifies the `(bool, bytes)` wrapping and the returndata bytes against solc 0.8.30 on Neo Express across 14 probes: scalar / `bytes` / `string` / array / struct / multi-value returns, a void callee, and revert-with-reason vs bare revert. |
 | `address.staticcall(...)`               | ✅     | Maps to `System.Contract.Call` (read-only flag). Same 14-probe solc comparison as `address.call`, including the reverting-callee paths. |
-| `address.delegatecall(...)` / `callcode(...)` | 🚫     | Default mode warns and emits a runtime trap. Strict mode rejects these calls. Neo N3 has no equivalent caller-storage execution context. |
+| `address.delegatecall(...)` / `callcode(...)` | 🚫     | Self-targeting `address(this).delegatecall` lowers to same-frame internal dispatch; other targets warn and trap. Strict mode rejects these calls. Neo N3 has no equivalent caller-storage execution context. |
 | `address.transfer(amount)`              | ✅     | Auto-mapped to `GAS.transfer(from,to,amount,data)`; aborts on transfer fail                                                         |
 | `address.send(amount)`                  | ✅     | Auto-mapped to `GAS.transfer(from,to,amount,data)`; returns bool                                                                    |
 | `address.balance`                       | ✅     | Auto-mapped to `GAS.balanceOf(address)`                                                                                             |

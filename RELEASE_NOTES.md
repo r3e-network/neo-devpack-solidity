@@ -1,3 +1,40 @@
+# Neo DevPack for Solidity v0.35.0
+
+2026-12-15
+
+This release extends the compiler's EVM-compatibility surface and fixes ABI, storage, bytes and enum edge cases. The self-delegating batch path covers OpenZeppelin `Multicall` and Uniswap `Multicall_v4`; a reverting sub-call does not roll back writes already made in the frame.
+
+### New in this release
+
+- Lower a self-delegating `delegatecall` / `callcode` to same-frame internal dispatch when the target is this contract. `msg.sender` and storage stay pinned to this contract, a Solidity `revert` becomes `(false, revertData)`, and unknown selectors fail closed. `T[]` parameters decode in that dispatch, including the `bytes[]` batch entry points.
+- Lower opaque Yul `call` / `staticcall` payloads built from Solidity parameters **and locals**, so the Chainlink `_callWithExactGas` and OpenZeppelin `ERC2771Forwarder._execute` shapes compile instead of degrading to a no-op. Only ABI frames this contract constructs are dispatchable; nonzero value, undeclared or unreferenced selectors, truncated frames and over-wide addresses fail closed.
+- Improve the skipped-assembly warning to name the first rejected construct and mentioned call builtins. `scripts/classify_skipped_assembly.py` reports that the 30 remaining pinned blocks are either constructs with no Neo N3 counterpart (22) or payloads the contract never encodes (8).
+- Encode and decode fixed-size arrays with dynamic elements (`bytes[2]`, `string[2]`, nested fixed arrays, tuple members and struct fields) using the canonical layout. Declared bounds are recovered from parameters, struct fields, state variables, mapping values, indexed expressions and call results.
+- Validate enum and enum-array values in `abi.decode` and external entry points, add `type(E).min` / `type(E).max`, compute EIP-165 `type(I).interfaceId` from functions declared in the interface itself, and fix `address`/`bytes20` byte order and `bytesN` bitwise NOT width.
+- Support Solidity's mutable storage and memory `bytes` semantics: zero-argument `bytes.push()`, storage `bytes(string)`/`string(bytes)` references, in-place `bytes` element and aggregate writes, `bytes.push() = v` and compound forms, and allocation-bounds checks (`Panic(0x32)`) on memory array writes and calldata slices.
+
+### Compatibility and limits
+
+The v0.34.0 OpenZeppelin scan baseline (291/291 entries for 5.4.0 and 312/312 for 5.6.1 at `-O2`) and the [feature matrix](docs/SOLIDITY_SUPPORT_MATRIX.md) remain the reference. Compilation alone does not establish runtime equivalence; review the [README checklist](https://github.com/r3e-network/neo-devpack-solidity/blob/v0.35.0/README.md#compatibility-checklist) and [test instructions](https://github.com/r3e-network/neo-devpack-solidity/blob/v0.35.0/third_party/famous-contracts/README.md) before porting a contract.
+
+A reverting self-delegated sub-call does not roll back storage writes already performed in the frame. Both upstream batch implementations revert the whole batch on sub-call failure, so the difference is unobservable there; callers that rely on per-call rollback must compensate explicitly. The compiler warns at each such call site.
+
+### Downloads
+
+Check the files against `SHA256SUMS`. For Linux x64, download the binary and its checksum into the same directory.
+
+```sh
+sha256sum -c neo-solc-linux-x64.sha256
+chmod +x neo-solc-linux-x64
+./neo-solc-linux-x64 --version
+```
+
+For Windows x64, extract `neo-solc-windows-x64.zip` and keep `libunwind.dll` beside `neo-solc.exe`. Both binaries report `neo-solc 0.35.0`.
+
+The complete DevPack archive includes the Linux compiler. The examples archive includes five compiled examples with their manifests and warnings. The two compatibility reports list affected sources and functions.
+
+---
+
 # Neo DevPack for Solidity v0.34.0
 
 2026-12-13

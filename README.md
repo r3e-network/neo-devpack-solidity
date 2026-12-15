@@ -19,14 +19,14 @@
 - **Solidity → NeoVM**: Compile Solidity 0.5.x–0.8.x (0.8.x primary) to Neo N3 (`.nef` + `.manifest.json`).
 - **Primary Implementation**: Rust-based compiler (production-focused) with archived Go reference implementation.
 - **EVM semantics**: ABI-compatible selectors and metadata; NEP standard detection (NEP-11/17/24).
-- **Compatibility** — See the [v0.34.0 checklist](#compatibility-checklist) for new features, verified contracts and remaining work.
+- **Compatibility** — See the [v0.35.0 checklist](#compatibility-checklist) for new features, verified contracts and remaining work.
 - **Optimized output**: Multi-level optimizer, Neo-specific lowering, manifest generation.
 - **Tooling friendly**: CLI first, with active Hardhat/Foundry-adjacent workspace packages for compilation, deployment, scaffolding, and cross-package smoke coverage.
 - **Quality-focused**: Unit/integration/runtime tests, clear diagnostics.
 
 ## Compatibility checklist
 
-**[v0.34.0 downloads](https://github.com/r3e-network/neo-devpack-solidity/releases/tag/v0.34.0)** · [Release notes](RELEASE_NOTES.md) · [Feature matrix](docs/SOLIDITY_SUPPORT_MATRIX.md) · [Reproduce the tests](third_party/famous-contracts/README.md)
+**[v0.35.0 downloads](https://github.com/r3e-network/neo-devpack-solidity/releases/tag/v0.35.0)** · [Release notes](RELEASE_NOTES.md) · [Feature matrix](docs/SOLIDITY_SUPPORT_MATRIX.md) · [Reproduce the tests](third_party/famous-contracts/README.md)
 
 Checked items describe the implemented paths and their tested scope. Unchecked items are future work. A successful compilation can still include warnings about an unsupported branch. Review those warnings and run the contract on a disposable Neo N3 chain before deploying it.
 
@@ -45,8 +45,9 @@ Checked items describe the implemented paths and their tested scope. Unchecked i
 - [x] **Run Aave V3 lending paths.** [Pool and L2Pool](third_party/famous-contracts/README.md#aave-v3-market-replay) fit direct deployment with constructor data. Tests cover deposits, borrowing, one year of interest, rate switches, repayment and liquidation with local currencies and controlled prices.
 - [x] **Track source compatibility.** At `-O2`, the [OpenZeppelin scans](docs/solidity/openzeppelin-compatibility.md) pass 291/291 entries for 5.4.0 and 312/312 for 5.6.1. The separate pinned dependency scan passes 91/92 entries with and without CALLT. Windows and Linux produce matching scripts for all 91 in both modes.
 
-### New since v0.34.0
+### New in v0.35.0
 
+- [x] **Tighten ABI and language semantics.** Encode and decode fixed-size arrays with dynamic elements (`bytes[2]`, `string[2]`, nested fixed arrays, tuple members and struct fields) using the canonical layout, recovering declared bounds from parameters, struct fields, storage and call results. Validate enum and enum-array values in `abi.decode` and external entry points, add `type(E).min` / `type(E).max`, compute EIP-165 `type(I).interfaceId` from the interface's own functions, and fix `address`/`bytes20` byte order, `bytesN` bitwise NOT width and Solidity's mutable storage/memory `bytes` reference semantics.
 - [x] **Run self-delegating batches.** `address(this).delegatecall(data)` — the OpenZeppelin `Multicall` and Uniswap `Multicall_v4` shape — lowers to a same-frame internal dispatch when the target is this contract, so `msg.sender` and the storage context are preserved. A non-self target still traps. Array parameters decode from their head offset, length word and element tails, so a contract whose only methods take `T[]` still dispatches. [Neo Express checks](scripts/check_self_delegate.py) cover call order, caller identity, storage writes, returndata encoding, array arguments, malformed frames, nested batches, unknown selectors and failure semantics. A reverting sub-call does not roll back the writes it already made in the frame; both upstream implementations revert the whole batch, so the difference is unobservable there.
 - [x] **Forward opaque Yul calls.** `call(g, to, value, add(data, 0x20), mload(data), 0, 0)` lowers when the receiver and the payload are Solidity parameters or locals, not only parameters. The selector is resolved at run time against the ABI frames this contract actually constructs, so declaring an interface never widens what a raw payload can reach; an unreferenced selector still fails closed. The gas argument is ignored with a warning, because Neo N3 has no EVM gas forwarding. [Neo Express checks](scripts/check_yul_payload_call.py) cover all three accepted shapes, nonzero value, undeclared and unreferenced selectors, truncated frames and over-wide addresses.
 - [x] **Predict factory-deployed addresses.** `Neo.predictChildAddress(type(Child).creationCode, tx.origin, salt, args...)` returns the Neo hash a `new Child{salt: s}(args)` or linked Yul `create2` will receive, before anything is deployed. Neo derives a contract hash from `(transaction sender, NEF checksum, manifest name)`, so the address is deterministic; the deploying contract enters only the salted manifest name. The predictor mirrors the generated deployer byte for byte, including the constructor payload. A different sender, salt or payload predicts a different address, and a `new Child()` without a salt stays unpredictable because it uses a factory nonce. [Neo Express checks](scripts/check_address_prediction.py) compare the prediction with the deployed hash, with an address recomputed independently from the linked image, and with the child's constructor state.

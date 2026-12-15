@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [v0.35.0] - 2026-12-15
+
+This release adds self-delegating batch dispatch, local-variable Yul payload calls and earlier factory-deployed address prediction, and fixes ABI, storage, bytes and enum edge cases. The self-delegating path covers OpenZeppelin `Multicall` and Uniswap `Multicall_v4`; a reverting sub-call does not roll back writes already made in the frame.
+
 ### Added
 
 - Lower a self-delegating `delegatecall` / `callcode` — the OpenZeppelin `Multicall` and Uniswap `Multicall_v4` shape — to a same-frame internal dispatch when the runtime target is the executing contract. `msg.sender` and the storage context stay pinned to this contract, each sub-call is wrapped in `TRY`/`ENDTRY` so a Solidity `revert` becomes `(false, revertData)`, and an unknown selector fails closed. A non-self target still takes the historical `ABORTMSG` trap, and a view/pure function keeps that trap as well.
@@ -3070,7 +3074,8 @@ Solidity 0.8.x feature matrix plus Neo N3 integration.
 
 ---
 
-[Unreleased]: https://github.com/r3e-network/neo-devpack-solidity/compare/v0.28.0...HEAD
+[Unreleased]: https://github.com/r3e-network/neo-devpack-solidity/compare/v0.35.0...HEAD
+[v0.35.0]: https://github.com/r3e-network/neo-devpack-solidity/compare/v0.34.0...v0.35.0
 [v0.28.0]: https://github.com/r3e-network/neo-devpack-solidity/compare/v0.27.0...v0.28.0
 [v0.27.0]: https://github.com/r3e-network/neo-devpack-solidity/compare/v0.26.0...v0.27.0
 [v0.22.0]: https://github.com/r3e-network/neo-devpack-solidity/compare/v0.21.0...v0.22.0
