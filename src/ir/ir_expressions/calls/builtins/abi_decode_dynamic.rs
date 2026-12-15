@@ -424,6 +424,9 @@ pub(crate) fn emit_abi_decode_dynamic_struct_tail_runtime(
                 ctx,
                 instructions,
             );
+            if let Some(spec) = ctx.struct_field_enum(struct_name, &field.name) {
+                emit_abi_decode_struct_enum_guard(spec, ctx, instructions);
+            }
             instructions.push(Instruction::ArraySet);
             head_byte_offset += 32;
         } else {
@@ -465,6 +468,9 @@ pub(crate) fn emit_abi_decode_dynamic_struct_tail_runtime(
                     ctx,
                     instructions,
                 );
+            }
+            if let Some(spec) = ctx.struct_field_enum(struct_name, &field.name) {
+                emit_abi_decode_struct_enum_guard(spec, ctx, instructions);
             }
             instructions.push(Instruction::ArraySet);
             head_byte_offset +=

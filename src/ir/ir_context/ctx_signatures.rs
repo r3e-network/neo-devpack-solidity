@@ -1,5 +1,14 @@
 use super::*;
 
+/// Declared enum shape of a struct field: variant count plus array nesting
+/// depth (`0` scalar `E`, `1` `E[]`/`E[2]`, ...). `ValueType::Struct` flattens
+/// enums to `uint8` and arrays to `Array`, so the ABI decoder consults this.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct StructEnumField {
+    pub(crate) variants: usize,
+    pub(crate) array_depth: usize,
+}
+
 #[derive(Debug, Clone)]
 pub(crate) enum SlotSource {
     MappingElement(MappingKey),
@@ -63,6 +72,19 @@ impl<'a> LoweringContext<'a> {
         self.struct_fixed_array_bounds
             .get(&(struct_name.to_string(), field_name.to_string()))
             .cloned()
+    }
+
+    /// Declared enum shape when `struct_name.field_name` is an enum or an
+    /// array of enums (`E`, `E[]`, `E[2]`, ...), else `None`. See
+    /// `struct_enum_fields`.
+    pub(crate) fn struct_field_enum(
+        &self,
+        struct_name: &str,
+        field_name: &str,
+    ) -> Option<StructEnumField> {
+        self.struct_enum_fields
+            .get(&(struct_name.to_string(), field_name.to_string()))
+            .copied()
     }
 
     pub(crate) fn can_write_state(&self, state_index: usize) -> bool {

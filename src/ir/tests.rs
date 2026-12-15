@@ -56,6 +56,7 @@ fn lower_emit_pushes_event_name_before_args() {
     let value_types = HashMap::new();
     let defined_struct_types: Vec<ValueType> = Vec::new();
     let struct_fixed_array_bounds: HashMap<(String, String), Vec<usize>> = HashMap::new();
+    let struct_enum_fields: HashMap<(String, String), StructEnumField> = HashMap::new();
     let super_method_map: HashMap<String, String> = HashMap::new();
     let library_storage_bodies: HashMap<(String, usize), LibraryStorageBody> = HashMap::new();
     let storage_pointer_returning_fns: HashMap<String, StorageProjection> = HashMap::new();
@@ -75,6 +76,7 @@ fn lower_emit_pushes_event_name_before_args() {
         &defined_struct_types,
         &value_types,
         &struct_fixed_array_bounds,
+        &struct_enum_fields,
         &event_index_map,
         &event_signature_map,
         &event_params_map,

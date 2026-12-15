@@ -337,6 +337,7 @@ fn emit(binding: &Binding, outer: &mut YulLoweringState, parent: &mut LoweringCo
         parent.defined_struct_types,
         parent.value_types,
         parent.struct_fixed_array_bounds,
+        parent.struct_enum_fields,
         parent.event_index_map,
         parent.event_signature_map,
         parent.event_params_map,

@@ -104,6 +104,11 @@ pub(crate) struct LoweringContext<'a> {
     /// `lower_array_subscript_expression`) must use the declared `N` instead
     /// of loading a length that would always read 0.
     pub(crate) struct_fixed_array_bounds: &'a HashMap<(String, String), Vec<usize>>,
+    /// Declared enum shape for struct fields whose Solidity type is an enum
+    /// or enum array (`struct S { E e; E[] es; }`). `ValueType::Struct`
+    /// flattens every enum to `uint8`, so the ABI decoder consults this map
+    /// to reject decoded values `>= variant_count` like solc.
+    pub(crate) struct_enum_fields: &'a HashMap<(String, String), StructEnumField>,
     pub(crate) event_index_map: &'a HashMap<String, usize>,
     pub(crate) event_signature_map: &'a HashMap<String, Vec<ManifestType>>,
     pub(crate) event_params_map: &'a HashMap<String, EventSignature>,
@@ -307,6 +312,7 @@ impl<'a> LoweringContext<'a> {
         defined_struct_types: &'a [ValueType],
         value_types: &'a HashMap<String, ValueType>,
         struct_fixed_array_bounds: &'a HashMap<(String, String), Vec<usize>>,
+        struct_enum_fields: &'a HashMap<(String, String), StructEnumField>,
         event_index_map: &'a HashMap<String, usize>,
         event_signature_map: &'a HashMap<String, Vec<ManifestType>>,
         event_params_map: &'a HashMap<String, EventSignature>,
@@ -349,6 +355,7 @@ impl<'a> LoweringContext<'a> {
             defined_struct_types,
             value_types,
             struct_fixed_array_bounds,
+            struct_enum_fields,
             event_index_map,
             event_signature_map,
             event_params_map,

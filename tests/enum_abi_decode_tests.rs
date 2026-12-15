@@ -1,0 +1,267 @@
+//! ABI decoding of Solidity enums validates the variant range like solc
+//! 0.8.30: valid variant indices decode, while an index `>= variant_count`
+//! reverts with EMPTY returndata (not a `Panic(uint256)` envelope).
+//!
+//! Covered shapes: direct `(E)`, tuple member `(uint256, E)`, scalar enum
+//! struct fields `struct S { E e; uint256 n; }`, and enum fields inside a
+//! dynamic struct (`bytes` member) whose tail decoder walks the head/tail.
+use neo_devpack_solidity::cli::compile_contracts;
+use neo_devpack_solidity::runtime::{NeoRuntime, RuntimeConfig};
+
+struct Outcome {
+    success: bool,
+    return_data: Vec<u8>,
+}
+
+fn call(src: &str, method: &str) -> Outcome {
+    let arts = compile_contracts(src, false, 2).expect("compile");
+    let art = &arts[0];
+    let mut rt = NeoRuntime::new(RuntimeConfig::default()).expect("rt");
+    let r = rt
+        .call_method(&art.bytecode, &art.tokens, &art.manifest, method, &[])
+        .expect("call");
+    Outcome {
+        success: r.success,
+        return_data: r.return_data,
+    }
+}
+
+const PRE: &str = "// SPDX-License-Identifier: MIT\npragma solidity ^0.8.19;\n";
+
+fn source(body: &str) -> String {
+    format!(
+        "{PRE}contract C {{
+            enum E {{ A, B, C }}
+            struct S {{ E e; uint256 n; }}
+            struct D {{ E e; bytes b; }}
+            {body}
+        }}"
+    )
+}
+
+fn assert_ok(body: &str, method: &str, expected: u8) {
+    let out = call(&source(body), method);
+    assert!(
+        out.success,
+        "{method} must succeed; ret={}",
+        hex::encode(&out.return_data)
+    );
+    let mut le = out.return_data.clone();
+    le.resize(32, 0);
+    let got = num_bigint::BigInt::from_bytes_le(num_bigint::Sign::Plus, &le);
+    assert_eq!(
+        got,
+        num_bigint::BigInt::from(expected),
+        "{method} returned wrong u256"
+    );
+}
+
+fn assert_empty_revert(body: &str, method: &str, what: &str) {
+    let out = call(&source(body), method);
+    assert!(!out.success, "{what}: must revert");
+    assert!(
+        out.return_data.is_empty(),
+        "{what}: must revert with empty returndata, got {}",
+        hex::encode(&out.return_data)
+    );
+}
+
+#[test]
+fn enum_decode_accepts_in_range_variants() {
+    assert_ok(
+        r#"function go() external pure returns (uint256) {
+            E e = abi.decode(abi.encode(uint256(2)), (E));
+            return uint256(e);
+        }"#,
+        "go",
+        2,
+    );
+    assert_ok(
+        r#"function go() external pure returns (uint256) {
+            S memory s = abi.decode(abi.encode(uint256(1), uint256(9)), (S));
+            return uint256(s.e);
+        }"#,
+        "go",
+        1,
+    );
+    assert_ok(
+        r#"function go() external pure returns (uint256) {
+            D memory d = abi.decode(abi.encode(D(2, hex"aa")), (D));
+            return uint256(d.e);
+        }"#,
+        "go",
+        2,
+    );
+}
+
+#[test]
+fn enum_decode_rejects_out_of_range_direct_and_tuple() {
+    assert_empty_revert(
+        r#"function go() external pure returns (uint256) {
+            E e = abi.decode(abi.encode(uint256(3)), (E));
+            return uint256(e);
+        }"#,
+        "go",
+        "direct enum at variant_count",
+    );
+    assert_empty_revert(
+        r#"function go() external pure returns (uint256) {
+            E e = abi.decode(abi.encode(uint256(255)), (E));
+            return uint256(e);
+        }"#,
+        "go",
+        "direct enum 255",
+    );
+    assert_empty_revert(
+        r#"function go() external pure returns (uint256) {
+            (uint256 a, E e) = abi.decode(abi.encode(uint256(7), uint256(9)), (uint256, E));
+            return a + uint256(e);
+        }"#,
+        "go",
+        "tuple enum member",
+    );
+}
+
+#[test]
+fn enum_decode_rejects_out_of_range_struct_fields() {
+    assert_empty_revert(
+        r#"function go() external pure returns (uint256) {
+            S memory s = abi.decode(abi.encode(uint256(3), uint256(1)), (S));
+            return uint256(s.e);
+        }"#,
+        "go",
+        "static struct enum field",
+    );
+    assert_empty_revert(
+        r#"function go() external pure returns (uint256) {
+            S memory s = abi.decode(abi.encode(uint256(6), uint256(1)), (S));
+            return uint256(s.e);
+        }"#,
+        "go",
+        "static struct enum field far out of range",
+    );
+    assert_empty_revert(
+        r#"function go() external pure returns (uint256) {
+            D memory d = abi.decode(abi.encode(D(4, hex"aa")), (D));
+            return uint256(d.e);
+        }"#,
+        "go",
+        "dynamic struct enum field",
+    );
+}
+
+#[test]
+fn enum_decode_validates_dynamic_and_fixed_enum_arrays() {
+    let arrays = r#"
+            function dyn() external pure returns (uint256) {
+                uint256[] memory raw = new uint256[](2); raw[0]=1; raw[1]=2;
+                E[] memory es = abi.decode(abi.encode(raw), (E[]));
+                return uint256(es[1]);
+            }
+            function fix() external pure returns (uint256) {
+                uint256[2] memory raw; raw[0]=1; raw[1]=2;
+                E[2] memory es = abi.decode(abi.encode(raw), (E[2]));
+                return uint256(es[1]);
+            }
+            function badDyn() external pure returns (uint256) {
+                uint256[] memory raw = new uint256[](2); raw[0]=1; raw[1]=5;
+                E[] memory es = abi.decode(abi.encode(raw), (E[]));
+                return uint256(es[1]);
+            }
+            function badFix() external pure returns (uint256) {
+                uint256[2] memory raw; raw[0]=1; raw[1]=5;
+                E[2] memory es = abi.decode(abi.encode(raw), (E[2]));
+                return uint256(es[1]);
+            }
+            function badTuple() external pure returns (uint256) {
+                uint256[] memory raw = new uint256[](2); raw[0]=1; raw[1]=5;
+                (, E[] memory es) = abi.decode(abi.encode(uint256(9), raw), (uint256, E[]));
+                return uint256(es[1]);
+            }"#;
+    let src = source(arrays);
+    let out = call(&src, "dyn");
+    assert!(out.success, "dynamic enum array read failed");
+    let mut le = out.return_data.clone();
+    le.resize(32, 0);
+    assert_eq!(
+        num_bigint::BigInt::from_bytes_le(num_bigint::Sign::Plus, &le),
+        num_bigint::BigInt::from(2)
+    );
+    let out = call(&src, "fix");
+    assert!(out.success, "fixed enum array read failed");
+    let mut le = out.return_data.clone();
+    le.resize(32, 0);
+    assert_eq!(
+        num_bigint::BigInt::from_bytes_le(num_bigint::Sign::Plus, &le),
+        num_bigint::BigInt::from(2)
+    );
+    for method in ["badDyn", "badFix", "badTuple"] {
+        let out = call(&src, method);
+        assert!(!out.success, "{method}: out-of-range enum array must revert");
+        assert!(
+            out.return_data.is_empty(),
+            "{method}: must revert empty, got {}",
+            hex::encode(&out.return_data)
+        );
+    }
+}
+
+#[test]
+fn enum_decode_validates_enum_array_struct_fields() {
+    let structs = r#"
+            function sfixOk() external pure returns (uint256) {
+                SA memory s = abi.decode(abi.encode(uint256(1), uint256(2), uint256(9)), (SA));
+                return uint256(s.es[1]);
+            }
+            function sdynOk() external pure returns (uint256) {
+                E[] memory es = new E[](2); es[0]=E.A; es[1]=E.B;
+                DA memory d0 = DA(es, 9);
+                DA memory d = abi.decode(abi.encode(d0), (DA));
+                return uint256(d.es[1]);
+            }
+            function badSfix() external pure returns (uint256) {
+                SA memory s = abi.decode(abi.encode(uint256(1), uint256(5), uint256(9)), (SA));
+                return uint256(s.es[1]);
+            }
+            function badSdyn() external pure returns (uint256) {
+                E[] memory es = new E[](2); es[0]=E.A; es[1]=E.B;
+                DA memory d0 = DA(es, 9);
+                bytes memory b = abi.encode(d0);
+                b[32 * 5 + 31] = 0x05;
+                DA memory d = abi.decode(b, (DA));
+                return uint256(d.es[1]);
+            }"#;
+    let pre = format!(
+        "{PRE}contract C {{
+            enum E {{ A, B, C }}
+            struct SA {{ E[2] es; uint256 n; }}
+            struct DA {{ E[] es; uint256 n; }}
+            {structs}
+        }}"
+    );
+    let out = call(&pre, "sfixOk");
+    assert!(out.success, "struct fixed enum array decode failed");
+    let mut le = out.return_data.clone();
+    le.resize(32, 0);
+    assert_eq!(
+        num_bigint::BigInt::from_bytes_le(num_bigint::Sign::Plus, &le),
+        num_bigint::BigInt::from(2)
+    );
+    let out = call(&pre, "sdynOk");
+    assert!(out.success, "struct dynamic enum array decode failed");
+    let mut le = out.return_data.clone();
+    le.resize(32, 0);
+    assert_eq!(
+        num_bigint::BigInt::from_bytes_le(num_bigint::Sign::Plus, &le),
+        num_bigint::BigInt::from(1)
+    );
+    for method in ["badSfix", "badSdyn"] {
+        let out = call(&pre, method);
+        assert!(!out.success, "{method}: out-of-range struct enum array must revert");
+        assert!(
+            out.return_data.is_empty(),
+            "{method}: must revert empty, got {}",
+            hex::encode(&out.return_data)
+        );
+    }
+}

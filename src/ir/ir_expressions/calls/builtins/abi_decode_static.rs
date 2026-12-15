@@ -130,6 +130,7 @@ pub(crate) fn emit_abi_decode_static_slot_at_runtime_offset(
                 instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
                     BigInt::from(field_index as u64),
                 )));
+                let enum_spec = ctx.struct_field_enum(name, &field.name);
                 if let Some(dims) = ctx.struct_field_fixed_dims(name, &field.name) {
                     if let Some(leaf) = array_leaf_static_value_type_ctx(&field.ty, ctx) {
                         emit_abi_decode_fixed_array_at_runtime_offset(
@@ -157,6 +158,9 @@ pub(crate) fn emit_abi_decode_static_slot_at_runtime_offset(
                         ctx,
                         instructions,
                     );
+                }
+                if let Some(spec) = enum_spec {
+                    emit_abi_decode_struct_enum_guard(spec, ctx, instructions);
                 }
                 instructions.push(Instruction::ArraySet);
                 field_byte_offset +=
@@ -313,6 +317,9 @@ pub(crate) fn emit_abi_decode_static_slot(
                         ctx,
                         instructions,
                     );
+                }
+                if let Some(spec) = ctx.struct_field_enum(name, &field.name) {
+                    emit_abi_decode_struct_enum_guard(spec, ctx, instructions);
                 }
                 instructions.push(Instruction::ArraySet);
                 field_slot += abi_struct_field_static_slots_ctx(ctx, name, field).unwrap_or(1);

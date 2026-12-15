@@ -354,6 +354,45 @@ impl Module {
             })
             .collect();
 
+        // Enum fields of structs (`struct S { E e; E[] es; }`): `ValueType`
+        // maps both enums and `uint8` to the same integer shape, so retain
+        // the declared variant count and array nesting depth for the ABI
+        // decoder's range check.
+        let enum_counts_by_name: HashMap<&str, usize> = metadata
+            .enums
+            .iter()
+            .map(|enum_meta| (enum_meta.name.as_str(), enum_meta.values.len()))
+            .collect();
+        let struct_enum_fields: HashMap<(String, String), StructEnumField> = metadata
+            .structs
+            .iter()
+            .flat_map(|struct_meta| {
+                struct_meta.fields.iter().filter_map(|field| {
+                    let compact: String = field
+                        .ty
+                        .chars()
+                        .filter(|c| !c.is_ascii_whitespace())
+                        .collect();
+                    let array_depth = compact.matches('[').count();
+                    let leaf = compact
+                        .split('[')
+                        .next()
+                        .unwrap_or(&compact)
+                        .rsplit('.')
+                        .next()
+                        .unwrap_or("");
+                    let variants = *enum_counts_by_name.get(leaf)?;
+                    Some((
+                        (struct_meta.name.clone(), field.name.clone()),
+                        StructEnumField {
+                            variants,
+                            array_depth,
+                        },
+                    ))
+                })
+            })
+            .collect();
+
         // Storage templates are specialized at each call site.
         let library_storage_bodies: HashMap<(String, usize), LibraryStorageBody> = metadata
             .methods
@@ -449,6 +488,7 @@ impl Module {
                 &defined_struct_types,
                 &value_types,
                 &struct_fixed_array_bounds,
+                &struct_enum_fields,
                 &event_index_map,
                 &event_signature_map,
                 &event_params_map,
@@ -532,6 +572,7 @@ impl Module {
                 &defined_struct_types,
                 &value_types,
                 &struct_fixed_array_bounds,
+                &struct_enum_fields,
                 &event_index_map,
                 &event_signature_map,
                 &event_params_map,

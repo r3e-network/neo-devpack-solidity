@@ -66,19 +66,17 @@ pub(crate) fn lower_abi_decode_direct(
     // value outside `0..variant_count` (solc reverts). `infer_type_from_expression`
     // represents every enum as `uint8`, so recover the variant count from the
     // declared decode-type AST and guard the decoded value.
-    let enum_counts: Vec<Option<usize>> = match &args[1] {
+    let enum_specs: Vec<Option<AbiEnumSpec>> = match &args[1] {
         Expression::List(_, params) => params
             .iter()
             .map(|(_, param)| {
                 param
                     .as_ref()
-                    .and_then(|param| abi_decode_enum_variants(&param.ty, ctx))
+                    .and_then(|param| abi_decode_enum_spec(&param.ty, ctx))
             })
             .collect(),
-        Expression::Parenthesis(_, inner) => {
-            vec![abi_decode_enum_variants(inner, ctx)]
-        }
-        other => vec![abi_decode_enum_variants(other, ctx)],
+        Expression::Parenthesis(_, inner) => vec![abi_decode_enum_spec(inner, ctx)],
+        other => vec![abi_decode_enum_spec(other, ctx)],
     };
 
     let pre_len = instructions.len();
@@ -168,12 +166,8 @@ pub(crate) fn lower_abi_decode_direct(
             emit_abi_decode_dynamic_top_level(buffer_local, value_type, ctx, instructions);
         } else {
             emit_abi_decode_static_slot(buffer_local, 0, value_type, ctx, instructions);
-            if dims.is_none() {
-                if let Some(Some(variants)) = enum_counts.first() {
-                    emit_abi_decode_enum_guard(*variants, ctx, instructions);
-                }
-            }
         }
+        apply_abi_decode_enum_spec(enum_specs.first().copied().flatten(), ctx, instructions);
         return Some(true);
     }
 
@@ -231,11 +225,9 @@ pub(crate) fn lower_abi_decode_direct(
             head_slot += 1;
         } else {
             emit_abi_decode_static_slot(buffer_local, head_slot, value_type, ctx, instructions);
-            if let Some(Some(variants)) = enum_counts.get(index) {
-                emit_abi_decode_enum_guard(*variants, ctx, instructions);
-            }
             head_slot += abi_static_slot_count_ctx(value_type, ctx).unwrap_or(1);
         }
+        apply_abi_decode_enum_spec(enum_specs.get(index).copied().flatten(), ctx, instructions);
         instructions.push(Instruction::ArraySet);
     }
 
@@ -243,21 +235,123 @@ pub(crate) fn lower_abi_decode_direct(
     Some(true)
 }
 
-/// Variant count when `ty_expr` names a declared enum (`E`), else `None`.
-fn abi_decode_enum_variants(ty_expr: &Expression, ctx: &LoweringContext) -> Option<usize> {
+/// Declared enum decode shape recovered from a decode-type AST expression.
+#[derive(Clone, Copy)]
+struct AbiEnumSpec {
+    variants: usize,
+    array_depth: usize,
+}
+
+/// Enum shape when `ty_expr` names a declared enum (`E`), an enum array
+/// (`E[]`, `E[2]`) or a parenthesized variant, else `None`.
+fn abi_decode_enum_spec(ty_expr: &Expression, ctx: &LoweringContext) -> Option<AbiEnumSpec> {
     match ty_expr {
         Expression::Variable(identifier) => ctx
             .enum_variant_map
             .get(&identifier.name)
-            .map(|variants| variants.len()),
-        Expression::Parenthesis(_, inner) => abi_decode_enum_variants(inner, ctx),
+            .map(|variants| AbiEnumSpec {
+                variants: variants.len(),
+                array_depth: 0,
+            }),
+        Expression::Parenthesis(_, inner) => abi_decode_enum_spec(inner, ctx),
+        Expression::ArraySubscript(_, inner, _) => {
+            abi_decode_enum_spec(inner, ctx).map(|spec| AbiEnumSpec {
+                variants: spec.variants,
+                array_depth: spec.array_depth + 1,
+            })
+        }
         _ => None,
     }
 }
 
+/// Apply the enum range guard for a decoded value on the stack top. Arrays
+/// are validated element-by-element for one array dimension; deeper nesting
+/// is left unchanged. The value stays on the stack on success.
+fn apply_abi_decode_enum_spec(
+    spec: Option<AbiEnumSpec>,
+    ctx: &mut LoweringContext,
+    instructions: &mut Vec<Instruction>,
+) {
+    let Some(spec) = spec else {
+        return;
+    };
+    match spec.array_depth {
+        0 => emit_abi_decode_enum_guard(spec.variants, ctx, instructions),
+        1 => emit_abi_decode_enum_array_guard(spec.variants, ctx, instructions),
+        _ => {}
+    }
+}
+
+/// Validate every element of a one-dimensional enum array on the stack top
+/// (`arr[i] < variants`). On an out-of-range element reverts with EMPTY
+/// returndata like solc; on success leaves the array on the stack.
+pub(crate) fn emit_abi_decode_enum_array_guard(
+    variants: usize,
+    ctx: &mut LoweringContext,
+    instructions: &mut Vec<Instruction>,
+) {
+    let arr_local = ctx.allocate_local("__abi_enum_arr".to_string(), None);
+    let idx_local = ctx.allocate_local("__abi_enum_idx".to_string(), None);
+    let loop_start = ctx.next_label();
+    let valid = ctx.next_label();
+    let done = ctx.next_label();
+    instructions.push(Instruction::StoreLocal(arr_local));
+    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+        BigInt::zero(),
+    )));
+    instructions.push(Instruction::StoreLocal(idx_local));
+    instructions.push(Instruction::Label(loop_start));
+    // while idx < arr.length
+    instructions.push(Instruction::LoadLocal(idx_local));
+    instructions.push(Instruction::LoadLocal(arr_local));
+    instructions.push(Instruction::GetSize);
+    instructions.push(Instruction::BinaryOp(BinaryOperator::Lt));
+    instructions.push(Instruction::JumpIf { target: done });
+
+    // value = arr[idx]; invalid (>= variants) reverts bare.
+    instructions.push(Instruction::LoadLocal(arr_local));
+    instructions.push(Instruction::LoadLocal(idx_local));
+    instructions.push(Instruction::ArrayGet);
+    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+        BigInt::from(variants as u64),
+    )));
+    instructions.push(Instruction::BinaryOp(BinaryOperator::Ge));
+    instructions.push(Instruction::JumpIf { target: valid });
+    instructions.push(Instruction::PushLiteral(LiteralValue::Null));
+    instructions.push(Instruction::Throw);
+    instructions.push(Instruction::Label(valid));
+
+    // idx += 1
+    instructions.push(Instruction::LoadLocal(idx_local));
+    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+        BigInt::one(),
+    )));
+    instructions.push(Instruction::BinaryOp(BinaryOperator::Add));
+    instructions.push(Instruction::StoreLocal(idx_local));
+    instructions.push(Instruction::Jump {
+        target: loop_start,
+    });
+    instructions.push(Instruction::Label(done));
+    instructions.push(Instruction::LoadLocal(arr_local));
+}
+
+/// Apply the declared enum range guard for a decoded struct field value on
+/// the stack top (scalar or one-dimensional enum array).
+pub(crate) fn emit_abi_decode_struct_enum_guard(
+    spec: StructEnumField,
+    ctx: &mut LoweringContext,
+    instructions: &mut Vec<Instruction>,
+) {
+    match spec.array_depth {
+        0 => emit_abi_decode_enum_guard(spec.variants, ctx, instructions),
+        1 => emit_abi_decode_enum_array_guard(spec.variants, ctx, instructions),
+        _ => {}
+    }
+}
+
 /// Validate a decoded enum variant index on the stack top: `value < variants`.
-/// Out-of-range values revert like an invalid `abi.decode` payload (Panic 0x41),
-/// matching solc's rejection of enum values outside the declaration.
+/// Out-of-range values revert with EMPTY returndata (no Panic selector),
+/// matching solc 0.8.30's rejection of invalid enum ABI values.
 pub(crate) fn emit_abi_decode_enum_guard(
     variants: usize,
     ctx: &mut LoweringContext,
@@ -272,8 +366,10 @@ pub(crate) fn emit_abi_decode_enum_guard(
         // is false (value < variants) to `ok`, otherwise fall through to revert.
         Instruction::BinaryOp(BinaryOperator::Ge),
         Instruction::JumpIf { target: ok },
+        // Bare revert (empty returndata), same as solc's enum ABI check.
+        Instruction::PushLiteral(LiteralValue::Null),
+        Instruction::Throw,
     ]);
-    emit_panic(0x41, instructions);
     instructions.push(Instruction::Label(ok));
 }
 
