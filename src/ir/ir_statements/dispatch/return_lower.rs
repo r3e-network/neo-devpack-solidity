@@ -359,13 +359,15 @@ pub(crate) fn lower_return_statement(
                     let matching_single_type = decoded_types.len() == 1
                         && decoded_type.zip(return_type).is_some_and(|(decoded, ret)| {
                             decoded == ret
-                                || (abi_static_slot_count(decoded) == Some(1)
-                                    && abi_static_slot_count(ret) == Some(1))
-                                || (abi_value_type_is_dynamic(decoded)
-                                    && abi_value_type_is_dynamic(ret))
+                                || (abi_static_slot_count_ctx(decoded, ctx) == Some(1)
+                                    && abi_static_slot_count_ctx(ret, ctx) == Some(1))
+                                || (abi_value_type_is_dynamic_ctx(decoded, ctx)
+                                    && abi_value_type_is_dynamic_ctx(ret, ctx))
                         });
 
-                    if matching_single_type && decoded_type.is_some_and(abi_value_type_is_dynamic) {
+                    if matching_single_type
+                        && decoded_type.is_some_and(|ty| abi_value_type_is_dynamic_ctx(ty, ctx))
+                    {
                         if let Some(buffer_expr) = abi_decode_args.first() {
                             // Dynamic single-return: minimum buffer is 64 bytes
                             // (one 32-byte offset slot + one 32-byte length

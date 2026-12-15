@@ -49,8 +49,8 @@ pub(crate) fn lower_abi_decode_direct(
     // canonical bytes, so `abi.decode(buf, (S))` must walk those slots
     // instead of handing raw ABI bytes to `StdLib.deserialize`.
     let supported = types.iter().all(|value_type| {
-        abi_static_slot_count(value_type).is_some()
-            || abi_dynamic_decode_value_type_is_supported(value_type)
+        abi_static_slot_count_ctx(value_type, ctx).is_some()
+            || abi_dynamic_decode_value_type_is_supported_ctx(value_type, ctx)
     });
     if !supported {
         return None;
@@ -65,7 +65,9 @@ pub(crate) fn lower_abi_decode_direct(
     let buffer_local = ctx.allocate_local("__abi_decode_buf".to_string(), None);
     instructions.push(Instruction::StoreLocal(buffer_local));
 
-    let any_dynamic = types.iter().any(abi_dynamic_decode_value_type_is_supported);
+    let any_dynamic = types
+        .iter()
+        .any(|value_type| abi_dynamic_decode_value_type_is_supported_ctx(value_type, ctx));
 
     if !any_dynamic {
         // All declared types are static; total payload size is the SUM of
@@ -73,7 +75,7 @@ pub(crate) fn lower_abi_decode_direct(
         // per field, mirroring the encode side). Mismatches panic 0x41.
         let expected_bytes: usize = types
             .iter()
-            .map(|value_type| abi_static_slot_count(value_type).unwrap_or(1) * 32)
+            .map(|value_type| abi_static_slot_count_ctx(value_type, ctx).unwrap_or(1) * 32)
             .sum();
         let decode_ok_label = ctx.next_label();
         instructions.push(Instruction::LoadLocal(buffer_local));
@@ -95,7 +97,7 @@ pub(crate) fn lower_abi_decode_direct(
 
     if types.len() == 1 {
         let value_type = &types[0];
-        if abi_dynamic_decode_value_type_is_supported(value_type) {
+        if abi_dynamic_decode_value_type_is_supported_ctx(value_type, ctx) {
             emit_abi_decode_dynamic_top_level(buffer_local, value_type, ctx, instructions);
         } else {
             emit_abi_decode_static_slot(buffer_local, 0, value_type, ctx, instructions);
@@ -124,7 +126,7 @@ pub(crate) fn lower_abi_decode_direct(
         instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
             BigInt::from(index as u64),
         )));
-        if abi_dynamic_decode_value_type_is_supported(value_type) {
+        if abi_dynamic_decode_value_type_is_supported_ctx(value_type, ctx) {
             // Tuple member is dynamic: head slot at index `head_slot` is a
             // u256 byte-offset (relative to the start of the encoded
             // buffer) pointing at the value's tail. Walk that offset to
@@ -140,7 +142,7 @@ pub(crate) fn lower_abi_decode_direct(
             head_slot += 1;
         } else {
             emit_abi_decode_static_slot(buffer_local, head_slot, value_type, ctx, instructions);
-            head_slot += abi_static_slot_count(value_type).unwrap_or(1);
+            head_slot += abi_static_slot_count_ctx(value_type, ctx).unwrap_or(1);
         }
         instructions.push(Instruction::ArraySet);
     }

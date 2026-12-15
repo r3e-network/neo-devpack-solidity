@@ -141,8 +141,12 @@ pub(crate) fn lower_and_flatten_revert_arg(
     instructions: &mut Vec<Instruction>,
 ) -> usize {
     if let Some(struct_ty) = resolve_struct_type_for_revert_arg(expr, ctx) {
-        if let ValueType::Struct { fields, .. } = &struct_ty {
-            if !fields.is_empty() && fields.iter().all(|f| is_static_abi_type_value(&f.ty)) {
+        if let ValueType::Struct { name, fields } = &struct_ty {
+            let all_static = !fields.is_empty()
+                && fields
+                    .iter()
+                    .all(|f| abi_struct_field_static_slots_ctx(ctx, name, f).is_some());
+            if all_static {
                 if !lower_expression(expr, ctx, instructions) {
                     return 0;
                 }
@@ -150,14 +154,32 @@ pub(crate) fn lower_and_flatten_revert_arg(
                 let tmp_local = ctx
                     .allocate_local(format!("__revert_struct_{tmp_id}"), Some(struct_ty.clone()));
                 instructions.push(Instruction::StoreLocal(tmp_local));
-                for i in 0..fields.len() {
+                let mut flat_count = 0usize;
+                for (i, field) in fields.iter().enumerate() {
                     instructions.push(Instruction::LoadLocal(tmp_local));
                     instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
                         BigInt::from(i as u64),
                     )));
                     instructions.push(Instruction::ArrayGet);
+                    // A fixed-size array field is static in the ABI: expand it
+                    // to its inline words so the runtime `AbiEncode` sees the
+                    // same scalar slots as any other static field.
+                    if let Some(dims) = ctx.struct_field_fixed_dims(name, &field.name) {
+                        if let Some(leaf) = array_leaf_static_value_type_ctx(&field.ty, ctx) {
+                            if let Some(words) = emit_abi_fixed_array_flat_slots(
+                                &dims,
+                                &leaf,
+                                ctx,
+                                instructions,
+                            ) {
+                                flat_count += words;
+                                continue;
+                            }
+                        }
+                    }
+                    flat_count += 1;
                 }
-                return fields.len();
+                return flat_count;
             }
         }
     }

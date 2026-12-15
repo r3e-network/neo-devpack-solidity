@@ -12,7 +12,7 @@ impl Function {
         state_types: &[ValueType],
         defined_struct_types: &[ValueType],
         value_types: &HashMap<String, ValueType>,
-        struct_fixed_array_bounds: &HashMap<(String, String), u64>,
+        struct_fixed_array_bounds: &HashMap<(String, String), Vec<usize>>,
         event_index_map: &HashMap<String, usize>,
         event_signature_map: &HashMap<String, Vec<ManifestType>>,
         event_params_map: &HashMap<String, EventSignature>,

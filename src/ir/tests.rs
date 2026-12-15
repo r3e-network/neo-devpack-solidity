@@ -55,7 +55,7 @@ fn lower_emit_pushes_event_name_before_args() {
     let state_types: Vec<ValueType> = Vec::new();
     let value_types = HashMap::new();
     let defined_struct_types: Vec<ValueType> = Vec::new();
-    let struct_fixed_array_bounds: HashMap<(String, String), u64> = HashMap::new();
+    let struct_fixed_array_bounds: HashMap<(String, String), Vec<usize>> = HashMap::new();
     let super_method_map: HashMap<String, String> = HashMap::new();
     let library_storage_bodies: HashMap<(String, usize), LibraryStorageBody> = HashMap::new();
     let storage_pointer_returning_fns: HashMap<String, StorageProjection> = HashMap::new();

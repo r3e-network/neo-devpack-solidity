@@ -104,7 +104,7 @@ pub(crate) fn emit_abi_decode_static_slot_at_runtime_offset(
         // 32-byte slot into a fresh `StackItem::Array` (the Array-of-fields
         // shape the struct-constructor lowering produces and the encode
         // side reads back via ArrayGet).
-        ValueType::Struct { fields, .. } => {
+        ValueType::Struct { name, fields } => {
             let tmp_id = ctx.next_label();
             let struct_local = ctx.allocate_local(format!("__abi_dec_rstruct_{tmp_id}"), None);
             let field_off_local =
@@ -130,15 +130,37 @@ pub(crate) fn emit_abi_decode_static_slot_at_runtime_offset(
                 instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
                     BigInt::from(field_index as u64),
                 )));
-                emit_abi_decode_static_slot_at_runtime_offset(
-                    buffer_local,
-                    field_off_local,
-                    &field.ty,
-                    ctx,
-                    instructions,
-                );
+                if let Some(dims) = ctx.struct_field_fixed_dims(name, &field.name) {
+                    if let Some(leaf) = array_leaf_static_value_type_ctx(&field.ty, ctx) {
+                        emit_abi_decode_fixed_array_at_runtime_offset(
+                            buffer_local,
+                            field_off_local,
+                            &dims,
+                            &leaf,
+                            ctx,
+                            instructions,
+                        );
+                    } else {
+                        emit_abi_decode_static_slot_at_runtime_offset(
+                            buffer_local,
+                            field_off_local,
+                            &field.ty,
+                            ctx,
+                            instructions,
+                        );
+                    }
+                } else {
+                    emit_abi_decode_static_slot_at_runtime_offset(
+                        buffer_local,
+                        field_off_local,
+                        &field.ty,
+                        ctx,
+                        instructions,
+                    );
+                }
                 instructions.push(Instruction::ArraySet);
-                field_byte_offset += abi_static_slot_count(&field.ty).unwrap_or(1) * 32;
+                field_byte_offset +=
+                    abi_struct_field_static_slots_ctx(ctx, name, field).unwrap_or(1) * 32;
             }
             instructions.push(Instruction::LoadLocal(struct_local));
         }
@@ -242,7 +264,7 @@ pub(crate) fn emit_abi_decode_static_slot(
         // Array-of-fields shape the struct-constructor lowering produces
         // and the encode side reads back via ArrayGet). Mirrors
         // `lower_static_abi_slots_for_expr` on the encode side.
-        ValueType::Struct { fields, .. } => {
+        ValueType::Struct { name, fields } => {
             let tmp_id = ctx.next_label();
             let struct_local = ctx.allocate_local(format!("__abi_dec_struct_{tmp_id}"), None);
             instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
@@ -258,9 +280,36 @@ pub(crate) fn emit_abi_decode_static_slot(
                 instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
                     BigInt::from(field_index as u64),
                 )));
-                emit_abi_decode_static_slot(buffer_local, field_slot, &field.ty, ctx, instructions);
+                if let Some(dims) = ctx.struct_field_fixed_dims(name, &field.name) {
+                    if let Some(leaf) = array_leaf_static_value_type_ctx(&field.ty, ctx) {
+                        let _ = emit_abi_decode_fixed_array_at_slot(
+                            buffer_local,
+                            field_slot,
+                            &dims,
+                            &leaf,
+                            ctx,
+                            instructions,
+                        );
+                    } else {
+                        emit_abi_decode_static_slot(
+                            buffer_local,
+                            field_slot,
+                            &field.ty,
+                            ctx,
+                            instructions,
+                        );
+                    }
+                } else {
+                    emit_abi_decode_static_slot(
+                        buffer_local,
+                        field_slot,
+                        &field.ty,
+                        ctx,
+                        instructions,
+                    );
+                }
                 instructions.push(Instruction::ArraySet);
-                field_slot += abi_static_slot_count(&field.ty).unwrap_or(1);
+                field_slot += abi_struct_field_static_slots_ctx(ctx, name, field).unwrap_or(1);
             }
             instructions.push(Instruction::LoadLocal(struct_local));
         }
@@ -293,4 +342,127 @@ pub(crate) fn emit_abi_decode_static_slot(
             });
         }
     }
+}
+
+
+/// Decode a fixed-size array whose inline ABI words start at runtime byte
+/// offset `base_offset_local`, building the nested Neo array shape the rest
+/// of the compiler uses for `T[N]` values.
+pub(crate) fn emit_abi_decode_fixed_array_at_runtime_offset(
+    buffer_local: usize,
+    base_offset_local: usize,
+    dims: &[usize],
+    leaf_type: &ValueType,
+    ctx: &mut LoweringContext,
+    instructions: &mut Vec<Instruction>,
+) {
+    if dims.is_empty() {
+        return;
+    }
+    let Some(leaf_slots) = abi_static_slot_count_ctx(leaf_type, ctx) else {
+        return;
+    };
+    let Some(row_bytes) = dims[1..].iter().try_fold(leaf_slots * 32, |acc, dim| {
+        acc.checked_mul(*dim)
+    }) else {
+        return;
+    };
+    let tmp_id = ctx.next_label();
+    let arr_local = ctx.allocate_local(format!("__abi_dec_fixed_arr_{tmp_id}"), None);
+    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+        BigInt::from(dims[0] as u64),
+    )));
+    instructions.push(Instruction::NewArray {
+        element_type: ValueType::Any,
+    });
+    instructions.push(Instruction::StoreLocal(arr_local));
+    for index in 0..dims[0] {
+        instructions.push(Instruction::LoadLocal(arr_local));
+        instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+            BigInt::from(index as u64),
+        )));
+        let element_offset = if index == 0 {
+            base_offset_local
+        } else {
+            let off_local =
+                ctx.allocate_local(format!("__abi_dec_fixed_off_{tmp_id}_{index}"), None);
+            instructions.push(Instruction::LoadLocal(base_offset_local));
+            instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+                BigInt::from((index * row_bytes) as u64),
+            )));
+            instructions.push(Instruction::BinaryOp(BinaryOperator::Add));
+            instructions.push(Instruction::StoreLocal(off_local));
+            off_local
+        };
+        if dims.len() == 1 {
+            emit_abi_decode_static_slot_at_runtime_offset(
+                buffer_local,
+                element_offset,
+                leaf_type,
+                ctx,
+                instructions,
+            );
+        } else {
+            emit_abi_decode_fixed_array_at_runtime_offset(
+                buffer_local,
+                element_offset,
+                &dims[1..],
+                leaf_type,
+                ctx,
+                instructions,
+            );
+        }
+        instructions.push(Instruction::ArraySet);
+    }
+    instructions.push(Instruction::LoadLocal(arr_local));
+}
+
+/// Compile-time-slot counterpart of
+/// [`emit_abi_decode_fixed_array_at_runtime_offset`].
+pub(crate) fn emit_abi_decode_fixed_array_at_slot(
+    buffer_local: usize,
+    base_slot: usize,
+    dims: &[usize],
+    leaf_type: &ValueType,
+    ctx: &mut LoweringContext,
+    instructions: &mut Vec<Instruction>,
+) -> Option<()> {
+    if dims.is_empty() {
+        return None;
+    }
+    let leaf_slots = abi_static_slot_count_ctx(leaf_type, ctx)?;
+    let row_slots = dims[1..]
+        .iter()
+        .try_fold(leaf_slots, |acc, dim| acc.checked_mul(*dim))?;
+    let tmp_id = ctx.next_label();
+    let arr_local = ctx.allocate_local(format!("__abi_dec_fixed_slot_arr_{tmp_id}"), None);
+    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+        BigInt::from(dims[0] as u64),
+    )));
+    instructions.push(Instruction::NewArray {
+        element_type: ValueType::Any,
+    });
+    instructions.push(Instruction::StoreLocal(arr_local));
+    for index in 0..dims[0] {
+        instructions.push(Instruction::LoadLocal(arr_local));
+        instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+            BigInt::from(index as u64),
+        )));
+        let slot = base_slot + index * row_slots;
+        if dims.len() == 1 {
+            emit_abi_decode_static_slot(buffer_local, slot, leaf_type, ctx, instructions);
+        } else {
+            emit_abi_decode_fixed_array_at_slot(
+                buffer_local,
+                slot,
+                &dims[1..],
+                leaf_type,
+                ctx,
+                instructions,
+            )?;
+        }
+        instructions.push(Instruction::ArraySet);
+    }
+    instructions.push(Instruction::LoadLocal(arr_local));
+    Some(())
 }

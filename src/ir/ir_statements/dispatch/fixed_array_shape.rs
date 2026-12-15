@@ -35,12 +35,44 @@ pub(crate) fn parse_nested_fixed_array_shape(ty_str: &str) -> Option<Vec<usize>>
     // with each inner `[N]` one step closer to the leaf scalar type. Because
     // we walk right-to-left (outer first) and push in that order, the final
     // vector is ALREADY in outer-first order — no reversal needed.
+    let (dims_outer_first, leaf) = parse_fixed_array_dim_string_with_leaf(base)?;
+
+    if dims_outer_first.is_empty() {
+        return None;
+    }
+
+    // Leaf type must be a static 32-byte ABI primitive. Anything else
+    // (string / bytes / T[] / structs / mappings) needs dynamic-tail
+    // encoding and falls outside this flat path.
+    if !is_static_32_byte_leaf_type(&leaf) {
+        return None;
+    }
+
+    Some(dims_outer_first)
+}
+
+/// Parse only the fixed-size bracket chain of a Solidity type string
+/// (`uint256[2][3]` → outer-first `[3, 2]`), returning the remaining leaf
+/// type text alongside the dimensions. Unlike [`parse_nested_fixed_array_shape`]
+/// this does not constrain the leaf type: the caller resolves the leaf from
+/// the IR `ValueType`, which also covers struct fields and fixed-bytes leaves.
+pub(crate) fn parse_fixed_array_dim_string_with_leaf(
+    ty_str: &str,
+) -> Option<(Vec<usize>, String)> {
+    let cleaned: String = ty_str
+        .chars()
+        .filter(|c| !c.is_ascii_whitespace())
+        .collect();
+    let base = cleaned
+        .strip_suffix("memory")
+        .or_else(|| cleaned.strip_suffix("calldata"))
+        .or_else(|| cleaned.strip_suffix("storage"))
+        .unwrap_or(&cleaned);
+
     let mut remaining = base;
     let mut dims_outer_first: Vec<usize> = Vec::new();
     while let Some(close_idx) = remaining.rfind(']') {
         if close_idx + 1 != remaining.len() {
-            // Trailing characters after the last `]` would mean something
-            // like `uint[3][2]foo` — not a parseable array type.
             return None;
         }
         let open_idx = remaining.rfind('[')?;
@@ -59,19 +91,25 @@ pub(crate) fn parse_nested_fixed_array_shape(ty_str: &str) -> Option<Vec<usize>>
         dims_outer_first.push(dim);
         remaining = &remaining[..open_idx];
     }
-
     if dims_outer_first.is_empty() {
         return None;
     }
+    Some((dims_outer_first, remaining.to_string()))
+}
 
-    // Leaf type must be a static 32-byte ABI primitive. Anything else
-    // (string / bytes / T[] / structs / mappings) needs dynamic-tail
-    // encoding and falls outside this flat path.
-    if !is_static_32_byte_leaf_type(remaining) {
-        return None;
+pub(crate) fn array_leaf_static_value_type_ctx(
+    value_type: &ValueType,
+    ctx: &LoweringContext,
+) -> Option<ValueType> {
+    let mut current = value_type;
+    while let ValueType::Array(inner) = current {
+        current = inner.as_ref();
     }
-
-    Some(dims_outer_first)
+    if is_static_abi_type_value_ctx(current, ctx) {
+        Some(current.clone())
+    } else {
+        None
+    }
 }
 
 pub(crate) fn array_leaf_static_value_type(value_type: &ValueType) -> Option<ValueType> {
@@ -149,7 +187,7 @@ pub(crate) fn declared_fixed_array_dims(ty: &Expression) -> Option<Vec<usize>> {
 /// A pathological type such as `uint256[1000000000][1000000000]` must not
 /// make the compiler emit billions of instructions; real contracts stay far
 /// below this.
-const MAX_FIXED_ARRAY_LEAVES: usize = 65_536;
+pub(crate) const MAX_FIXED_ARRAY_LEAVES: usize = 65_536;
 
 /// Emit the EVM-canonical encoding of a fixed-size array whose value is on the
 /// top of the stack: one 32-byte word per leaf, row-major, with **no** offset
@@ -174,7 +212,11 @@ pub(crate) fn emit_abi_fixed_array_flat_slots(
         .iter()
         .try_fold(1usize, |acc, dim| acc.checked_mul(*dim))
         .filter(|total| *total > 0 && *total <= MAX_FIXED_ARRAY_LEAVES)?;
-    if dims.is_empty() || !is_static_abi_type_value(leaf_type) {
+    if dims.is_empty() || !is_static_abi_type_value_ctx(leaf_type, ctx) {
+        return None;
+    }
+    let leaf_slots = abi_static_slot_count_ctx(leaf_type, ctx)?;
+    if leaf_slots == 0 {
         return None;
     }
 
@@ -192,7 +234,13 @@ pub(crate) fn emit_abi_fixed_array_flat_slots(
             )));
             instructions.push(Instruction::ArrayGet);
         }
-        emit_expr_static_abi_slot_for_value_type(leaf_type, ctx, instructions)?;
+        // A leaf can be a scalar (one slot) or an all-static struct (several
+        // inline words); `emit_static_slots_for_stack_value` handles both and
+        // reports the words it left on the stack.
+        let emitted = emit_static_slots_for_stack_value(leaf_type, ctx, instructions)?;
+        if emitted != leaf_slots {
+            return None;
+        }
 
         // Advance to the next leaf, incrementing the innermost dimension
         // first and carrying into the outer ones until all are exhausted.
@@ -212,5 +260,5 @@ pub(crate) fn emit_abi_fixed_array_flat_slots(
         }
     }
 
-    Some(total_leaves)
+    Some(total_leaves * leaf_slots)
 }

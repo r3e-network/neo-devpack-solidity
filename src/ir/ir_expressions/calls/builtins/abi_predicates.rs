@@ -207,3 +207,150 @@ pub(crate) fn abi_dynamic_value_type_is_supported(value_type: &ValueType) -> boo
         _ => false,
     }
 }
+
+
+// ---------------------------------------------------------------------------
+// Context-aware ABI classification
+//
+// `ValueType::Array` collapses `T[N]` and `T[]`, so the declared bound of a
+// struct field lives in `LoweringContext::struct_fixed_array_bounds`. These
+// variants consult that table: a struct field declared `T[N]` with a static
+// leaf is a STATIC ABI type (inline words, no offset and no length prefix),
+// exactly as solc encodes it. The context-free predicates above keep their
+// previous conservative behaviour for call sites that only have a type.
+// ---------------------------------------------------------------------------
+
+/// Number of 32-byte slots a struct field occupies when it is a static ABI
+/// type. A fixed-size array field contributes `product(dims) * leaf_slots`;
+/// every other field defers to [`abi_static_slot_count_ctx`]. Returns `None`
+/// for dynamic (or unencodable) fields.
+pub(crate) fn abi_struct_field_static_slots_ctx(
+    ctx: &LoweringContext,
+    struct_name: &str,
+    field: &StructField,
+) -> Option<usize> {
+    if let Some(dims) = ctx.struct_field_fixed_dims(struct_name, &field.name) {
+        let leaves = dims
+            .iter()
+            .try_fold(1usize, |acc, dim| acc.checked_mul(*dim))?;
+        if leaves == 0 || leaves > MAX_FIXED_ARRAY_LEAVES {
+            return None;
+        }
+        // The IR type has one `Array` layer per bracket pair; its leaf must
+        // itself be static for the fixed array to be a static ABI type.
+        let mut current = &field.ty;
+        let mut layers = 0usize;
+        while let ValueType::Array(inner) = current {
+            current = inner.as_ref();
+            layers += 1;
+        }
+        if layers != dims.len() {
+            return None;
+        }
+        let leaf_slots = match current {
+            ValueType::Struct { .. } => abi_static_slot_count_ctx(current, ctx)?,
+            other if is_static_abi_type_value_ctx(other, ctx) => 1,
+            _ => return None,
+        };
+        return leaves.checked_mul(leaf_slots);
+    }
+    abi_static_slot_count_ctx(&field.ty, ctx)
+}
+
+/// True when a struct field needs the dynamic head+tail layout. A field with
+/// declared fixed-size bounds and a static leaf stays inline.
+pub(crate) fn abi_struct_field_is_dynamic_ctx(
+    ctx: &LoweringContext,
+    struct_name: &str,
+    field: &StructField,
+) -> bool {
+    abi_struct_field_static_slots_ctx(ctx, struct_name, field).is_none()
+        && abi_value_type_is_dynamic_ctx(&field.ty, ctx)
+}
+
+pub(crate) fn is_static_abi_type_value_ctx(ty: &ValueType, ctx: &LoweringContext) -> bool {
+    match ty {
+        ValueType::Integer { .. } => true,
+        ValueType::Boolean => true,
+        ValueType::Address => true,
+        ValueType::ByteArray { fixed_len: Some(_) } => true,
+        ValueType::ByteArray { fixed_len: None } => false,
+        ValueType::String => false,
+        ValueType::Array(_) => false,
+        ValueType::Mapping { .. } => false,
+        ValueType::Struct { name, fields } => {
+            !fields.is_empty()
+                && fields
+                    .iter()
+                    .all(|field| abi_struct_field_static_slots_ctx(ctx, name, field).is_some())
+        }
+        ValueType::Any => false,
+    }
+}
+
+pub(crate) fn abi_static_slot_count_ctx(ty: &ValueType, ctx: &LoweringContext) -> Option<usize> {
+    match ty {
+        ValueType::Struct { name, fields } if !fields.is_empty() => fields
+            .iter()
+            .map(|field| abi_struct_field_static_slots_ctx(ctx, name, field))
+            .sum::<Option<usize>>(),
+        other if is_static_abi_type_value_ctx(other, ctx) => Some(1),
+        _ => None,
+    }
+}
+
+pub(crate) fn abi_value_type_is_dynamic_ctx(ty: &ValueType, ctx: &LoweringContext) -> bool {
+    match ty {
+        ValueType::ByteArray { fixed_len: None } | ValueType::String | ValueType::Array(_) => true,
+        ValueType::Struct { name, fields } => fields
+            .iter()
+            .any(|field| abi_struct_field_is_dynamic_ctx(ctx, name, field)),
+        _ => false,
+    }
+}
+
+pub(crate) fn abi_dynamic_value_type_is_supported_ctx(
+    value_type: &ValueType,
+    ctx: &LoweringContext,
+) -> bool {
+    match value_type {
+        ValueType::ByteArray { fixed_len: None } | ValueType::String => true,
+        ValueType::Array(element_type) => {
+            abi_static_slot_count_ctx(element_type, ctx).is_some()
+                || abi_dynamic_value_type_is_supported_ctx(element_type, ctx)
+        }
+        ValueType::Struct { name, fields } => {
+            fields
+                .iter()
+                .any(|f| abi_struct_field_is_dynamic_ctx(ctx, name, f))
+                && fields.iter().all(|f| {
+                    abi_struct_field_static_slots_ctx(ctx, name, f).is_some()
+                        || abi_dynamic_value_type_is_supported_ctx(&f.ty, ctx)
+                })
+        }
+        _ => false,
+    }
+}
+
+pub(crate) fn abi_dynamic_decode_value_type_is_supported_ctx(
+    value_type: &ValueType,
+    ctx: &LoweringContext,
+) -> bool {
+    match value_type {
+        ValueType::ByteArray { fixed_len: None } | ValueType::String => true,
+        ValueType::Array(element_type) => {
+            abi_static_slot_count_ctx(element_type, ctx).is_some()
+                || abi_dynamic_decode_value_type_is_supported_ctx(element_type, ctx)
+        }
+        ValueType::Struct { name, fields } => {
+            fields
+                .iter()
+                .any(|f| abi_struct_field_is_dynamic_ctx(ctx, name, f))
+                && fields.iter().all(|f| {
+                    abi_struct_field_static_slots_ctx(ctx, name, f).is_some()
+                        || abi_dynamic_decode_value_type_is_supported_ctx(&f.ty, ctx)
+                })
+        }
+        _ => false,
+    }
+}

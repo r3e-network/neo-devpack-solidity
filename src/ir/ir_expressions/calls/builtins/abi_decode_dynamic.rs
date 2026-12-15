@@ -87,7 +87,9 @@ pub(crate) fn emit_abi_decode_dynamic_tail_runtime(
         ValueType::ByteArray { fixed_len: None } | ValueType::String => {
             emit_abi_decode_bytes_tail_runtime(buffer_local, offset_local, ctx, instructions);
         }
-        ValueType::Array(element_type) if abi_static_slot_count(element_type).is_some() => {
+        ValueType::Array(element_type)
+            if abi_static_slot_count_ctx(element_type, ctx).is_some() =>
+        {
             emit_abi_decode_static_element_array_tail_runtime(
                 buffer_local,
                 offset_local,
@@ -110,10 +112,11 @@ pub(crate) fn emit_abi_decode_dynamic_tail_runtime(
             );
         }
         // Dynamic struct: walk the tuple head/tail at this offset.
-        ValueType::Struct { fields, .. } => {
+        ValueType::Struct { name, fields } => {
             emit_abi_decode_dynamic_struct_tail_runtime(
                 buffer_local,
                 offset_local,
+                name,
                 fields,
                 depth,
                 ctx,
@@ -163,7 +166,7 @@ pub(crate) fn emit_abi_decode_static_element_array_tail_runtime(
     ctx: &mut LoweringContext,
     instructions: &mut Vec<Instruction>,
 ) {
-    let element_byte_len = abi_static_slot_count(element_type).unwrap_or(1) * 32;
+    let element_byte_len = abi_static_slot_count_ctx(element_type, ctx).unwrap_or(1) * 32;
     let tmp_id = ctx.next_label();
     let len_local = ctx.allocate_local(format!("__abi_dec_ralen_{tmp_id}"), None);
     let base_local = ctx.allocate_local(format!("__abi_dec_rabase_{tmp_id}"), None);
@@ -344,6 +347,7 @@ pub(crate) fn emit_abi_decode_nested_array_tail_runtime(
 pub(crate) fn emit_abi_decode_dynamic_struct_tail_runtime(
     buffer_local: usize,
     offset_local: usize,
+    struct_name: &str,
     fields: &[StructField],
     depth: usize,
     ctx: &mut LoweringContext,
@@ -363,7 +367,7 @@ pub(crate) fn emit_abi_decode_dynamic_struct_tail_runtime(
 
     let mut head_byte_offset = 0usize;
     for (field_index, field) in fields.iter().enumerate() {
-        if abi_value_type_is_dynamic(&field.ty) {
+        if abi_struct_field_is_dynamic_ctx(ctx, struct_name, field) {
             // head slot position = offset_local + head_byte_offset.
             instructions.push(Instruction::LoadLocal(offset_local));
             instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
@@ -403,15 +407,37 @@ pub(crate) fn emit_abi_decode_dynamic_struct_tail_runtime(
             instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
                 BigInt::from(field_index as u64),
             )));
-            emit_abi_decode_static_slot_at_runtime_offset(
-                buffer_local,
-                field_off_local,
-                &field.ty,
-                ctx,
-                instructions,
-            );
+            if let Some(dims) = ctx.struct_field_fixed_dims(struct_name, &field.name) {
+                if let Some(leaf) = array_leaf_static_value_type_ctx(&field.ty, ctx) {
+                    emit_abi_decode_fixed_array_at_runtime_offset(
+                        buffer_local,
+                        field_off_local,
+                        &dims,
+                        &leaf,
+                        ctx,
+                        instructions,
+                    );
+                } else {
+                    emit_abi_decode_static_slot_at_runtime_offset(
+                        buffer_local,
+                        field_off_local,
+                        &field.ty,
+                        ctx,
+                        instructions,
+                    );
+                }
+            } else {
+                emit_abi_decode_static_slot_at_runtime_offset(
+                    buffer_local,
+                    field_off_local,
+                    &field.ty,
+                    ctx,
+                    instructions,
+                );
+            }
             instructions.push(Instruction::ArraySet);
-            head_byte_offset += abi_static_slot_count(&field.ty).unwrap_or(1) * 32;
+            head_byte_offset +=
+                abi_struct_field_static_slots_ctx(ctx, struct_name, field).unwrap_or(1) * 32;
         }
     }
 

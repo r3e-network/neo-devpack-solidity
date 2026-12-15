@@ -103,7 +103,7 @@ pub(crate) struct LoweringContext<'a> {
     /// so the struct-field array bounds guard (storage-soundness fix, see
     /// `lower_array_subscript_expression`) must use the declared `N` instead
     /// of loading a length that would always read 0.
-    pub(crate) struct_fixed_array_bounds: &'a HashMap<(String, String), u64>,
+    pub(crate) struct_fixed_array_bounds: &'a HashMap<(String, String), Vec<usize>>,
     pub(crate) event_index_map: &'a HashMap<String, usize>,
     pub(crate) event_signature_map: &'a HashMap<String, Vec<ManifestType>>,
     pub(crate) event_params_map: &'a HashMap<String, EventSignature>,
@@ -306,7 +306,7 @@ impl<'a> LoweringContext<'a> {
         state_types: &'a [ValueType],
         defined_struct_types: &'a [ValueType],
         value_types: &'a HashMap<String, ValueType>,
-        struct_fixed_array_bounds: &'a HashMap<(String, String), u64>,
+        struct_fixed_array_bounds: &'a HashMap<(String, String), Vec<usize>>,
         event_index_map: &'a HashMap<String, usize>,
         event_signature_map: &'a HashMap<String, Vec<ManifestType>>,
         event_params_map: &'a HashMap<String, EventSignature>,

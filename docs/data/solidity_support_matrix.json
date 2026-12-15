@@ -525,7 +525,7 @@
       "sourceRefs": [
         "docs/SOLIDITY_SUPPORT_MATRIX.md"
       ],
-      "notes": "Head+tail layout, byte-for-byte with solc. `scripts/check_abi_encode.py` verifies 23 layouts against solc 0.8.30 on Neo Express, covering dynamic payloads: `bytes` / `string`, `uint256[]`, struct arrays, `bytes[]` / `string[]`, `uint256[][]`, a struct with a dynamic member, an array of such structs, mixed static+dynamic heads, and fixed-size arrays (`uint256[2]`, `uint256[2][3]`, a fixed array beside a dynamic and beside a static argument, and one from a local declaration), which take inline slots with no offset or length word.",
+      "notes": "Head+tail layout, byte-for-byte with solc. `scripts/check_abi_encode.py` verifies 31 layouts against solc 0.8.30 on Neo Express, covering dynamic payloads: `bytes` / `string`, `uint256[]`, struct arrays, `bytes[]` / `string[]`, `uint256[][]`, a struct with a dynamic member, an array of such structs, mixed static+dynamic heads, and fixed-size arrays (`uint256[2]`, `uint256[2][3]`, a fixed array beside a dynamic and beside a static argument, one from a local declaration, and struct fields declared `T[N]` including nested structs, a struct parameter, and `abi.decode` round-trips), which take inline slots with no offset or length word.",
       "compileStatus": "supported",
       "runtimeStatus": "supported",
       "strictCompileStatus": "supported"

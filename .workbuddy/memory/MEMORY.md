@@ -50,6 +50,22 @@
 - Solidity 0.8.29+ feature additions (function types, fixed/ufixed) — feature work
 
 ## Version History
+- **Unreleased** (2026-12-15): Struct fields declared `T[N]` are static ABI types
+  - `struct_fixed_array_bounds` stores full outer-first `Vec<usize>` dims (new
+    `parse_fixed_array_dim_string_with_leaf`); `struct_fixed_array_bound` still returns
+    the outermost bound for storage bounds guards.
+  - New ctx-aware ABI predicates in `abi_predicates.rs`; `abi_encode*.rs`,
+    `abi_decode*.rs`, `return_lower`/`return_tuple`, `revert_lower` use them. A struct
+    with a `T[N]` field (including nested structs, arrays of static structs and arrays of
+    such structs) is inline/static when all fields are; beside a dynamic field the fixed
+    field stays inline in the head.
+  - `emit_abi_fixed_array_flat_slots` supports static-struct leaves (multi-slot words).
+  - `push_default_for_value_type` now allocates fixed-array struct fields as nested
+    default arrays of the declared shape (an empty NEWARRAY 0 faulted on `s.b[0] = x`).
+  - Decode helpers rebuild the nested Array shape for fixed-array struct fields.
+  - Verified: `scripts/abi_ref/Enc.sol` 31 layouts, `scripts/check_abi_encode.py`
+    31/31 byte-for-byte vs solc 0.8.30 on Neo Express (incl. `abi.decode` round-trips);
+    new IR runtime test; full `cargo test --locked` 2280 passed; docs synced.
 - **Unreleased** (2026-12-14): Fixed-size arrays encode as STATIC ABI types
   - `abi.encode(uint256[2])` used to emit the dynamic `offset || length || elements`
     wrapper, because `ValueType::Array` collapses `T[N]` and `T[]` and
@@ -66,10 +82,8 @@
   - Verified: `scripts/abi_ref/enc.js` gained 5 probes → enc.json 23 layouts;
     `scripts/check_abi_encode.py` 23/23 byte-for-byte against solc 0.8.30 on Neo Express.
     Full `cargo test --locked` 2279 passed. Docs registry/matrix/pages synced.
-  - KNOWN GAP: a struct FIELD declared `T[N]` (`struct S { uint256[2] b; }`) still takes
-    the dynamic tail; solc inlines it. `ctx.struct_fixed_array_bound(name, field)` already
-    has the data — `emit_abi_dynamic_struct_tail` / `try_flatten_struct_arg_for_abi_encode`
-    need to consult it.
+  - RESOLVED (2026-12-15): struct fields declared `T[N]` now encode/decode as static ABI
+    types (see below); the earlier KNOWN GAP is closed.
 - **Unreleased** (2026-12-14): Support docs were out of sync (commit a208358f)
   - `e088e0d7` flipped `abi.encode` / `address.call` / `address.staticcall` to ✅ in
     `docs/SOLIDITY_SUPPORT_MATRIX.md` but not in the canonical

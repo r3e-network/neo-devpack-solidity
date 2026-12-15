@@ -371,3 +371,121 @@ fn abi_encode_inlines_a_fixed_size_array_instead_of_prefixing_a_length() {
         "abi.encode(uint256[]) keeps the offset+length wrapper"
     );
 }
+
+/// A struct FIELD declared as a fixed-size array is a STATIC ABI type, the
+/// same rule at every level: `abi.encode` inlines its words and `abi.decode`
+/// must read the same inline slots back into the struct's nested Array.
+/// Before the fix the field took the dynamic tail (offset + length prefix),
+/// which diverged from solc and also broke round-tripping against solc bytes.
+#[test]
+fn abi_encode_and_decode_round_trip_fixed_array_struct_fields() {
+    let source = r#"
+    pragma solidity ^0.8.20;
+
+    contract FixedStructRoundTrip {
+        struct FixedS { uint256 a; uint256[2] b; }
+
+        function roundTrip() public pure returns (bytes memory) {
+            FixedS memory s;
+            s.a = 1;
+            s.b[0] = 2;
+            s.b[1] = 3;
+            FixedS memory d = abi.decode(abi.encode(s), (FixedS));
+            return abi.encode(d);
+        }
+    }
+
+    contract MixedStructRoundTrip {
+        struct Mixed { uint256[2] b; string s; }
+
+        function roundTrip() public pure returns (bytes memory) {
+            Mixed memory m;
+            m.b[0] = 1;
+            m.b[1] = 2;
+            m.s = "hi";
+            Mixed memory d = abi.decode(abi.encode(m), (Mixed));
+            return abi.encode(d);
+        }
+    }
+
+    contract FixedListRoundTrip {
+        struct FixedS { uint256 a; uint256[2] b; }
+        struct FixedList { FixedS[2] list; uint256 z; }
+
+        function roundTrip() public pure returns (bytes memory) {
+            FixedList memory h;
+            h.list[0].a = 1;
+            h.list[0].b[0] = 2;
+            h.list[0].b[1] = 3;
+            h.list[1].a = 4;
+            h.list[1].b[0] = 5;
+            h.list[1].b[1] = 6;
+            h.z = 7;
+            FixedList memory d = abi.decode(abi.encode(h), (FixedList));
+            return abi.encode(d);
+        }
+    }
+    "#;
+
+    let artifacts = compile_contracts(source, false, 2).expect("compilation failed");
+
+    let fixed = artifacts
+        .iter()
+        .find(|artifact| artifact.metadata.name == "FixedStructRoundTrip")
+        .expect("FixedStructRoundTrip artifact");
+    let fixed_result = crate::cli::tests::common::execute_bytecode(&fixed.bytecode);
+    assert!(
+        fixed_result.is_success(),
+        "fixed struct round-trip must succeed: {fixed_result:?}"
+    );
+    let mut expected_fixed = vec![0u8; 96];
+    for (slot, value) in [1u64, 2, 3].iter().enumerate() {
+        expected_fixed[slot * 32 + 24..slot * 32 + 32].copy_from_slice(&value.to_be_bytes());
+    }
+    assert_eq!(
+        fixed_result.return_data, expected_fixed,
+        "struct field uint256[2] encodes inline at 3 words and decodes back"
+    );
+
+    let mixed = artifacts
+        .iter()
+        .find(|artifact| artifact.metadata.name == "MixedStructRoundTrip")
+        .expect("MixedStructRoundTrip artifact");
+    let mixed_result = crate::cli::tests::common::execute_bytecode(&mixed.bytecode);
+    assert!(
+        mixed_result.is_success(),
+        "mixed struct round-trip must succeed: {mixed_result:?}"
+    );
+    // solc 0.8.30 for `Mixed{ [1,2], "hi" }`: outer offset 0x20, then head
+    // [1, 2, 0x60], length 2, "hi" zero-padded to 32 bytes.
+    let mut expected_mixed = vec![0u8; 192];
+    expected_mixed[31] = 0x20;
+    expected_mixed[63] = 1;
+    expected_mixed[95] = 2;
+    expected_mixed[127] = 0x60;
+    expected_mixed[159] = 2;
+    expected_mixed[160] = b'h';
+    expected_mixed[161] = b'i';
+    assert_eq!(
+        mixed_result.return_data, expected_mixed,
+        "fixed array field is inline in the head beside a dynamic string field"
+    );
+
+    let list = artifacts
+        .iter()
+        .find(|artifact| artifact.metadata.name == "FixedListRoundTrip")
+        .expect("FixedListRoundTrip artifact");
+    let list_result = crate::cli::tests::common::execute_bytecode(&list.bytecode);
+    assert!(
+        list_result.is_success(),
+        "fixed list struct round-trip must succeed: {list_result:?}"
+    );
+    let mut expected_list = vec![0u8; 224];
+    for (slot, value) in [1u64, 2, 3, 4, 5, 6, 7].iter().enumerate() {
+        expected_list[slot * 32 + 24..slot * 32 + 32].copy_from_slice(&value.to_be_bytes());
+    }
+    assert_eq!(
+        list_result.return_data, expected_list,
+        "a fixed array of static struct fields expands to its inline words"
+    );
+}

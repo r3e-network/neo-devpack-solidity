@@ -83,7 +83,7 @@ pub(crate) fn push_default_for_value_type(
             });
             true
         }
-        ValueType::Struct { fields, .. } => {
+        ValueType::Struct { name, fields } => {
             let tmp_id = ctx.next_label();
             let struct_local = ctx.allocate_local(
                 format!("__default_struct_{tmp_id}"),
@@ -103,7 +103,20 @@ pub(crate) fn push_default_for_value_type(
                 instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
                     BigInt::from(index as u64),
                 )));
-                push_default_for_value_type(&field.ty, ctx, instructions);
+                // A fixed-size array field needs a real Array of its declared
+                // length (nested per dimension) with default elements — an
+                // empty NEWARRAY 0 made `s.b[0] = x` fault at runtime. The
+                // bounds live in the context because `ValueType::Array`
+                // collapses `T[N]` and `T[]`.
+                if let Some(dims) = ctx.struct_field_fixed_dims(name, &field.name) {
+                    if let Some(leaf) = array_leaf_static_value_type_ctx(&field.ty, ctx) {
+                        push_default_for_fixed_array(&dims, &leaf, ctx, instructions);
+                    } else {
+                        push_default_for_value_type(&field.ty, ctx, instructions);
+                    }
+                } else {
+                    push_default_for_value_type(&field.ty, ctx, instructions);
+                }
                 instructions.push(Instruction::ArraySet);
             }
 
@@ -115,6 +128,78 @@ pub(crate) fn push_default_for_value_type(
             true
         }
     }
+}
+
+/// Build a zero-initialized nested array for a fixed-size field, matching the
+/// nested Array shape the rest of the compiler uses for `T[N]` values.
+pub(crate) fn push_default_for_fixed_array(
+    dims: &[usize],
+    leaf_type: &ValueType,
+    ctx: &mut LoweringContext,
+    instructions: &mut Vec<Instruction>,
+) {
+    if dims.is_empty() {
+        push_default_for_value_type(leaf_type, ctx, instructions);
+        return;
+    }
+    let total = dims
+        .iter()
+        .try_fold(1usize, |acc, dim| acc.checked_mul(*dim));
+    if !matches!(total, Some(1..=MAX_FIXED_ARRAY_LEAVES)) {
+        push_default_for_value_type(&ValueType::Array(Box::new(leaf_type.clone())), ctx, instructions);
+        return;
+    }
+    let element_type = if dims.len() == 1 {
+        leaf_type.clone()
+    } else {
+        ValueType::Array(Box::new(leaf_type.clone()))
+    };
+    let tmp_id = ctx.next_label();
+    let arr_local = ctx.allocate_local(
+        format!("__default_fixed_arr_{tmp_id}"),
+        Some(ValueType::Array(Box::new(element_type.clone()))),
+    );
+    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+        BigInt::from(dims[0] as u64),
+    )));
+    instructions.push(Instruction::NewArray {
+        element_type: element_type.clone(),
+    });
+    instructions.push(Instruction::StoreLocal(arr_local));
+
+    let idx_local = ctx.allocate_local(format!("__default_fixed_idx_{tmp_id}"), None);
+    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+        BigInt::zero(),
+    )));
+    instructions.push(Instruction::StoreLocal(idx_local));
+    let loop_label = ctx.next_label();
+    let end_label = ctx.next_label();
+    instructions.push(Instruction::Label(loop_label));
+    instructions.push(Instruction::LoadLocal(idx_local));
+    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+        BigInt::from(dims[0] as u64),
+    )));
+    instructions.push(Instruction::BinaryOp(BinaryOperator::Lt));
+    instructions.push(Instruction::JumpIf { target: end_label });
+
+    instructions.push(Instruction::LoadLocal(arr_local));
+    instructions.push(Instruction::LoadLocal(idx_local));
+    if dims.len() == 1 {
+        push_default_for_value_type(leaf_type, ctx, instructions);
+    } else {
+        push_default_for_fixed_array(&dims[1..], leaf_type, ctx, instructions);
+    }
+    instructions.push(Instruction::ArraySet);
+
+    instructions.push(Instruction::LoadLocal(idx_local));
+    instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+        BigInt::one(),
+    )));
+    instructions.push(Instruction::BinaryOp(BinaryOperator::Add));
+    instructions.push(Instruction::StoreLocal(idx_local));
+    instructions.push(Instruction::Jump { target: loop_label });
+    instructions.push(Instruction::Label(end_label));
+    instructions.push(Instruction::LoadLocal(arr_local));
 }
 
 pub(crate) fn push_default_for_storage_value_type(

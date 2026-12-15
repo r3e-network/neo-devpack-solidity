@@ -112,6 +112,14 @@ CASES = {
     "encFixedAndDynamic": [array_arg([1, 2]), byte_array_arg(b"hi")],
     "encFixedAndStatic": [array_arg([1, 2]), integer_arg(9)],
     "encFixedLocal": [],
+    "encStructFixed": [],
+    "encStructFixedNested": [],
+    "encStructFixedMixed": [],
+    "encStructFixedArr": [],
+    "encStructFixedParam": [{"type": "Array", "value": [integer_arg(1), array_arg([2, 3])]}],
+    "decStructFixed": [],
+    "decStructFixedMixed": [],
+    "encStructFixedList": [],
 }
 
 

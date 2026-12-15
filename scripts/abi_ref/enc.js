@@ -126,6 +126,14 @@ const CASES = [
   ["encFixedAndDynamic", [["uint256[2]", [1, 2]], ["bytes", Buffer.from("hi")]]],
   ["encFixedAndStatic",  [["uint256[2]", [1, 2]], ["uint256", 9]]],
   ["encFixedLocal",   []],
+  ["encStructFixed",  []],
+  ["encStructFixedNested", []],
+  ["encStructFixedMixed",  []],
+  ["encStructFixedArr",    []],
+  ["encStructFixedParam", [["tuple", { static: true, bytes: Buffer.concat([word(1), word(2), word(3)]) }]]],
+  ["decStructFixed",      []],
+  ["decStructFixedMixed", []],
+  ["encStructFixedList",  []],
 ];
 
 (async () => {

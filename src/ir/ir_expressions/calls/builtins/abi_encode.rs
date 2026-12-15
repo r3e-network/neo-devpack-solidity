@@ -62,14 +62,18 @@ pub(crate) fn try_flatten_struct_arg_for_abi_encode(
         current = inner.as_ref();
     }
     let ty = infer_type_from_expression(current, ctx)?;
-    let ValueType::Struct { fields, .. } = &ty else {
+    let ValueType::Struct { name, fields } = &ty else {
         return None;
     };
     // Only flatten when EVERY field is a STATIC EVM type. Dynamic fields
     // (string/bytes/T[]) would still need the head+tail layout, which the
-    // runtime handler already produces for a top-level Array. Avoid muddying
-    // the DD3 fix with nested dynamics — gate the flatten on all-static.
-    let all_static = fields.iter().all(|f| is_static_abi_type_value(&f.ty));
+    // runtime handler already produces for a top-level Array. A fixed-size
+    // array field is static too, but flattening it to one stack item would
+    // hand the runtime an `Array`; the direct encoder handles it inline, so
+    // leave it out of this fallback.
+    let all_static = fields.iter().all(|f| {
+        ctx.struct_field_fixed_dims(name, &f.name).is_none() && is_static_abi_type_value(&f.ty)
+    });
     if !all_static {
         return None;
     }
@@ -203,7 +207,7 @@ fn lower_abi_fixed_array_flat(
 ) -> Option<usize> {
     let pre_len = instructions.len();
     let value_type = infer_type_from_expression(arg, ctx)?;
-    let leaf_type = array_leaf_static_value_type(&value_type)?;
+    let leaf_type = array_leaf_static_value_type_ctx(&value_type, ctx)?;
     if !lower_expression(arg, ctx, instructions) {
         instructions.truncate(pre_len);
         return None;
@@ -235,7 +239,7 @@ pub(crate) fn lower_abi_encode_head_tail_direct(
     let is_dynamic: Vec<bool> = arg_types
         .iter()
         .zip(arg_dims.iter())
-        .map(|(value_type, dims)| dims.is_none() && abi_value_type_is_dynamic(value_type))
+        .map(|(value_type, dims)| dims.is_none() && abi_value_type_is_dynamic_ctx(value_type, ctx))
         .collect();
 
     if !is_dynamic.iter().any(|dynamic| *dynamic) {
@@ -245,20 +249,20 @@ pub(crate) fn lower_abi_encode_head_tail_direct(
     let mut head_slot_count = 0usize;
     for (value_type, dims) in arg_types.iter().zip(arg_dims.iter()) {
         if let Some(dims) = dims {
-            let leaf = array_leaf_static_value_type(value_type)?;
+            let leaf = array_leaf_static_value_type_ctx(value_type, ctx)?;
             head_slot_count += dims
                 .iter()
                 .try_fold(1usize, |acc, dim| acc.checked_mul(*dim))?
                 * abi_static_slot_count(&leaf)?;
             continue;
         }
-        if abi_value_type_is_dynamic(value_type) {
-            if !abi_dynamic_value_type_is_supported(value_type) {
+        if abi_value_type_is_dynamic_ctx(value_type, ctx) {
+            if !abi_dynamic_value_type_is_supported_ctx(value_type, ctx) {
                 return None;
             }
             head_slot_count += 1;
         } else {
-            head_slot_count += abi_static_slot_count(value_type)?;
+            head_slot_count += abi_static_slot_count_ctx(value_type, ctx)?;
         }
     }
 
@@ -341,7 +345,7 @@ pub(crate) fn emit_abi_tuple_locals_with_dims(
 
     for (index, (local, value_type)) in value_locals.iter().zip(arg_types.iter()).enumerate() {
         if let Some(dims) = arg_dims.get(index).and_then(Option::as_ref) {
-            let Some(leaf) = array_leaf_static_value_type(value_type) else {
+            let Some(leaf) = array_leaf_static_value_type_ctx(value_type, ctx) else {
                 instructions.truncate(pre_len);
                 return None;
             };
@@ -353,7 +357,7 @@ pub(crate) fn emit_abi_tuple_locals_with_dims(
             part_count += words;
             continue;
         }
-        if abi_value_type_is_dynamic(value_type) {
+        if abi_value_type_is_dynamic_ctx(value_type, ctx) {
             instructions.push(Instruction::LoadLocal(offset_local));
             emit_abi_u256_slot(ctx, instructions);
             part_count += 1;
@@ -405,8 +409,8 @@ pub(crate) fn emit_abi_encode_single_stack_value_for_type(
     ctx: &mut LoweringContext,
     instructions: &mut Vec<Instruction>,
 ) -> Option<()> {
-    if abi_value_type_is_dynamic(value_type) {
-        if !abi_dynamic_value_type_is_supported(value_type) {
+    if abi_value_type_is_dynamic_ctx(value_type, ctx) {
+        if !abi_dynamic_value_type_is_supported_ctx(value_type, ctx) {
             return None;
         }
 
@@ -425,7 +429,7 @@ pub(crate) fn emit_abi_encode_single_stack_value_for_type(
         return Some(());
     }
 
-    if abi_static_slot_count(value_type) == Some(1) {
+    if abi_static_slot_count_ctx(value_type, ctx) == Some(1) {
         emit_expr_static_abi_slot_for_value_type(value_type, ctx, instructions)?;
         return Some(());
     }
@@ -440,7 +444,7 @@ pub(crate) fn emit_abi_encode_single_stack_value_for_type(
     // The slot emitter leaves one word per slot on the stack, so concatenate
     // them into the single byte string this function must leave behind —
     // otherwise the caller sees an extra stack item and faults.
-    if let Some(slots) = abi_static_slot_count(value_type) {
+    if let Some(slots) = abi_static_slot_count_ctx(value_type, ctx) {
         emit_abi_static_slots_for_stack_value(value_type, ctx, instructions)?;
         if slots > 1 {
             instructions.push(Instruction::CallBuiltin {

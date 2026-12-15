@@ -343,13 +343,13 @@ impl Module {
         // `ValueType::Array` collapses `T[N]` and `T[]`, but fixed-size
         // fields never maintain a length slot, so the struct-field array
         // bounds guard must use the declared `N` instead of a length load.
-        let struct_fixed_array_bounds: HashMap<(String, String), u64> = metadata
+        let struct_fixed_array_bounds: HashMap<(String, String), Vec<usize>> = metadata
             .structs
             .iter()
             .flat_map(|struct_meta| {
                 struct_meta.fields.iter().filter_map(|field| {
-                    extract_fixed_array_bound_at_depth(&field.ty, 0)
-                        .map(|bound| ((struct_meta.name.clone(), field.name.clone()), bound))
+                    parse_fixed_array_dim_string_with_leaf(&field.ty)
+                        .map(|(dims, _)| ((struct_meta.name.clone(), field.name.clone()), dims))
                 })
             })
             .collect();

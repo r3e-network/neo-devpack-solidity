@@ -48,9 +48,9 @@ pub(crate) fn encode_forwarded_tuple(
     }
     let mut head = 0;
     for ty in &types {
-        if let Some(count) = abi_static_slot_count(ty) {
+        if let Some(count) = abi_static_slot_count_ctx(ty, ctx) {
             head += count;
-        } else if abi_dynamic_value_type_is_supported(ty) {
+        } else if abi_dynamic_value_type_is_supported_ctx(ty, ctx) {
             head += 1;
         } else {
             return true;

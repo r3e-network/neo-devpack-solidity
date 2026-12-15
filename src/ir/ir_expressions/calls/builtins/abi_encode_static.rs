@@ -24,7 +24,7 @@ pub(crate) fn lower_static_abi_slots_for_expr(
 ) -> Option<usize> {
     let value_type = infer_type_from_expression(expr, ctx)?;
     match value_type {
-        ValueType::Struct { ref fields, .. } => {
+        ValueType::Struct { ref name, ref fields } => {
             if fields.is_empty() {
                 return None;
             }
@@ -41,7 +41,12 @@ pub(crate) fn lower_static_abi_slots_for_expr(
                     for (index, field) in fields.iter().enumerate() {
                         instructions.push(Instruction::LoadParameter(param_slot));
                         calldata_field(&value_type, index, ctx, instructions);
-                        slots += emit_static_slots_for_stack_value(&field.ty, ctx, instructions)?;
+                        slots += emit_abi_struct_field_static_slots_ctx(
+                            name,
+                            field,
+                            ctx,
+                            instructions,
+                        )?;
                     }
                     return Some(slots);
                 }
@@ -57,7 +62,7 @@ pub(crate) fn lower_static_abi_slots_for_expr(
 
             emit_static_struct_slots_from_local(struct_local, &value_type, ctx, instructions)
         }
-        other if is_static_abi_type_value(&other) => {
+        other if is_static_abi_type_value_ctx(&other, ctx) => {
             // A `bytesN` argument that is INTEGER-backed (a hex literal or a
             // named `bytesN` constant) is pushed little-endian / pre-reversed,
             // which the slot encoder would emit byte-reversed (N==32) or fault on
@@ -133,15 +138,17 @@ pub(crate) fn emit_expr_static_abi_slot_for_value_type(
 ///
 /// Recurses through nested structs: a field that is itself a struct arrives as
 /// another `Array` on the stack, so it is stored in its own local and walked
-/// the same way. Returns the flattened word count, which is the sum over
-/// fields rather than the field count.
-fn emit_static_struct_slots_from_local(
+/// the same way. A field declared as a fixed-size array of a static leaf
+/// (`uint256[2] b`) is a STATIC ABI type: its words are inlined row-major
+/// with no offset and no length prefix. Returns the flattened word count,
+/// which is the sum over fields rather than the field count.
+pub(crate) fn emit_static_struct_slots_from_local(
     local: usize,
     value_type: &ValueType,
     ctx: &mut LoweringContext,
     instructions: &mut Vec<Instruction>,
 ) -> Option<usize> {
-    let ValueType::Struct { fields, .. } = value_type else {
+    let ValueType::Struct { name, fields } = value_type else {
         return None;
     };
     if fields.is_empty() {
@@ -154,16 +161,32 @@ fn emit_static_struct_slots_from_local(
             BigInt::from(index as u64),
         )));
         instructions.push(Instruction::ArrayGet);
-        slots += emit_static_slots_for_stack_value(&field.ty, ctx, instructions)?;
+        slots += emit_abi_struct_field_static_slots_ctx(name, field, ctx, instructions)?;
     }
     Some(slots)
+}
+
+/// Emit the inline words for one struct field whose value sits on the stack.
+/// Fixed-size array fields are expanded flat via the declared bounds; every
+/// other static field goes through the shared stack-value emitter.
+pub(crate) fn emit_abi_struct_field_static_slots_ctx(
+    struct_name: &str,
+    field: &StructField,
+    ctx: &mut LoweringContext,
+    instructions: &mut Vec<Instruction>,
+) -> Option<usize> {
+    if let Some(dims) = ctx.struct_field_fixed_dims(struct_name, &field.name) {
+        let leaf = array_leaf_static_value_type_ctx(&field.ty, ctx)?;
+        return emit_abi_fixed_array_flat_slots(&dims, &leaf, ctx, instructions);
+    }
+    emit_static_slots_for_stack_value(&field.ty, ctx, instructions)
 }
 
 /// Encode one already-lowered value sitting on the stack into inline words.
 ///
 /// A struct value is an `Array`, so it is moved into a local and expanded
 /// field by field; every other static type emits a single slot.
-fn emit_static_slots_for_stack_value(
+pub(crate) fn emit_static_slots_for_stack_value(
     value_type: &ValueType,
     ctx: &mut LoweringContext,
     instructions: &mut Vec<Instruction>,
@@ -192,7 +215,7 @@ pub(crate) fn emit_abi_static_slots_from_local(
         ValueType::Struct { .. } => {
             emit_static_struct_slots_from_local(local, value_type, ctx, instructions)
         }
-        other if is_static_abi_type_value(other) => {
+        other if is_static_abi_type_value_ctx(other, ctx) => {
             instructions.push(Instruction::LoadLocal(local));
             emit_expr_static_abi_slot_for_value_type(other, ctx, instructions)?;
             Some(1)
@@ -206,7 +229,7 @@ pub(crate) fn emit_abi_static_slots_for_stack_value(
     ctx: &mut LoweringContext,
     instructions: &mut Vec<Instruction>,
 ) -> Option<usize> {
-    if !is_static_abi_type_value(value_type) {
+    if !is_static_abi_type_value_ctx(value_type, ctx) {
         return None;
     }
     emit_static_slots_for_stack_value(value_type, ctx, instructions)
@@ -226,7 +249,7 @@ pub(crate) fn emit_abi_static_array_buffer(
     instructions: &mut Vec<Instruction>,
     include_length: bool,
 ) -> Option<()> {
-    let element_slot_count = abi_static_slot_count(element_type)?;
+    let element_slot_count = abi_static_slot_count_ctx(element_type, ctx)?;
     if element_slot_count == 0 {
         return None;
     }

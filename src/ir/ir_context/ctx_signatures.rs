@@ -47,9 +47,22 @@ impl<'a> LoweringContext<'a> {
         struct_name: &str,
         field_name: &str,
     ) -> Option<u64> {
+        self.struct_field_fixed_dims(struct_name, field_name)
+            .and_then(|dims| dims.first().copied())
+            .map(|bound| bound as u64)
+    }
+
+    /// Declared fixed-size bounds of a struct field, outermost dimension
+    /// first. `ValueType::Array` collapses fixed and dynamic arrays, so the
+    /// ABI encoder consults this table to classify a `T[N]` field as static.
+    pub(crate) fn struct_field_fixed_dims(
+        &self,
+        struct_name: &str,
+        field_name: &str,
+    ) -> Option<Vec<usize>> {
         self.struct_fixed_array_bounds
             .get(&(struct_name.to_string(), field_name.to_string()))
-            .copied()
+            .cloned()
     }
 
     pub(crate) fn can_write_state(&self, state_index: usize) -> bool {

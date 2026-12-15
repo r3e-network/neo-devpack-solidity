@@ -25,18 +25,20 @@ pub(crate) fn emit_abi_dynamic_tail_for_value_type(
             emit_abi_dynamic_bytes_tail(ctx, instructions);
             Some(())
         }
-        ValueType::Array(element_type) if abi_static_slot_count(element_type).is_some() => {
+        ValueType::Array(element_type) if abi_static_slot_count_ctx(element_type, ctx).is_some() => {
             emit_abi_dynamic_static_array_tail(element_type, ctx, instructions)
         }
         // `T[]` where each element is itself dynamic (string[], bytes[],
         // uint256[][], ...). The element offsets form a head section and the
         // element encodings a tail section, recursively — full EVM layout.
-        ValueType::Array(element_type) if abi_dynamic_value_type_is_supported(element_type) => {
+        ValueType::Array(element_type) if abi_dynamic_value_type_is_supported_ctx(element_type, ctx) => {
             emit_abi_dynamic_nested_array_tail(element_type, depth, ctx, instructions)
         }
         // Dynamic struct → encode as a tuple of its fields (head+tail).
-        ValueType::Struct { fields, .. } if abi_dynamic_value_type_is_supported(value_type) => {
-            emit_abi_dynamic_struct_tail(fields, depth, ctx, instructions)
+        ValueType::Struct { name, fields }
+            if abi_dynamic_value_type_is_supported_ctx(value_type, ctx) =>
+        {
+            emit_abi_dynamic_struct_tail(name, fields, depth, ctx, instructions)
         }
         _ => None,
     }
@@ -245,22 +247,24 @@ pub(crate) fn emit_abi_dynamic_nested_array_tail(
 /// the dynamic-field tails — identical to `lower_abi_encode_head_tail_direct`
 /// but reading fields from the struct array rather than argument expressions.
 pub(crate) fn emit_abi_dynamic_struct_tail(
+    struct_name: &str,
     fields: &[StructField],
     depth: usize,
     ctx: &mut LoweringContext,
     instructions: &mut Vec<Instruction>,
 ) -> Option<()> {
     // Head size in 32-byte words: dynamic fields take one offset word; static
-    // fields occupy their inline slot count.
+    // fields occupy their inline slot count. A field declared as a fixed-size
+    // array of a static leaf is STATIC — inline words, no offset.
     let mut head_slot_count = 0usize;
     for field in fields {
-        if abi_value_type_is_dynamic(&field.ty) {
-            if !abi_dynamic_value_type_is_supported(&field.ty) {
+        if abi_struct_field_is_dynamic_ctx(ctx, struct_name, field) {
+            if !abi_dynamic_value_type_is_supported_ctx(&field.ty, ctx) {
                 return None;
             }
             head_slot_count += 1;
         } else {
-            head_slot_count += abi_static_slot_count(&field.ty)?;
+            head_slot_count += abi_struct_field_static_slots_ctx(ctx, struct_name, field)?;
         }
     }
 
@@ -278,7 +282,7 @@ pub(crate) fn emit_abi_dynamic_struct_tail(
     let mut part_count = 0usize;
 
     for (field_index, field) in fields.iter().enumerate() {
-        if abi_value_type_is_dynamic(&field.ty) {
+        if abi_struct_field_is_dynamic_ctx(ctx, struct_name, field) {
             // Head: the offset word pointing at this field's tail.
             instructions.push(Instruction::LoadLocal(offset_local));
             emit_abi_u256_slot(ctx, instructions);
@@ -309,7 +313,8 @@ pub(crate) fn emit_abi_dynamic_struct_tail(
                 BigInt::from(field_index as u64),
             )));
             instructions.push(Instruction::ArrayGet);
-            let slots = emit_abi_static_slots_for_stack_value(&field.ty, ctx, instructions)?;
+            let slots =
+                emit_abi_struct_field_static_slots_ctx(struct_name, field, ctx, instructions)?;
             part_count += slots;
         }
     }
