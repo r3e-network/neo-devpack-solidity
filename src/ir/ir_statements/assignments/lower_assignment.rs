@@ -64,7 +64,11 @@ pub(crate) fn lower_assignment(
     let resolved = if direct_state_var_array {
         None
     } else {
-        resolve_storage_reference(lhs, ctx)
+        resolve_storage_reference(lhs, ctx).or_else(|| {
+            // `arr.push() = v`, `arr.push().field = v`: synthesize the storage
+            // reference to the freshly appended element.
+            lower_push_lvalue_reference(lhs, ctx, instructions)
+        })
     };
 
     if let Some(reference) = resolved {

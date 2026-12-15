@@ -125,12 +125,32 @@ pub(crate) fn lower_storage_reference_push(
         }
     }
 
-    if args.len() != 1 {
-        ctx.record_error("array push expects exactly one argument");
+    if args.len() > 1 {
+        ctx.record_error("array push expects at most one argument");
         return false;
     }
 
-    if !lower_expression(&args[0], ctx, instructions) {
+    let ValueType::Array(element_type_ref) = &reference.value_type else {
+        ctx.record_error("array push target is not an array");
+        return false;
+    };
+    let element_type = (**element_type_ref).clone();
+
+    // Zero-arg `.push()` appends a zero-initialized element (for arrays of
+    // mappings the early branch above already bumped the length). A `bytesN`
+    // literal argument is canonicalised to its big-endian ByteString, matching
+    // the direct state-variable push path.
+    let pushed = if let Some(arg) = args.first() {
+        if matches!(&element_type, ValueType::ByteArray { fixed_len: Some(_) }) {
+            try_lower_bytesn_literal_canonical(arg, &element_type, ctx, instructions)
+                || lower_expression(arg, ctx, instructions)
+        } else {
+            lower_expression(arg, ctx, instructions)
+        }
+    } else {
+        push_default_for_value_type(&element_type, ctx, instructions)
+    };
+    if !pushed {
         return false;
     }
     let value_local = ctx.allocate_local("__array_push_value".to_string(), None);
@@ -149,20 +169,15 @@ pub(crate) fn lower_storage_reference_push(
         load_expression(expr, ctx, instructions);
     }
 
-    let ValueType::Array(element_type) = &reference.value_type else {
-        ctx.record_error("array push target is not an array");
-        return false;
-    };
-
     if !reference.field_path.is_empty() {
         let field_keys = reference.field_keys();
         instructions.push(Instruction::StoreStructArrayElement {
             state_index: reference.state_index,
             key_types: reference.key_types.clone(),
             field_keys,
-            element_type: (**element_type).clone(),
+            element_type: element_type.clone(),
         });
-    } else if matches!(element_type.as_ref(), ValueType::Struct { .. }) {
+    } else if matches!(element_type, ValueType::Struct { .. }) {
         // Task #170 — symmetric to the Task #104 fix for direct state
         // arrays (`P[] ps; ps.push(P(a,b))`): when a storage-reference
         // push targets a struct-element array (e.g.
@@ -182,9 +197,9 @@ pub(crate) fn lower_storage_reference_push(
             state_index: reference.state_index,
             key_types: reference.key_types.clone(),
             field_keys: Vec::new(),
-            element_type: (**element_type).clone(),
+            element_type: element_type.clone(),
         });
-    } else if matches!(element_type.as_ref(), ValueType::Array(_)) {
+    } else if matches!(element_type, ValueType::Array(_)) {
         let mut key_types = reference.key_types.clone();
         key_types.push(ValueType::Integer {
             signed: false,

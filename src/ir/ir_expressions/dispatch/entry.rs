@@ -40,6 +40,19 @@ pub(crate) fn lower_expression_inner(
     ctx: &mut LoweringContext,
     instructions: &mut Vec<Instruction>,
 ) -> bool {
+    // Read an access rooted at a storage array's zero-argument `.push()`
+    // (`uint256 v = arr.push().field`, `arr.push()[i]`) by appending the
+    // default element and loading through the resulting storage reference.
+    if matches!(
+        expr,
+        Expression::MemberAccess(..) | Expression::ArraySubscript(_, _, Some(_))
+    ) && is_push_lvalue(expr)
+    {
+        let Some(reference) = lower_push_lvalue_reference(expr, ctx, instructions) else {
+            return false;
+        };
+        return emit_storage_load(&reference, ctx, instructions);
+    }
     if let Some(result) = try_lower_expression_binary_ops(expr, ctx, instructions) {
         return result;
     }

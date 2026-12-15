@@ -307,7 +307,11 @@ pub(crate) fn lower_compound_assignment(
         return true;
     }
 
-    if let Some(mut reference) = resolve_storage_reference(lhs, ctx) {
+    let resolved_reference = match resolve_storage_reference(lhs, ctx) {
+        Some(reference) => Some(reference),
+        None => lower_push_lvalue_reference(lhs, ctx, instructions),
+    };
+    if let Some(mut reference) = resolved_reference {
         if !ctx.ensure_state_writable(reference.state_index) {
             return false;
         }
