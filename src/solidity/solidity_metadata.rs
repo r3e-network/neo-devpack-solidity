@@ -212,6 +212,9 @@ pub struct SelectorRegistry {
     /// low-level EVM call shims (`abi.encodeWithSelector(...)`).
     pub type_method_selectors:
         std::collections::HashMap<String, std::collections::HashMap<String, Vec<[u8; 4]>>>,
+    /// EIP-165 interface identifiers computed from the functions declared in
+    /// each interface itself (inherited functions are excluded, matching solc).
+    pub interface_ids: std::collections::HashMap<String, [u8; 4]>,
     /// Set of known Solidity interface type names visible to the compilation unit.
     pub interface_types: std::collections::HashSet<String>,
 }

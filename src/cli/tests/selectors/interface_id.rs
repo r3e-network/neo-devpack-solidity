@@ -2,7 +2,7 @@
 //
 // Tests for:
 // - Interface ID calculation (XOR of function selectors)
-// - Inherited interface functions in interface ID
+// - Inherited interface functions are excluded from the interface ID (EIP-165)
 
 #[test]
 fn interface_id_lowers_to_xor_of_function_selectors() {
@@ -63,7 +63,7 @@ fn interface_id_lowers_to_xor_of_function_selectors() {
 }
 
 #[test]
-fn interface_id_includes_inherited_interface_functions() {
+fn interface_id_excludes_inherited_interface_functions() {
     let source = r#"
     pragma solidity ^0.8.20;
 
@@ -104,13 +104,10 @@ fn interface_id_includes_inherited_interface_functions() {
         out
     }
 
-    let sel_foo = selector("foo(uint256)");
+    // EIP-165: only functions declared in IChild itself contribute; `foo` is
+    // inherited from IParent and must be excluded (solc 0.8.30 behavior).
     let sel_bar = selector("bar(address)");
-    let expected: Vec<u8> = sel_foo
-        .iter()
-        .zip(sel_bar.iter())
-        .map(|(a, b)| a ^ b)
-        .collect();
+    let expected: Vec<u8> = sel_bar.to_vec();
 
     let instrs: Vec<_> = id_function
         .basic_blocks
@@ -123,6 +120,6 @@ fn interface_id_includes_inherited_interface_functions() {
             instr,
             ir::Instruction::PushLiteral(ir::LiteralValue::ByteArray(bytes)) if *bytes == expected
         )),
-        "expected inherited interfaceId to XOR parent + child selectors"
+        "expected inherited interfaceId to XOR only functions declared in IChild"
     );
 }

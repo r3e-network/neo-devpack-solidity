@@ -14,6 +14,13 @@ pub(crate) fn try_lower_type_bound_max(
     // bounds. solang-parser represents `type(T)` as a function call to the `type`
     // keyword.
     if let Some(type_arg) = typeof_argument(inner) {
+        if let Some(variants) = enum_cast_size(type_arg, ctx) {
+            let last = variants.saturating_sub(1) as u64;
+            instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+                BigInt::from(last),
+            )));
+            return Some(true);
+        }
         match type_arg {
             Expression::Type(_, PtType::Uint(bits)) => {
                 let mut value = BigInt::one();
@@ -87,6 +94,12 @@ pub(crate) fn try_lower_type_bound_min(
     }
 
     if let Some(type_arg) = typeof_argument(inner) {
+        if enum_cast_size(type_arg, ctx).is_some() {
+            instructions.push(Instruction::PushLiteral(LiteralValue::Integer(
+                BigInt::zero(),
+            )));
+            return Some(true);
+        }
         match type_arg {
             Expression::Type(_, PtType::Uint(_)) => {
                 instructions.push(Instruction::PushLiteral(LiteralValue::Integer(

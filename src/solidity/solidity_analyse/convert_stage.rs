@@ -60,6 +60,8 @@ pub(crate) fn build_selector_registry(
         }
     }
     let mut external_methods = std::collections::HashMap::new();
+    let mut interface_ids: std::collections::HashMap<String, [u8; 4]> =
+        std::collections::HashMap::new();
     let mut interface_types: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut internal_library_functions = std::collections::HashMap::new();
     let mut library_signatures = std::collections::HashMap::new();
@@ -112,9 +114,10 @@ pub(crate) fn build_selector_registry(
             interface_types.insert(contract.name.clone());
         }
 
-        // When building selector lookups for `.selector` / `.interfaceId`, include inherited
-        // interface methods as part of the derived interface. This matches Solidity behavior
-        // and supports patterns like `type(IChild).interfaceId` where `IChild is IParent`.
+        // When building selector lookups for `.selector` / call resolution, include
+        // inherited interface methods so `IChild.foo.selector` works. EIP-165
+        // `type(IChild).interfaceId` is computed separately from the unflattened
+        // declaration list below (inherited functions are excluded, like solc).
         let selector_contract = match contract.kind {
             ContractKind::Contract | ContractKind::AbstractContract | ContractKind::Interface => {
                 flatten_contract_inheritance(contract.clone(), contract_map)
@@ -257,6 +260,56 @@ pub(crate) fn build_selector_registry(
                 .push(selector);
         }
 
+        // EIP-165: `type(I).interfaceId` is the XOR of the selectors of the
+        // functions declared *within I itself*; inherited functions are
+        // excluded (solc 0.8.30). `per_type` above intentionally keeps the
+        // flattened set for `.selector`/call lookup, so compute the identifier
+        // from the unflattened declaration list here.
+        if matches!(contract.kind, ContractKind::Interface) {
+            let mut own_selectors: std::collections::HashSet<[u8; 4]> =
+                std::collections::HashSet::new();
+            for function in &contract.functions {
+                if !matches!(function.ty, FunctionTy::Function)
+                    || !matches!(
+                        function.visibility,
+                        VisibilityKind::External | VisibilityKind::Public
+                    )
+                {
+                    continue;
+                }
+                let param_signatures: Vec<String> = function
+                    .parameters
+                    .iter()
+                    .map(|param| {
+                        match NeoType::from_solidity_with_aliases(
+                            &param.ty,
+                            &sel_struct_types,
+                            &sel_enum_types,
+                            &registry_contract_types,
+                            &contract.type_aliases,
+                        ) {
+                            Ok(neo_type) => neo_type.canonical_abi_type(),
+                            Err(_) => crate::utils::canonical_param_type_with_structs(
+                                &param.ty,
+                                &build_struct_fields_map(contract_map),
+                            ),
+                        }
+                    })
+                    .collect();
+                own_selectors.insert(compute_function_selector(
+                    &function.name,
+                    &param_signatures,
+                ));
+            }
+            let mut id = [0u8; 4];
+            for selector in own_selectors {
+                for (idx, byte) in selector.iter().enumerate() {
+                    id[idx] ^= byte;
+                }
+            }
+            interface_ids.insert(contract.name.clone(), id);
+        }
+
         type_method_selectors.insert(contract.name.clone(), per_type);
     }
     let constructor_types = contract_map
@@ -292,6 +345,7 @@ pub(crate) fn build_selector_registry(
         library_signatures,
         library_value_types,
         type_method_selectors,
+        interface_ids,
         interface_types,
     })
 }

@@ -175,3 +175,38 @@ contract C {
         );
     }
 }
+
+#[test]
+fn interface_id_excludes_inherited_functions_like_solc() {
+    let src = r#"// SPDX-License-Identifier: MIT
+pragma solidity ^0.8.20;
+interface A { function foo(uint256 a) external; }
+interface B is A { function bar() external; }
+interface M { function bar() external; function baz() external; }
+contract C {
+    function idA() external pure returns (bytes4) { return type(A).interfaceId; }
+    function idB() external pure returns (bytes4) { return type(B).interfaceId; }
+    function idM() external pure returns (bytes4) { return type(M).interfaceId; }
+}"#;
+    let arts = compile_contracts(src, false, 2).expect("compile");
+    let art = arts.iter().find(|a| a.metadata.name == "C").expect("C");
+    let mut rt = NeoRuntime::new(RuntimeConfig::default()).expect("runtime");
+    // selectors: foo(uint256)=2fbebd38, bar()=febb0f7e, baz()=a7916fac.
+    // A defines only foo; B defines only bar (foo is inherited -> excluded);
+    // M defines bar ^ baz = 592a60d2. Verified with solc 0.8.30.
+    for (probe, expected) in [
+        ("idA", "2fbebd38"),
+        ("idB", "febb0f7e"),
+        ("idM", "592a60d2"),
+    ] {
+        let r = rt
+            .call_method(&art.bytecode, &art.tokens, &art.manifest, probe, &[])
+            .unwrap_or_else(|e| panic!("{probe} call: {e:?}"));
+        assert!(r.success, "{probe} must succeed; exc={:?}", r.exception);
+        assert_eq!(
+            hex::encode(&r.return_data),
+            expected,
+            "{probe}: interfaceId must match solc (own functions only)"
+        );
+    }
+}

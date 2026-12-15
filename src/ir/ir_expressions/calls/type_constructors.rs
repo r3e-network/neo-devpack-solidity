@@ -167,13 +167,20 @@ pub(crate) fn try_lower_type_constructor_call(
                         return Some(true);
                     }
 
+                    // `address` is stored little-endian (UInt160) internally while a
+                    // `bytes20` value is big-endian like every Solidity fixed-bytes
+                    // type, so converting from fixed bytes must reverse the order.
+                    let arg_is_bytes = matches!(
+                        infer_type_from_expression(arg, ctx),
+                        Some(ValueType::ByteArray { .. })
+                    );
                     if lower_expression(arg, ctx, instructions) {
                         // Coerce to a fixed-width UInt160 (little-endian) so comparisons with
                         // `address(0)` and storage defaults behave consistently.
                         instructions.push(Instruction::Convert {
                             target: ConvertTarget::ByteArray,
                         });
-                        coerce_to_fixed_bytes(20, false, ctx, instructions);
+                        coerce_to_fixed_bytes(20, arg_is_bytes, ctx, instructions);
                     } else {
                         instructions.push(Instruction::PushLiteral(LiteralValue::Address(vec![
                             0u8;
@@ -347,9 +354,16 @@ pub(crate) fn try_lower_type_constructor_call(
             }
             PtType::Bytes(len) => {
                 if let Some(arg) = args.first() {
+                    // Integers convert little-endian -> big-endian fixed bytes.
+                    // Address values are also stored little-endian internally, so
+                    // `bytes20(address)` must reverse to match Solidity's numeric value.
                     let reverse = matches!(
                         infer_type_from_expression(arg, ctx),
-                        Some(ValueType::Integer { .. } | ValueType::Boolean)
+                        Some(
+                            ValueType::Integer { .. }
+                                | ValueType::Boolean
+                                | ValueType::Address
+                        )
                     );
 
                     if lower_expression(arg, ctx, instructions) {

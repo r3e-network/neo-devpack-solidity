@@ -734,6 +734,9 @@ impl<'a> LoweringContext<'a> {
     }
 
     pub(crate) fn interface_id_for_type(&self, type_name: &str) -> Option<[u8; 4]> {
+        if let Some(id) = self.selector_registry.interface_ids.get(type_name) {
+            return Some(*id);
+        }
         let methods = self
             .selector_registry
             .type_method_selectors
